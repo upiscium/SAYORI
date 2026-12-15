@@ -254,6 +254,12 @@
   gap: 8px;
 }
 
+.confirmField {
+  display: grid;
+  gap: 4px;
+  flex-basis: 100%;
+}
+
 .button {
   min-height: 44px;
   padding: 8px 18px;

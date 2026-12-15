@@ -95,8 +95,10 @@ test("閉じると、理由つきで終わる", async ({ page, request }) => {
   const { id } = await seedApproval(request, title, "返信は不要かもしれません。");
   await openItem(page, title);
 
-  await page.getByLabel("閉じる理由").fill("電話で済ませた");
+  // 理由の欄は、「閉じる」を押した後の確かめの 1 段の中にだけ出る。
+  await expect(page.getByLabel("閉じる理由")).toBeHidden();
   await page.getByRole("button", { name: "閉じる", exact: true }).click();
+  await page.getByLabel("閉じる理由").fill("電話で済ませた");
   await page.getByRole("button", { name: "出さずに閉じる" }).click();
 
   await expect(page.getByText("閉じました。")).toBeVisible();

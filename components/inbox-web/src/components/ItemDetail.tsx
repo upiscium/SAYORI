@@ -268,20 +268,6 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
             </div>
           )}
 
-          {canClose && (
-            <div className={styles.field}>
-              <label htmlFor="close-reason" className={styles.label}>
-                閉じる理由（任意）
-              </label>
-              <input
-                id="close-reason"
-                className={styles.input}
-                value={closeReason}
-                onChange={(event) => setCloseReason(event.target.value)}
-              />
-            </div>
-          )}
-
           <div className={styles.actions}>
             {canGo && (
               <ConfirmButton
@@ -312,6 +298,19 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                 confirmLabel="出さずに閉じる"
                 tone="danger"
                 disabled={busy}
+                extra={
+                  <span className={styles.confirmField}>
+                    <label htmlFor="close-reason" className={styles.label}>
+                      閉じる理由（任意）
+                    </label>
+                    <input
+                      id="close-reason"
+                      className={styles.input}
+                      value={closeReason}
+                      onChange={(event) => setCloseReason(event.target.value)}
+                    />
+                  </span>
+                }
                 onConfirm={() =>
                   act(
                     () =>

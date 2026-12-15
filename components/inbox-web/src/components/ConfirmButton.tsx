@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import styles from "./inbox.module.css";
 
 interface Props {
@@ -8,11 +8,13 @@ interface Props {
   confirmLabel: string;
   tone: "primary" | "plain" | "danger";
   disabled?: boolean;
+  /** 確かめの 1 段の中だけに出す入力欄など。 */
+  extra?: ReactNode;
   onConfirm: () => void;
 }
 
 /** 押し間違いを防ぐため、2 回目の押下で確定する。 */
-export function ConfirmButton({ label, confirmLabel, tone, disabled, onConfirm }: Props) {
+export function ConfirmButton({ label, confirmLabel, tone, disabled, extra, onConfirm }: Props) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
@@ -29,6 +31,7 @@ export function ConfirmButton({ label, confirmLabel, tone, disabled, onConfirm }
   }
   return (
     <span className={styles.confirm} role="group" aria-label={`${label}の確認`}>
+      {extra}
       <button
         type="button"
         className={styles.button}
