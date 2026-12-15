@@ -42,5 +42,5 @@ Collectors = Mapping[str, Collector]
 
 
 def gmail_placeholder(since: datetime) -> Result:
-    """Gmail until the Claude start is built (#4 C): succeeds with nothing and no usage."""
+    """A Gmail collector that finds nothing (tests, and runs without the Claude CLI)."""
     return Result(ok=True)

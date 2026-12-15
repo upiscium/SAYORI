@@ -11,8 +11,11 @@ import subprocess
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from .collect import Collector, Entry, Result, failed
 
 MODEL = "haiku"
 TOOLS = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread")
@@ -265,16 +268,64 @@ def claude_bin(env: Mapping[str, str]) -> str:
     return env.get("SAYORI_CLAUDE_BIN", "").strip() or "claude"
 
 
-__all__ = [
-    "Thread",
-    "Triage",
-    "TriageError",
-    "build_prompt",
-    "child_env",
-    "claude_bin",
-    "command",
-    "default_extra_criteria",
-    "load_criteria",
-    "parse",
-    "run",
-]
+TRUNCATED_NOTE = f"Gmail：未読は {MAX_THREADS} 件までを載せています。ほかにも未読があります。"
+
+
+def collector(env: Mapping[str, str]) -> Collector:
+    """The Gmail collector for the digest: unread mail since the last digest, sorted by Haiku."""
+
+    def collect(since: datetime) -> Result:
+        try:
+            triage = run(
+                int(since.timestamp()),
+                claude_bin=claude_bin(env),
+                env=env,
+                extra_criteria=default_extra_criteria(env),
+            )
+        except TriageError as error:
+            return failed(error.kind)
+        return to_result(triage)
+
+    return collect
+
+
+def to_result(triage: Triage) -> Result:
+    """`drop` is left out. The digest writes every text here as plain text (render.py)."""
+
+    def entries(category: str) -> tuple[Entry, ...]:
+        return tuple(
+            Entry(
+                kind="mail",
+                headline=thread.sender,
+                title=thread.subject,
+                url=thread.url,
+                dedupe_key=f"gmail:{thread.thread_id}",
+                summary=thread.summary or None,
+            )
+            for thread in triage.threads
+            if thread.category == category
+        )
+
+    return Result(
+        ok=True,
+        action=entries("action"),
+        info=entries("info"),
+        usage=usage_line(triage.usage),
+        note=TRUNCATED_NOTE if triage.truncated else None,
+    )
+
+
+def usage_line(usage: Mapping[str, Any]) -> str | None:
+    """One line for the foot of the digest: per model, the input tokens (with how many of
+    them were cached) and the output tokens, then the cost the CLI reports."""
+    parts = []
+    for name, counts in usage.get("models", {}).items():
+        cached = counts["cache_read"] + counts["cache_write"]
+        total = counts["input"] + cached
+        parts.append(
+            f"{name} 入力 {total:,}（うちキャッシュ {cached:,}）"
+            f"／出力 {counts['output']:,} トークン"
+        )
+    if not parts:
+        return None
+    return "、".join(parts) + f"・約 {usage.get('cost_usd', 0.0):.3f} ドル相当"

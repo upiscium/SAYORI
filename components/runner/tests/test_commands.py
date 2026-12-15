@@ -1,6 +1,7 @@
 """The commands, run through `main` against the fake inbox-api and the fake ntfy."""
 
 import io
+import json
 import subprocess
 import sys
 import unittest
@@ -127,11 +128,11 @@ class DigestTest(RunnerTestCase):
         )
         self.assertEqual(len(self.ntfy.messages), 3)
 
-    def test_default_collectors_are_github_and_the_gmail_placeholder(self) -> None:
-        # Not called here: the default GitHub collector would run the real `gh`.
-        collectors = default_collectors(load(self.env, digest=True))
+    def test_default_collectors_are_github_and_gmail(self) -> None:
+        # Not called here: the defaults would run the real `gh` and the real Claude CLI.
+        collectors = default_collectors(load(self.env, digest=True), self.env)
         self.assertEqual(set(collectors), {"github", "gmail"})
-        self.assertIs(collectors["gmail"], gmail_placeholder)
+        self.assertIsNot(collectors["gmail"], gmail_placeholder)
         self.assertEqual(gmail_placeholder(NOW), Result(ok=True, action=(), info=(), usage=None))
 
     def test_collector_exception_counts_as_that_source_failing(self) -> None:
@@ -506,8 +507,16 @@ class ModuleEntryTest(unittest.TestCase):
         self.addCleanup(gh.close)
         gh.prs = [gh_pr("octo/app", 7, "PR-TITLE-SECRET")]
         gh.write()
+        # A fake Claude CLI next to the fake `gh`: it finds no unread mail.
+        claude = Path(gh.dir) / "claude"
+        answer = {"is_error": False, "structured_output": {"threads": [], "truncated": False}}
+        claude.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stdout.write({json.dumps(answer)!r})\n",
+            encoding="utf-8",
+        )
+        claude.chmod(0o755)
         env = {
-            "PATH": str(gh.dir),  # the only `gh` the child can find is the fake one
+            "PATH": str(gh.dir),  # the only `gh` and `claude` the child can find are the fakes
             "SAYORI_GITHUB_OWNER": "octo",
             "SAYORI_INBOX_URL": inbox.url,
             "SAYORI_PUBLIC_URL": PUBLIC_URL,

@@ -3,6 +3,7 @@ import os
 import stat
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sayori_runner import gmail_triage
@@ -187,6 +188,54 @@ class PromptAndCommandTest(unittest.TestCase):
         self.assertEqual(
             gmail_triage.claude_bin({"SAYORI_CLAUDE_BIN": "/opt/claude"}), "/opt/claude"
         )
+
+
+class CollectorTest(unittest.TestCase):
+    def triage(self, *, truncated: bool = False) -> gmail_triage.Triage:
+        threads = [
+            THREAD,
+            THREAD | {"thread_id": "2b00000000000002", "category": "info", "summary": ""},
+            THREAD | {"thread_id": "3c00000000000003", "category": "drop"},
+        ]
+        return gmail_triage.parse(cli_output(threads, truncated=truncated))
+
+    def test_action_and_info_become_entries_and_drop_is_left_out(self) -> None:
+        result = gmail_triage.to_result(self.triage())
+        self.assertTrue(result.ok)
+        (action,) = result.action
+        (info,) = result.info
+        self.assertEqual(action.kind, "mail")
+        self.assertEqual(action.headline, "田中 <tanaka@example.com>")
+        self.assertEqual(action.title, "日程の確認")
+        self.assertEqual(action.summary, "来週の候補日の返事が要る。")
+        self.assertEqual(action.dedupe_key, "gmail:1a27996ee215f0ec")
+        self.assertEqual(action.url, "https://mail.google.com/mail/u/0/#all/1a27996ee215f0ec")
+        self.assertEqual(info.dedupe_key, "gmail:2b00000000000002")
+        self.assertIsNone(info.summary)
+        self.assertIsNone(result.note)
+
+    def test_usage_line_and_truncated_note(self) -> None:
+        result = gmail_triage.to_result(self.triage(truncated=True))
+        self.assertEqual(
+            result.usage,
+            "claude-haiku 入力 170,004（うちキャッシュ 170,000）"
+            "／出力 2,000 トークン・約 0.012 ドル相当",
+        )
+        self.assertIn("50 件まで", result.note or "")
+        self.assertIsNone(gmail_triage.usage_line({"models": {}, "cost_usd": 0.0}))
+
+    def test_collector_turns_a_failed_run_into_a_failed_result(self) -> None:
+        collect = gmail_triage.collector(
+            {
+                "HOME": "/nonexistent",
+                "PATH": "/nonexistent",
+                "SAYORI_CLAUDE_BIN": "/nonexistent/claude",
+            }
+        )
+        result = collect(datetime(2026, 12, 15, tzinfo=UTC))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "claude not found")
+        self.assertEqual(result.action, ())
 
 
 class RunTest(unittest.TestCase):

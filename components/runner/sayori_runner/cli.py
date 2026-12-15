@@ -7,8 +7,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TextIO
 
-from . import commands, github
-from .collect import Collectors, gmail_placeholder
+from . import commands, github, gmail_triage
+from .collect import Collectors
 from .config import Config, ConfigError, load
 from .inbox import InboxClient
 from .ntfy import NtfyClient
@@ -33,9 +33,12 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def default_collectors(config: Config) -> Collectors:
-    """What `digest` collects from. Gmail is a placeholder until #4 C replaces it here."""
-    return {"github": github.collector(config.github_owner), "gmail": gmail_placeholder}
+def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
+    """What `digest` collects from: GitHub with `gh` (no model), Gmail through the Claude CLI."""
+    return {
+        "github": github.collector(config.github_owner),
+        "gmail": gmail_triage.collector(env),
+    }
 
 
 def main(
@@ -52,8 +55,9 @@ def main(
     out = sys.stdout if stdout is None else stdout
     err = sys.stderr if stderr is None else stderr
     args = _parser().parse_args(argv)
+    env = os.environ if env is None else env
     try:
-        config = load(os.environ if env is None else env, digest=args.command == "digest")
+        config = load(env, digest=args.command == "digest")
     except ConfigError as exc:
         print("missing environment variables: " + ", ".join(exc.missing), file=err)
         return EXIT_USAGE
@@ -61,7 +65,7 @@ def main(
     if args.command == "digest":
         started = now()
         if collectors is None:
-            collectors = default_collectors(config)
+            collectors = default_collectors(config, env)
         return commands.digest(run_for(args.slot, started), ctx, collectors, started)
     if args.command == "watchdog":
         return commands.watchdog(run_for(args.slot, now()), ctx)
