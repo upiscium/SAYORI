@@ -10,11 +10,15 @@
     flake-utils.lib.eachDefaultSystem (system:
       let pkgs = nixpkgs.legacyPackages.${system}; in {
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ uv python313 nodejs_22 just git gh jq ruff ];
+          packages = with pkgs; [ uv python313 nodejs_22 just git gh jq ruff playwright-driver.browsers ];
           shellHook = ''
             export UV_PYTHON=${pkgs.python313}/bin/python3
             export UV_PYTHON_DOWNLOADS=never
             export NEXT_TELEMETRY_DISABLED=1
+            # 通し試験のブラウザは Nix のものを使う（@playwright/test の版は、これに合わせて固定する）。
+            export PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}
+            export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+            export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true
           '';
         };
       });

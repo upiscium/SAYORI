@@ -24,3 +24,7 @@ web-build: web-install
 
 web-dev: web-install
     cd components/inbox-web && INBOX_API_URL=http://127.0.0.1:8400 npm run dev
+
+# 通し試験：本物の inbox-api と、開発用に起動した画面を使う（PC とスマホの画面幅）。
+web-e2e: web-install
+    cd components/inbox-web && npx playwright test
