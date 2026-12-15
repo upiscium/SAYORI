@@ -1,0 +1,182 @@
+"""State rules. Every mutation goes through here (one transaction each)."""
+
+import sqlite3
+from typing import Any
+
+from .db import now, transaction
+
+
+class NotFound(Exception):
+    pass
+
+
+class Conflict(Exception):
+    pass
+
+
+NOTICE_STATES = ("unread", "read")
+
+
+def _get(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        raise NotFound(item_id)
+    return row
+
+
+def _approval(conn: sqlite3.Connection, item_id: int, states: tuple[str, ...]) -> sqlite3.Row:
+    item = _get(conn, item_id)
+    if item["kind"] != "approval":
+        raise Conflict("not an approval item")
+    if item["state"] not in states:
+        raise Conflict(f"invalid transition from {item['state']}")
+    return item
+
+
+def _check_version(item: sqlite3.Row, base_version: int) -> None:
+    if item["draft_version"] != base_version:
+        raise Conflict("stale base_version")
+
+
+def _event(
+    conn: sqlite3.Connection,
+    item_id: int,
+    type_: str,
+    actor: str,
+    body: str | None = None,
+    draft_version: int | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO events (item_id, type, actor, body, draft_version, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (item_id, type_, actor, body, draft_version, now()),
+    )
+
+
+def _set_state(conn: sqlite3.Connection, item_id: int, state: str) -> None:
+    conn.execute("UPDATE items SET state = ?, updated_at = ? WHERE id = ?", (state, now(), item_id))
+
+
+def _add_draft(
+    conn: sqlite3.Connection, item_id: int, version: int, body: str, author: str
+) -> None:
+    conn.execute(
+        "INSERT INTO drafts (item_id, version, body, author, created_at) VALUES (?, ?, ?, ?, ?)",
+        (item_id, version, body, author, now()),
+    )
+    conn.execute(
+        "UPDATE items SET draft_version = ?, updated_at = ? WHERE id = ?",
+        (version, now(), item_id),
+    )
+
+
+def create_item(path: str, data: dict[str, Any]) -> tuple[int, bool]:
+    """Return (item_id, created). A repeated dedupe_key returns the existing item."""
+    with transaction(path) as conn:
+        key = data.get("dedupe_key")
+        if key is not None:
+            row = conn.execute("SELECT id FROM items WHERE dedupe_key = ?", (key,)).fetchone()
+            if row is not None:
+                return row["id"], False
+        approval = data["kind"] == "approval"
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO items (kind, state, title, source, source_ref, body, draft_version,"
+            " dedupe_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                data["kind"],
+                "awaiting_go" if approval else "unread",
+                data["title"],
+                data["source"],
+                data.get("source_ref"),
+                data["body"],
+                1 if approval else None,
+                key,
+                ts,
+                ts,
+            ),
+        )
+        item_id = cur.lastrowid
+        assert item_id is not None
+        if approval:
+            _add_draft(conn, item_id, 1, data["draft"], "sayori")
+        _event(conn, item_id, "created", data["actor"], None, 1 if approval else None)
+        return item_id, True
+
+
+def mark_read(path: str, item_id: int) -> None:
+    with transaction(path) as conn:
+        item = _get(conn, item_id)
+        if item["kind"] != "notice" or item["state"] != "unread":
+            raise Conflict("cannot mark read")
+        _set_state(conn, item_id, "read")
+        _event(conn, item_id, "read", "human")
+
+
+def edit_draft(path: str, item_id: int, base_version: int, body: str) -> None:
+    with transaction(path) as conn:
+        item = _approval(conn, item_id, ("awaiting_go",))
+        _check_version(item, base_version)
+        version = item["draft_version"] + 1
+        _add_draft(conn, item_id, version, body, "human")
+        _event(conn, item_id, "edited", "human", None, version)
+
+
+def return_item(path: str, item_id: int, base_version: int, instruction: str) -> None:
+    with transaction(path) as conn:
+        item = _approval(conn, item_id, ("awaiting_go",))
+        _check_version(item, base_version)
+        _set_state(conn, item_id, "revising")
+        _event(conn, item_id, "returned", "human", instruction, base_version)
+
+
+def cancel_return(path: str, item_id: int) -> None:
+    with transaction(path) as conn:
+        item = _approval(conn, item_id, ("revising",))
+        _set_state(conn, item_id, "awaiting_go")
+        _event(conn, item_id, "comment", "human", "return cancelled", item["draft_version"])
+
+
+def give_go(path: str, item_id: int, base_version: int) -> None:
+    with transaction(path) as conn:
+        item = _approval(conn, item_id, ("awaiting_go", "send_failed"))
+        _check_version(item, base_version)
+        _set_state(conn, item_id, "go_given")
+        _event(conn, item_id, "go", "human", None, item["draft_version"])
+
+
+def close_item(path: str, item_id: int, reason: str | None) -> None:
+    with transaction(path) as conn:
+        item = _approval(conn, item_id, ("awaiting_go", "revising", "send_failed"))
+        _set_state(conn, item_id, "closed")
+        _event(conn, item_id, "closed", "human", reason, item["draft_version"])
+
+
+def deliver_revision(path: str, item_id: int, base_version: int, body: str) -> bool:
+    """Receive a new draft for a return. True if it became current, False if kept as alternative."""
+    with transaction(path) as conn:
+        item = _get(conn, item_id)
+        if item["kind"] != "approval":
+            raise Conflict("not an approval item")
+        if item["state"] == "revising":
+            if item["draft_version"] != base_version:
+                raise Conflict("stale base_version")
+            version = item["draft_version"] + 1
+            _add_draft(conn, item_id, version, body, "sayori")
+            _set_state(conn, item_id, "awaiting_go")
+            _event(conn, item_id, "revised", "sayori", None, version)
+            return True
+        if item["state"] == "awaiting_go" and item["draft_version"] > base_version:
+            # The human edited directly after the return was cancelled: the human wins.
+            _event(conn, item_id, "revised", "sayori", body, item["draft_version"])
+            return False
+        raise Conflict(f"invalid transition from {item['state']}")
+
+
+def record_sent(path: str, item_id: int, ok: bool, detail: str | None) -> None:
+    with transaction(path) as conn:
+        item = _approval(conn, item_id, ("go_given",))
+        _set_state(conn, item_id, "sent" if ok else "send_failed")
+        _event(
+            conn, item_id, "sent" if ok else "send_failed", "sayori", detail, item["draft_version"]
+        )
