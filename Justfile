@@ -17,7 +17,7 @@ web-install:
     cd components/inbox-web && npm ci
 
 web-lint: web-install
-    cd components/inbox-web && npm run lint && npx tsc --noEmit
+    cd components/inbox-web && npm run lint
 
 web-build: web-install
     cd components/inbox-web && npm run build

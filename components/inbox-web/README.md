@@ -8,7 +8,7 @@
 
 ```sh
 nix develop --command just web-lint    # 検査
-nix develop --command just web-build   # build
+nix develop --command just web-build   # build（型の検査を含む）
 nix develop --command just web-dev     # 開発用に起動（inbox-api は 127.0.0.1:8400 を想定）
 ```
 
