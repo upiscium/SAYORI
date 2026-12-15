@@ -1,6 +1,6 @@
 # 受信箱の設計（Issue #2）
 
-状態：提案。本人の承認で確定する。
+状態：承認済み（2026-12-15、本人）。
 
 ## 1. 使用場面
 
@@ -10,10 +10,10 @@ Epic #1 の使用場面のうち、この Issue が受け持つ部分。
 2. 項目を開くと、本文（まとめ、または元の用件と下書き）が読める。
 3. GO 待ちの項目では、次の 4 つができる。
    - **直接直す**：下書きをその場で書き換えて保存する。
-   - **言葉で直しを頼む**：「2 段落目を短く」のように書いて送る。
+   - **差し戻す**：「2 段落目を短く」のように直してほしい点を書いて送り、下書きをやり直させる。
    - **GO**：今の下書きで出すことを承認する。
-   - **差し戻し**：出さずに閉じる。理由を添えられる。
-4. 項目ごとに会話の記録（頼んだ直し、返ってきた版、GO、差し戻し）が時刻順に残る。
+   - **閉じる**：出さずに項目を終わらせる。理由を添えられる。
+4. 項目ごとに会話の記録（差し戻し、返ってきた版、GO、閉じた理由）が時刻順に残る。
 5. PC とスマホで、同じ画面で同じことができる。
 6. 収集やモデルが止まっていても、受信箱は開けて、読めて、操作できる。
 
@@ -22,7 +22,7 @@ Epic #1 の使用場面のうち、この Issue が受け持つ部分。
 ## 2. 範囲外
 
 - 項目を自動で作ること、通知、実際の送信（#3〜#5）
-- 直しの依頼にモデルが応えること（#5。この Issue では依頼が記録され、「直し待ち」になるところまで）
+- 差し戻しにモデルが応えること（#5。この Issue では差し戻しが記録され、「直し待ち」になるところまで）
 - 資料（スライド・PDF）の表示と編集
 - 本人以外の利用者
 
@@ -66,7 +66,7 @@ deploy/
 ### events（記録）
 
 `item_id`・`type`・`actor`（`human`／`sayori`）・`body`・`draft_version`・`created_at`。追記するだけ。
-`type` は `created`・`read`・`edited`・`revision_requested`・`revised`・`go`・`returned`・`sent`・`send_failed`・`comment`。
+`type` は `created`・`read`・`edited`・`returned`（差し戻し）・`revised`・`go`・`closed`・`sent`・`send_failed`・`comment`。
 
 ### 状態
 
@@ -76,20 +76,20 @@ GO 待ち：
 
 ```
 awaiting_go ──直接直す──▶ awaiting_go（版が 1 つ進む）
-awaiting_go ──言葉で直しを頼む──▶ revising ──新しい版が届く──▶ awaiting_go
+awaiting_go ──差し戻す──▶ revising ──新しい版が届く──▶ awaiting_go
 awaiting_go ──GO──▶ go_given ──▶ sent ／ send_failed
-awaiting_go ──差し戻し──▶ returned
+awaiting_go ──閉じる──▶ closed
 send_failed ──GO──▶ go_given
 ```
 
-- `revising` の間は GO を出せない。直しの依頼は取り消せる（`awaiting_go` に戻る）。
+- `revising` の間は GO を出せない。差し戻しは取り消せる（`awaiting_go` に戻る）。
 - `go_given` より後は下書きを変えられない。GO はどの版に対して出したかを記録する。
-- `sent`・`returned` は終わりの状態。
+- `sent`・`closed` は終わりの状態。`send_failed` からも閉じられる。
 
-### 直接の直しと、言葉で頼んだ直しがぶつかったとき
+### 直接の直しと、差し戻しがぶつかったとき
 
 - 保存と GO は、画面が持っている版の番号を一緒に送る。今の版と違えば受け付けず、「別の版が届いています」と出して読み直させる。
-- 頼んだ直しが届いたとき、その依頼の後に本人が直接直していたら、届いた版は現在の版にせず、記録に「別案」として残す。**本人の直しが常に勝つ。**
+- 差し戻しへの新しい版が届いたとき、その差し戻しの後に本人が直接直していたら、届いた版は現在の版にせず、記録に「別案」として残す。**本人の直しが常に勝つ。**
 
 ## 5. API
 
@@ -101,10 +101,10 @@ send_failed ──GO──▶ go_given
 | 1 件（本文・現在の下書き・記録） | `GET /api/items/{id}` |
 | 読んだ | `POST /api/items/{id}/read` |
 | 直接直す | `PUT /api/items/{id}/draft`（`base_version`・`body`） |
-| 言葉で直しを頼む | `POST /api/items/{id}/revision-requests`（`base_version`・`instruction`） |
-| 直しの依頼を取り消す | `DELETE /api/items/{id}/revision-requests/current` |
+| 差し戻す | `POST /api/items/{id}/returns`（`base_version`・`instruction`） |
+| 差し戻しを取り消す | `DELETE /api/items/{id}/returns/current` |
 | GO | `POST /api/items/{id}/go`（`base_version`） |
-| 差し戻し | `POST /api/items/{id}/return`（`reason` 任意） |
+| 閉じる | `POST /api/items/{id}/close`（`reason` 任意） |
 | ログイン・ログアウト | `POST /api/session`・`DELETE /api/session` |
 
 項目を作る側向け（`/internal/*`、同じホストの中からだけ、共有の鍵で認証）：
@@ -112,7 +112,7 @@ send_failed ──GO──▶ go_given
 | 操作 | メソッドとパス |
 |---|---|
 | 項目を作る（`dedupe_key` が同じなら既存を返す） | `POST /internal/items` |
-| 頼まれた直しの一覧 | `GET /internal/revision-requests?state=open` |
+| 未対応の差し戻しの一覧 | `GET /internal/returns?state=open` |
 | 直した版を届ける | `POST /internal/items/{id}/revisions` |
 | GO が出た項目の一覧 | `GET /internal/items?state=go_given` |
 | 送った・送れなかったを記録する | `POST /internal/items/{id}/sent`・`/send-failed` |
@@ -121,7 +121,7 @@ send_failed ──GO──▶ go_given
 
 - 届く範囲は LAN と Tailnet だけ。インターネットには公開しない。
 - 合言葉 1 つでログインする。合言葉はハッシュ（scrypt）を環境変数で渡し、平文は置かない。
-- ログインするとセッションの Cookie を出す（`HttpOnly`・`SameSite=Strict`、HTTPS のときは `Secure`、有効期間 30 日）。
+- ログインするとセッションの Cookie を出す（`HttpOnly`・`SameSite=Strict`、HTTPS のときは `Secure`、有効期間 90 日）。
 - 変更を伴う要求は `Origin` を確かめる。
 - ログインの失敗は、同じ送信元から 5 回続いたら 15 分受け付けない。
 - 本文や下書きをログに書かない。
@@ -129,9 +129,9 @@ send_failed ──GO──▶ go_given
 ## 7. 画面
 
 - **一覧**：上に「GO 待ち n 件・未読 n 件」。項目は 1 行ずつで、種類、題、出どころ、時刻。GO 待ちを上にまとめる。
-- **項目**：本文、その下に下書き（GO 待ちのみ）、その下に記録。下書きの下に「直しを頼む」の入力欄と、GO・差し戻しのボタン。
+- **項目**：本文、その下に下書き（GO 待ちのみ）、その下に記録。下書きの下に、差し戻しの入力欄と、GO・差し戻す・閉じるのボタン。
 - スマホは 1 列。PC は左に一覧、右に項目の 2 列。
-- GO と差し戻しは、押した後に確かめの 1 段を挟む（押し間違いを防ぐ）。
+- GO・差し戻す・閉じるは、押した後に確かめの 1 段を挟む（押し間違いを防ぐ）。
 - 飾りは最小限にし、文字の読みやすさを優先する。明るい配色と暗い配色の両方に対応する。
 - 本文と下書きは Markdown として表示する。下書きの編集は素の文字の入力欄で行う。
 
@@ -153,8 +153,8 @@ send_failed ──GO──▶ go_given
 | D | inbox-web：一覧と項目の画面、5 つの操作 | 直接（デザインを伴うため） |
 | E | Playwright の通し試験と、compose での確認 | 直接 |
 
-## 10. 本人に確かめたい点
+## 10. 本人の決定（2026-12-15）
 
-1. **「差し戻し」の意味**を「出さずに閉じる」とした。「やり直させる」の意味なら、「言葉で直しを頼む」と同じ動きになるので、ボタンを 1 つ減らせる。
-2. **GO の後の確かめの 1 段**は要るか。要らなければ 1 回で確定にする。
-3. **ログインの有効期間** 30 日でよいか。
+1. 「差し戻し」は「やり直させる」の意味。直してほしい点を書いて送る操作と同じものにする。出さずに終わらせる操作は「閉じる」として別に持つ。
+2. GO・差し戻す・閉じるには、確かめの 1 段を挟む。
+3. ログインの有効期間は 90 日。
