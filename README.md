@@ -22,6 +22,7 @@
 |---|---|
 | `components/inbox-api/` | 受信箱の保存と API（Python） |
 | `components/inbox-web/` | 受信箱の画面（Next.js） |
+| `components/runner/` | 時刻で起動する処理（まとめ・見張り・通知）。設計は `docs/runner/DESIGN.md`（未実装） |
 | `deploy/` | compose と systemd の定義、配置の手順（[`deploy/README.md`](deploy/README.md)） |
 | `docs/` | 設計文書 |
 
