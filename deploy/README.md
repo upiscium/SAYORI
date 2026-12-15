@@ -7,9 +7,10 @@
 | サービス | 内容 | 外から届くか |
 |---|---|---|
 | `inbox-web` | 受信箱の画面（Next.js）。`/api/*` を `inbox-api` に中継する | 届く（`SAYORI_WEB_BIND`:`SAYORI_WEB_PORT`） |
-| `inbox-api` | 受信箱の保存と API | 届かない（compose の中だけ） |
+| `inbox-api` | 受信箱の保存と API | ホストの中だけ（`127.0.0.1`:`SAYORI_API_PORT`）。runner が繋ぐ |
+| `ntfy` | スマホへの通知 | 届く（`SAYORI_NTFY_BIND`:`SAYORI_NTFY_PORT`） |
 
-データは、ボリューム `sayori_inbox-data` の中の SQLite のファイル 1 つ。
+データは、ボリューム `sayori_inbox-data`（受信箱。SQLite のファイル 1 つ）と、`sayori_ntfy-data`・`sayori_ntfy-cache`（ntfy の利用者と、届ける前の通知）。
 
 ## 手順
 
@@ -26,13 +27,19 @@ openssl rand -base64 32
 # 3. ブラウザで開くアドレスを SAYORI_INBOX_ALLOWED_ORIGINS に、
 #    待ち受けるアドレスとポートを SAYORI_WEB_BIND・SAYORI_WEB_PORT に入れる
 
-# 4. 起動して、確かめる
+# 4. ntfy の利用者 2 人（runner・phone）のハッシュと、runner のトークンを作って入れる
+#    （作り方は sayori.env.example の中。$ を含む値は一重引用符で囲む）
+
+# 5. 起動して、確かめる
 docker compose --env-file sayori.env up -d --build --wait
-./smoke.sh sayori.env '<合言葉>'
+./smoke.sh sayori.env '<受信箱の合言葉>' '<ntfy の phone の合言葉>'
+
+# 6. スマホの ntfy アプリに、サーバー（SAYORI_NTFY_BASE_URL）・利用者 phone・トピック sayori を足す
 ```
 
 `smoke.sh` は、ログイン、Origin の確認、項目を作る側の鍵、画面から内部向けの API に届かないこと、
-再起動の後もデータが残ることを確かめる。確認用の項目（題 `smoke`）が 1 件残る。
+再起動の後もデータが残ること、ntfy の権限（runner は書くだけ、phone は読むだけ、認証なしは不可）を確かめる。
+確認用の項目（題 `smoke`）が 1 件残り、ntfy に確認用の通知が 1 件届く。
 
 ## systemd で常時動かす
 

@@ -36,6 +36,7 @@ const eventLabel: Record<EventType, string> = {
   sent: "送信した",
   send_failed: "送信に失敗した",
   comment: "メモ",
+  notified: "通知を送った",
 };
 
 export function describeEvent(event: ItemEvent): string {
@@ -45,7 +46,8 @@ export function describeEvent(event: ItemEvent): string {
   if (event.type === "revised" && event.body !== null) {
     return "直した版が届いた（別案。現在の下書きは変えていない）";
   }
-  return eventLabel[event.type];
+  // 画面より新しい API が、知らない種類の記録を返しても、空にしない。
+  return eventLabel[event.type] ?? event.type;
 }
 
 /** 記録の本文として画面に出してよいもの（固定の英語の目印は出さない）。 */

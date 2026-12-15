@@ -72,16 +72,30 @@ jobs:
       - name: Write a throwaway env file
         working-directory: deploy
         run: |
-          cp sayori.env.example sayori.env
-          docker compose --env-file sayori.env build inbox-api
-          hash=$(printf 'ci-passphrase\n' | docker compose --env-file sayori.env run --rm --no-deps -T inbox-api python -m sayori_inbox.passphrase)
-          sed -i "s|^SAYORI_INBOX_PASSPHRASE_HASH=.*|SAYORI_INBOX_PASSPHRASE_HASH=$hash|" sayori.env
-          sed -i "s|^SAYORI_INBOX_INTERNAL_TOKEN=.*|SAYORI_INBOX_INTERNAL_TOKEN=$(openssl rand -hex 24)|" sayori.env
+          pip install --quiet bcrypt
+          docker build --quiet -t sayori-inbox-api-ci ../components/inbox-api
+          export PASSPHRASE_HASH=$(printf 'ci-passphrase\n' | docker run --rm -i sayori-inbox-api-ci python -m sayori_inbox.passphrase)
+          export NTFY_TOKEN=$(docker run --rm binwiederhier/ntfy:v2.38.4 token generate | grep -o 'tk_[a-z0-9]*')
+          python3 - <<'PY'
+          import os, re, secrets, bcrypt
+          def h(pw): return bcrypt.hashpw(pw.encode(), bcrypt.gensalt(10)).decode().replace("$2b$", "$2a$")
+          values = {
+              "SAYORI_INBOX_PASSPHRASE_HASH": os.environ["PASSPHRASE_HASH"],
+              "SAYORI_INBOX_INTERNAL_TOKEN": secrets.token_hex(24),
+              "SAYORI_NTFY_TOKEN": os.environ["NTFY_TOKEN"],
+              "SAYORI_NTFY_AUTH_USERS": "'runner:%s:user,phone:%s:user'" % (h(secrets.token_hex(16)), h("ci-phone")),
+          }
+          text = open("sayori.env.example").read()
+          for key, value in values.items():
+              text, n = re.subn(rf"(?m)^{key}=.*$", lambda m: f"{key}={value}", text)
+              assert n == 1, key
+          open("sayori.env", "w").write(text)
+          PY
       - name: Start
         working-directory: deploy
         run: docker compose --env-file sayori.env up -d --build --wait
       - name: Smoke test
-        run: deploy/smoke.sh deploy/sayori.env ci-passphrase
+        run: deploy/smoke.sh deploy/sayori.env ci-passphrase ci-phone
       - name: Logs on failure
         if: failure()
         working-directory: deploy

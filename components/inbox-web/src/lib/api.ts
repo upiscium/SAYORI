@@ -21,7 +21,8 @@ export type EventType =
   | "closed"
   | "sent"
   | "send_failed"
-  | "comment";
+  | "comment"
+  | "notified";
 
 export interface ItemSummary {
   id: number;
