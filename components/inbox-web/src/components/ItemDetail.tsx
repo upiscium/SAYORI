@@ -4,7 +4,14 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import { ApiError, api, type Item } from "@/lib/api";
-import { describeEvent, eventBody, formatTime, sourceLabel, stateLabel } from "@/lib/labels";
+import {
+  describeEvent,
+  eventBody,
+  formatTime,
+  isInternalEvent,
+  sourceLabel,
+  stateLabel,
+} from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import styles from "./inbox.module.css";
 
@@ -331,7 +338,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       <section aria-label="記録">
         <h3 className={styles.sectionTitle}>記録</h3>
         <ol className={styles.events}>
-          {item.events.map((event, index) => {
+          {item.events.filter((event) => !isInternalEvent(event)).map((event, index) => {
             const body = eventBody(event);
             return (
               <li key={index} className={styles.event}>
