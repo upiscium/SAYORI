@@ -119,7 +119,8 @@ jobs:
           python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "notify: sent"
           python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "already sent"
           python3 -m sayori_runner watchdog --slot morning | tee /dev/stderr | grep -q "digest present"
-          curl -s -u phone:ci-phone "http://127.0.0.1:3401/sayori/json?poll=1" | grep -c '"click":"http://127.0.0.1:3400/?item=' | grep -qx 2
+          # runner が送った通知は 2 件（作れなかった知らせと、まとめ）。smoke.sh の確認用の 1 件は数えない。
+          curl -s -u phone:ci-phone "http://127.0.0.1:3401/sayori/json?poll=1" | grep -v '"title":"smoke"' | grep -c '"click":"http://127.0.0.1:3400/?item=' | grep -qx 2
       - name: Logs on failure
         if: failure()
         working-directory: deploy
