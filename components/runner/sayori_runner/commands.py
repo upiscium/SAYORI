@@ -1,25 +1,20 @@
 """The commands. Each runs once and returns the exit code (0 done, 1 failed)."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TextIO
 
+from . import render, state
+from .collect import Collectors, failed
 from .config import Config
 from .inbox import InboxClient, InboxError, InboxUnreachable
 from .notify import item_url, notify_item
 from .ntfy import NtfyClient, NtfyError
 from .slot import Run
 
-# Takes the run, returns the digest body in Markdown.
-Compose = Callable[[Run], str]
-
+DIGEST_PREFIX = "digest:"
 MISSED_BODY = "予定の時刻から 30 分たっても、まとめが受信箱に入りませんでした。"
 UNREACHABLE_TITLE = "受信箱に繋がりません"
-
-
-def placeholder_compose(run: Run) -> str:
-    """The digest content until #4 builds the real one."""
-    return "（まとめの中身は、まだ作っていません）"
 
 
 @dataclass(frozen=True)
@@ -31,16 +26,62 @@ class Context:
     err: TextIO
 
 
-def digest(run: Run, ctx: Context, compose: Compose = placeholder_compose) -> int:
+def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) -> int:
+    """Collect, make the single items (not notified), then the digest item, and notify.
+
+    `started` is when this run began collecting: a source that succeeds is collected up to it.
+    """
     try:
-        body = compose(run)
-    except Exception as exc:
-        # Only the exception's type: its message may carry what was being summarised.
-        print(f"digest: compose failed ({type(exc).__name__})", file=ctx.err)
+        previous = state.cursors(ctx.inbox.latest(DIGEST_PREFIX), started)
+    except InboxError as exc:
+        print(f"digest: inbox failed ({exc})", file=ctx.err)
         return 1
+    results = {}
+    for source, collect in collectors.items():
+        since = previous.get(source, started - state.DEFAULT_BACK)
+        try:
+            result = collect(since)
+        except Exception as exc:
+            # Only the exception's type: its message may carry what was being collected.
+            result = failed(type(exc).__name__)
+        results[source] = result
+        if result.ok:
+            counts = f"{len(result.action)} action, {len(result.info)} info"
+            print(f"digest: {source} ok ({counts})", file=ctx.out)
+        else:
+            print(f"digest: {source} failed ({result.error or 'no reason given'})", file=ctx.err)
+    good = {source: result for source, result in results.items() if result.ok}
+    if not good:
+        print("digest: nothing could be collected", file=ctx.err)
+        return 1
+    body = render.digest_body(results)
+    # A source that failed keeps its previous time, so its part comes with the next digest.
+    times = previous | {source: started for source in good}
+    usage = {s: render.one_line(r.usage) for s, r in good.items() if r.usage}
+    recorded = True
     try:
+        made = 0
+        for source, result in good.items():
+            for entry in result.action:
+                _, created = ctx.inbox.create_notice(
+                    render.entry_title(entry),
+                    render.item_body(entry),
+                    entry.dedupe_key,
+                    source=source,
+                    source_ref=render.safe_url(entry.url),
+                )
+                made += created
+        print(f"digest: created {made} items", file=ctx.out)
         item, created = ctx.inbox.create_notice(run.digest_title, body, run.digest_key)
         _report_item("digest", item["id"], created, ctx)
+        if created:
+            try:
+                ctx.inbox.add_comment(item["id"], state.line(times, usage))
+                print(f"digest: recorded state on item {item['id']}", file=ctx.out)
+            except InboxError as exc:
+                # The item stays. The next run collects again from the record before this one.
+                print(f"digest: could not record state ({exc})", file=ctx.err)
+                recorded = False
         notify_item(item, ctx.config, ctx.inbox, ctx.ntfy, ctx.out)
     except InboxError as exc:
         print(f"digest: inbox failed ({exc})", file=ctx.err)
@@ -48,7 +89,7 @@ def digest(run: Run, ctx: Context, compose: Compose = placeholder_compose) -> in
     except NtfyError as exc:
         print(f"digest: ntfy failed ({exc})", file=ctx.err)
         return 1
-    return 0
+    return 0 if recorded else 1
 
 
 def watchdog(run: Run, ctx: Context) -> int:

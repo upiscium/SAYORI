@@ -1,8 +1,8 @@
 # runner
 
-時刻で起動される命令の集まり。ホストの上で systemd の timer から起動され、1 回動いて終わる。設計は [`docs/runner/DESIGN.md`](../../docs/runner/DESIGN.md)。
+時刻で起動される命令の集まり。ホストの上で systemd の timer から起動され、1 回動いて終わる。設計は [`docs/runner/DESIGN.md`](../../docs/runner/DESIGN.md)、まとめの中身の設計は [`docs/digest/DESIGN.md`](../../docs/digest/DESIGN.md)。
 
-Python の標準ライブラリだけで動く（依存なし）。`inbox-api` とは API だけで繋ぐ。
+Python の標準ライブラリだけで動く（依存なし）。`inbox-api` とは API だけで繋ぐ。GitHub は `gh`（`PATH` にあるもの。runner を動かす利用者のログイン）で読む。
 
 ```sh
 cd components/runner
@@ -15,7 +15,7 @@ ruff check . && ruff format --check .           # 検査
 
 | 命令 | 動き |
 |---|---|
-| `python3 -m sayori_runner digest --slot morning\|evening` | その回のまとめの項目（`kind=notice`・`source=sayori`、題 `12/15 朝のまとめ`）を作り、通知する。中身は、まだ仮の 1 行。 |
+| `python3 -m sayori_runner digest --slot morning\|evening` | GitHub と Gmail を集め、要対応の 1 件ごとの項目（通知しない）と、その回のまとめの項目（`kind=notice`・`source=sayori`、題 `12/15 朝のまとめ`）を作り、まとめだけを通知する。 |
 | `python3 -m sayori_runner watchdog --slot morning\|evening` | その回のまとめが受信箱にあるか確かめる。あれば何もしない。無ければ、知らせの項目（題 `12/15 朝のまとめを作れませんでした`）を作り、通知する。 |
 | `python3 -m sayori_runner notify --item ID` | 項目 1 件の通知を送る（手での確認用）。 |
 
@@ -23,8 +23,60 @@ ruff check . && ruff format --check .           # 検査
 - **通知**は、ntfy に 1 件送る：題は項目の題、本文は種類（`知らせ`・`GO 待ち`）、押したときの行き先は `<SAYORI_PUBLIC_URL>/?item=<ID>`。項目の本文と下書きは送らない。項目の `events` に `notified` があれば送らない。送れたら、`inbox-api` に `notified` を記録する。
 - **`watchdog` で `inbox-api` に繋がらないとき**（接続の失敗、時間切れ、5xx）は、項目を作れないので、ntfy にだけ、題「受信箱に繋がりません」（行き先なし）の 1 件を送る。
 - **`notify`** は、項目を読まない（内部向けに ID で読む経路が無い）。`events` を確かめずに、題「項目 <ID>」で 1 件送り、送れたら `notified` を記録する。すでに記録があっても、失敗にしない。
-- **`digest` の中身**は、差し替えられる関数（回を受け取り、Markdown の本文を返す。`sayori_runner.cli.main` の `compose`）から得る。関数が例外を出したら、項目を作らない。
 - **HTTP**：リダイレクトをたどらない。時間切れは 1 回の要求につき 10 秒。再試行しない（次の起動か、`watchdog` に任せる）。環境変数のプロキシは使わない。
+
+## まとめ（`digest`）
+
+1. **前回の時刻**を、集める先（`github`・`gmail`）ごとに得る。`GET /internal/items/latest?key_prefix=digest:` の項目の `events` から、`type=comment` で `sayori-digest-state: ` で始まる最後の行を探し、続く JSON の `cursors` を読む。項目が無い、行が無い、JSON が読めない、値が 7 日より前（または今より後）なら、その先は 24 時間前。
+2. **集める**。集める関数は、先ごとに 1 つ（前回の時刻を受け取り、結果を返す。`sayori_runner.collect` の `Result`・`Entry`）。使う関数は `sayori_runner.cli.default_collectors` の 1 か所で決まり、`main` の `collectors` で差し替えられる。Gmail は、まだ「成功・一覧は空・利用量なし」を返すだけ（`collect.gmail_placeholder`）。関数が例外を出したら、その先は失敗として扱う。
+3. **個別の項目**を、要対応の 1 件ごとに作る（`kind=notice`、`source` は `github` か `gmail`、`source_ref` は元の用件の URL、題は「見出し：題」、本文は要点と元の用件へのリンク）。通知しない。`dedupe_key` が同じ項目がすでにあれば、増えない。
+4. **まとめの項目**を作り、通知する。新しく作ったときだけ、`POST /internal/items/{id}/comments` で記録を 1 つ足す：`sayori-digest-state: {"cursors": {"github": "2026-12-14T23:30:00Z", "gmail": "…"}}`（成功した先は、この回を始めた時刻。失敗した先は、前回の値のまま。利用量があれば `"usage": {"<先>": "<利用量の文字>"}` も入る）。記録を足せなかったら終了コード 1（項目は残り、通知もする。次の回は、1 つ前の記録か 24 時間前から集め直す）。
+
+- **片方が失敗した回**は、取れた分でまとめを作る。**両方が失敗した回**は、項目を 1 つも作らず、終了コード 1。
+- **同じ回をもう一度起動したとき**、まとめの項目がすでにあれば、本文も記録も変えず、通知の処理だけを通す（集めることと、個別の項目の確認は、もう一度行う）。
+
+### GitHub の収集
+
+`gh` をシェルを通さずに呼ぶ。時間切れは 1 回 60 秒。何も既読にせず、何も操作しない。
+
+| 集めるもの | 取り方 | `dedupe_key` |
+|---|---|---|
+| 判断待ちの PR（`pr`） | `gh search prs --owner=<持ち主> --state=open --draft=false`。毎回、全部が要対応 | `github:pr:<owner>/<repo>#<番号>` |
+| 止まった Issue（`kagari`） | `gh search issues --owner=<持ち主> --state=open --label kagari:blocked`。毎回、全部が要対応 | `github:issue:<owner>/<repo>#<番号>` |
+| 自分あての通知（`notification`） | `gh api notifications?…`（未読）のうち、`reason` が `review_requested`・`mention`・`assign` で、`updated_at` が前回の時刻より後のもの | `github:notification:<スレッドの ID>` |
+
+- 通知が、上の一覧にある PR（または Issue）についてのものなら、通知の行は出さない（PR や Issue の行を残す）。
+- それぞれ 100 件まで。超えたら、注記に書く。
+- `gh` が無い、0 以外で終わる、時間切れ、出力が JSON でない（または想定した形でない）ときは、GitHub の結果は「失敗」。
+
+### まとめの形
+
+```markdown
+> GitHub を読めませんでした。GitHub の分は、次のまとめに入ります。
+
+## 要対応（3 件）
+
+- **[メール]** 差出人：件名 — 要点 [開く](https://…)
+- **[PR]** owner/repo \#12：題 [開く](https://github.com/owner/repo/pull/12)
+- **[KAGARI]** owner/repo \#34：題（止まっています） [開く](https://github.com/owner/repo/issues/34)
+
+GitHub：通知は 100 件までを載せています。ほかにもあります。
+
+## 知っておくこと（1 件）
+
+- **[メール]** 差出人：件名 — 要点 [開く](https://…)
+
+---
+利用量：Haiku 入力 182,000／出力 2,200 トークン
+```
+
+- 先頭の引用は、片方が失敗した回だけ（Gmail のときは「> Gmail を読めませんでした。メールの分は、次のまとめに入ります。」）。
+- 0 件の節は出さない。両方 0 件で、欠けも無ければ、「新しいものはありません。」とだけ書く。
+- 行の印は `**[メール]**`・`**[PR]**`・`**[KAGARI]**`・`**[通知]**`。節の中は、メール、GitHub の順。
+- 見出し・題・要点・注記・利用量は、ただの文字として出す：`\`・`` ` ``・`*`・`_`・`[`・`]`・`<`・`>`・`#`・`|`・`!` の前に `\` を置き、改行と制御文字を空白にする。
+- リンクは、元の用件の URL が `https://` で始まり、空白や `<`・`>`・引用符などを含まないときだけ付ける（`(`・`)` は `%28`・`%29` にする）。それ以外は、リンクを付けない（個別の項目の `source_ref` も空にする）。
+- 注記は、その先の行がある節の後ろに 1 行で書く（要対応に行があれば要対応、無ければ知っておくこと、どちらにも無ければ本文の後ろ）。
+- 利用量の行は、利用量を返した先があるときだけ書く。
 
 ## 環境変数
 
@@ -38,23 +90,28 @@ ruff check . && ruff format --check .           # 検査
 | `SAYORI_NTFY_URL` | ntfy のアドレス | `http://127.0.0.1:3401` |
 | `SAYORI_NTFY_TOPIC` | ntfy のトピック | `sayori` |
 | `SAYORI_NTFY_TOKEN` | ntfy に書くためのトークン | 終了コード 2 |
+| `SAYORI_GITHUB_OWNER` | 自分のリポジトリの持ち主（GitHub の利用者名）。`digest` だけが使う | `digest` は終了コード 2（`watchdog` と `notify` は、無くても動く） |
 
-空の値と空白だけの値は、未設定として扱う。必須の 3 つのどれかが無ければ、HTTP の要求を 1 つも出さずに、足りない名前を標準エラーに出して終わる。
+空の値と空白だけの値は、未設定として扱う。必須のどれかが無ければ、HTTP の要求も `gh` の呼び出しも 1 つも出さずに、足りない名前を標準エラーに出して終わる。
 
 ## 終了コード
 
 | コード | 意味 |
 |---|---|
 | 0 | 終わった。`watchdog` が知らせを作って通知したときと、すでに作った・通知した回をもう一度起動したときも 0。 |
-| 1 | 失敗した。中身を作る関数の例外（項目は作らない）、ntfy に送れない（接続の失敗、時間切れ、200 以外。`notified` は記録せず、項目は受信箱に残る）、`inbox-api` に繋がらない、`inbox-api` が想定しない応答を返した。 |
+| 1 | 失敗した。GitHub と Gmail の両方を集められない（項目は作らない）、まとめの記録を足せない（項目は残る）、ntfy に送れない（接続の失敗、時間切れ、200 以外。`notified` は記録せず、項目は受信箱に残る）、`inbox-api` に繋がらない、`inbox-api` が想定しない応答を返した。 |
 | 2 | 必須の環境変数が無い。または、命令の書き方が違う（`--slot` が `morning`・`evening` 以外など）。 |
 
 ## 出力
 
-標準出力に、何をしたかを 1 行ずつ出す。失敗の理由は標準エラーに出す。項目の本文・下書き・鍵・トークンは出さない。
+標準出力に、何をしたかを 1 行ずつ出す。失敗の理由は標準エラーに出す（集められなかった先は `digest: github failed (gh timed out)` のように、決まった短い理由だけ）。項目の本文・下書き・鍵・トークンと、集めたものの題・要点・URL は出さない。
 
 ```
+digest: github ok (3 action, 0 info)
+digest: gmail ok (0 action, 0 info)
+digest: created 3 items
 digest: created item 12
+digest: recorded state on item 12
 digest: item 12 already exists
 notify: sent item 12
 notify: already sent item 12

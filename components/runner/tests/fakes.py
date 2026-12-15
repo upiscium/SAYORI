@@ -2,11 +2,14 @@
 
 import json
 import socket
+import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 class _Fake:
@@ -66,12 +69,14 @@ class _Fake:
 
 
 class FakeInbox(_Fake):
-    """Enough of inbox-api's `/internal/*` for the runner: create, by-key, notified."""
+    """Enough of inbox-api's `/internal/*` for the runner: create, by-key, latest, comments,
+    notified."""
 
     def __init__(self, token: str) -> None:
         self.token = token
         self.items: list[dict[str, Any]] = []
         self.fail_status: int | None = None  # answer every request with this status
+        self.fail_comments: int | None = None  # answer only `comments` with this status
         super().__init__()
 
     def respond(self, record: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
@@ -92,6 +97,7 @@ class FakeInbox(_Fake):
                 "state": "unread",
                 "title": data["title"],
                 "source": data["source"],
+                "source_ref": data.get("source_ref"),
                 "body": data["body"],
                 "draft": None,
                 "dedupe_key": data["dedupe_key"],
@@ -99,6 +105,24 @@ class FakeInbox(_Fake):
             }
             self.items.append(item)
             return 201, item, {}
+        if method == "GET" and path.startswith("/internal/items/latest?"):
+            prefix = parse_qs(urlsplit(path).query)["key_prefix"][0]
+            for item in reversed(self.items):
+                if (item["dedupe_key"] or "").startswith(prefix):
+                    return 200, item, {}
+            return 404, {"detail": "not found"}, {}
+        if method == "POST" and path.startswith("/internal/items/") and path.endswith("/comments"):
+            if self.fail_comments is not None:
+                return self.fail_comments, {"detail": "LEAK-IN-ERROR-BODY"}, {}
+            item_id = int(path.split("/")[3])
+            body = record["json"]["body"]
+            if not 1 <= len(body) <= 4000:
+                return 422, {"detail": "bad body"}, {}
+            for item in self.items:
+                if item["id"] == item_id:
+                    item["events"].append({"type": "comment", "actor": "sayori", "body": body})
+                    return 200, item, {}
+            return 404, {"detail": "not found"}, {}
         if method == "GET" and path.startswith("/internal/items/by-key/"):
             key = unquote(path.removeprefix("/internal/items/by-key/"))
             for item in self.items:
@@ -120,6 +144,10 @@ class FakeInbox(_Fake):
     def notified(item: dict[str, Any]) -> bool:
         return any(e["type"] == "notified" for e in item["events"])
 
+    @staticmethod
+    def comments(item: dict[str, Any]) -> list[str]:
+        return [e["body"] for e in item["events"] if e["type"] == "comment"]
+
     def add_item(self, **fields: Any) -> dict[str, Any]:
         item = {
             "id": len(self.items) + 12,
@@ -127,6 +155,7 @@ class FakeInbox(_Fake):
             "state": "unread",
             "title": "題",
             "source": "sayori",
+            "source_ref": None,
             "body": "",
             "draft": None,
             "dedupe_key": None,
@@ -165,3 +194,127 @@ def closed_port_url() -> str:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+_GH_SCRIPT = r"""#!{python}
+import json
+import sys
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+here = Path(__file__).resolve().parent
+conf = json.loads((here / "conf.json").read_text(encoding="utf-8"))
+argv = sys.argv[1:]
+with open(here / "calls.jsonl", "a", encoding="utf-8") as log:
+    log.write(json.dumps(argv) + "\n")
+if argv[:2] == ["search", "prs"]:
+    what = "prs"
+elif argv[:2] == ["search", "issues"]:
+    what = "issues"
+elif argv[:1] == ["api"] and argv[1].startswith("notifications?"):
+    what = "notifications"
+else:
+    sys.exit(64)
+mode = conf["modes"].get(what, "ok")
+if mode == "exit":
+    print("LEAK-IN-GH-STDERR", file=sys.stderr)
+    sys.exit(1)
+if mode == "sleep":
+    time.sleep(30)
+if mode == "garbage":
+    print("<html>LEAK-IN-GH-STDOUT")
+    sys.exit(0)
+rows = conf[what]
+if not isinstance(rows, list):
+    pass
+elif what == "notifications":
+    query = parse_qs(urlsplit(argv[1]).query)
+    size, page = int(query["per_page"][0]), int(query["page"][0])
+    rows = rows[(page - 1) * size : page * size]
+else:
+    limit = [int(a.split("=")[1]) for a in argv if a.startswith("--limit=")][0]
+    rows = rows[:limit]
+print(json.dumps(rows))
+"""
+
+
+class FakeGh:
+    """A `gh` executable in a temporary directory. It answers `search prs`, `search issues`
+    and `api notifications?...` from the lists below, ignores every filter (the collector must
+    not rely on `gh` alone for the time and the reason), and logs its arguments."""
+
+    def __init__(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.path = str(self.dir / "gh")
+        (self.dir / "gh").write_text(_GH_SCRIPT.format(python=sys.executable), encoding="utf-8")
+        (self.dir / "gh").chmod(0o755)
+        self.prs: list[Any] = []
+        self.issues: list[Any] = []
+        self.notifications: list[Any] = []
+        self.modes: dict[str, str] = {}  # per call: "exit", "sleep" or "garbage"
+        self.write()
+
+    def write(self) -> None:
+        """Make the executable use the current lists and modes."""
+        conf = {
+            "prs": self.prs,
+            "issues": self.issues,
+            "notifications": self.notifications,
+            "modes": self.modes,
+        }
+        (self.dir / "conf.json").write_text(json.dumps(conf), encoding="utf-8")
+
+    @property
+    def calls(self) -> list[list[str]]:
+        log = self.dir / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def close(self) -> None:
+        self._tmp.cleanup()
+
+
+def gh_pr(repo: str, number: int, title: str = "題", **fields: Any) -> dict[str, Any]:
+    """One row of `gh search prs --json`."""
+    return {
+        "number": number,
+        "title": title,
+        "url": f"https://github.com/{repo}/pull/{number}",
+        "repository": {"name": repo.split("/")[1], "nameWithOwner": repo},
+        "isDraft": False,
+    } | fields
+
+
+def gh_issue(repo: str, number: int, title: str = "題") -> dict[str, Any]:
+    """One row of `gh search issues --json`."""
+    return {
+        "number": number,
+        "title": title,
+        "url": f"https://github.com/{repo}/issues/{number}",
+        "repository": {"name": repo.split("/")[1], "nameWithOwner": repo},
+    }
+
+
+def gh_notification(
+    thread_id: str,
+    reason: str,
+    updated_at: str,
+    repo: str = "octo/app",
+    subject_type: str = "Issue",
+    number: int | None = 1,
+    title: str = "題",
+) -> dict[str, Any]:
+    """One thread of `gh api notifications`."""
+    path = {"PullRequest": "pulls", "Issue": "issues"}.get(subject_type, "things")
+    url = None if number is None else f"https://api.github.com/repos/{repo}/{path}/{number}"
+    return {
+        "id": thread_id,
+        "unread": True,
+        "reason": reason,
+        "updated_at": updated_at,
+        "subject": {"title": title, "url": url, "type": subject_type},
+        "repository": {"full_name": repo, "html_url": f"https://github.com/{repo}"},
+    }

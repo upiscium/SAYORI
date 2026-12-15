@@ -45,16 +45,26 @@ class InboxClient:
             raise InboxError("response has no item")
         return data
 
-    def create_notice(self, title: str, body: str, dedupe_key: str) -> tuple[dict[str, Any], bool]:
-        """Create a notice from SAYORI. Returns (item, created); `created` is False when an item
-        with the same `dedupe_key` was already there."""
+    def create_notice(
+        self,
+        title: str,
+        body: str,
+        dedupe_key: str,
+        *,
+        source: str = "sayori",
+        source_ref: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Create a notice. Returns (item, created); `created` is False when an item with the
+        same `dedupe_key` was already there."""
         payload = {
             "kind": "notice",
-            "source": "sayori",
+            "source": source,
             "title": title,
             "body": body,
             "dedupe_key": dedupe_key,
         }
+        if source_ref is not None:
+            payload["source_ref"] = source_ref
         res = self._call("POST", "/internal/items", payload)
         if res.status not in (200, 201):
             raise InboxError(f"status {res.status}")
@@ -68,6 +78,21 @@ class InboxClient:
         if res.status != 200:
             raise InboxError(f"status {res.status}")
         return self._item(self._json(res))
+
+    def latest(self, key_prefix: str) -> dict[str, Any] | None:
+        """The newest item whose `dedupe_key` starts with `key_prefix`, or None (404)."""
+        res = self._call("GET", "/internal/items/latest?key_prefix=" + quote(key_prefix, safe=""))
+        if res.status == 404:
+            return None
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        return self._item(self._json(res))
+
+    def add_comment(self, item_id: int, body: str) -> None:
+        """Add one `comment` record to the item."""
+        res = self._call("POST", f"/internal/items/{item_id}/comments", {"body": body})
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
 
     def mark_notified(self, item_id: int) -> bool:
         """Record that the notification was sent. Returns `first` from the response."""
