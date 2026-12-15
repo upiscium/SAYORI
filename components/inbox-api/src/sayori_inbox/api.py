@@ -1,0 +1,151 @@
+"""HTTP routes."""
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict
+
+from . import queries, service
+
+Kind = Literal["notice", "approval"]
+State = Literal[
+    "unread", "read", "awaiting_go", "revising", "go_given", "sent", "send_failed", "closed"
+]
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class DraftIn(_In):
+    base_version: int
+    body: str
+
+
+class ReturnIn(_In):
+    base_version: int
+    instruction: str
+
+
+class GoIn(_In):
+    base_version: int
+
+
+class CloseIn(_In):
+    reason: str | None = None
+
+
+class ItemIn(_In):
+    kind: Kind
+    title: str
+    source: Literal["gmail", "github", "slack", "discord", "sayori", "manual"]
+    source_ref: str | None = None
+    body: str
+    draft: str | None = None
+    dedupe_key: str | None = None
+    actor: Literal["human", "sayori"] = "sayori"
+
+
+class RevisionIn(_In):
+    base_version: int
+    body: str
+
+
+class DetailIn(_In):
+    detail: str | None = None
+
+
+def _path(request: Request) -> str:
+    return request.app.state.db_path
+
+
+browser = APIRouter(prefix="/api")
+internal = APIRouter(prefix="/internal")
+
+
+@browser.get("/items")
+def list_items(
+    request: Request, kind: Kind | None = None, state: State | None = None
+) -> dict[str, Any]:
+    return queries.list_items(_path(request), kind, state)
+
+
+@browser.get("/items/{item_id}")
+def get_item(request: Request, item_id: int) -> dict[str, Any]:
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/read")
+def read(request: Request, item_id: int) -> dict[str, Any]:
+    service.mark_read(_path(request), item_id)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.put("/items/{item_id}/draft")
+def edit_draft(request: Request, item_id: int, body: DraftIn) -> dict[str, Any]:
+    service.edit_draft(_path(request), item_id, body.base_version, body.body)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/returns")
+def return_item(request: Request, item_id: int, body: ReturnIn) -> dict[str, Any]:
+    service.return_item(_path(request), item_id, body.base_version, body.instruction)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.delete("/items/{item_id}/returns/current")
+def cancel_return(request: Request, item_id: int) -> dict[str, Any]:
+    service.cancel_return(_path(request), item_id)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/go")
+def go(request: Request, item_id: int, body: GoIn) -> dict[str, Any]:
+    service.give_go(_path(request), item_id, body.base_version)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/close")
+def close(request: Request, item_id: int, body: CloseIn | None = None) -> dict[str, Any]:
+    service.close_item(_path(request), item_id, body.reason if body else None)
+    return queries.get_item(_path(request), item_id)
+
+
+@internal.post("/items")
+def create_item(request: Request, body: ItemIn, response: Response) -> dict[str, Any]:
+    data = body.model_dump()
+    if (body.kind == "approval") != (body.draft is not None):
+        raise HTTPException(422, "draft is required for approval items only")
+    item_id, created = service.create_item(_path(request), data)
+    response.status_code = 201 if created else 200
+    return queries.get_item(_path(request), item_id)
+
+
+@internal.get("/returns")
+def open_returns(
+    request: Request, state: Annotated[Literal["open"], Query()] = "open"
+) -> list[dict[str, Any]]:
+    return queries.open_returns(_path(request))
+
+
+@internal.post("/items/{item_id}/revisions")
+def revisions(request: Request, item_id: int, body: RevisionIn) -> dict[str, Any]:
+    became_current = service.deliver_revision(_path(request), item_id, body.base_version, body.body)
+    return {"current": became_current, "item": queries.get_item(_path(request), item_id)}
+
+
+@internal.get("/items")
+def go_items(request: Request, state: Literal["go_given"] = "go_given") -> list[dict[str, Any]]:
+    return queries.list_by_state(_path(request), state)
+
+
+@internal.post("/items/{item_id}/sent")
+def sent(request: Request, item_id: int, body: DetailIn | None = None) -> dict[str, Any]:
+    service.record_sent(_path(request), item_id, True, body.detail if body else None)
+    return queries.get_item(_path(request), item_id)
+
+
+@internal.post("/items/{item_id}/send-failed")
+def send_failed(request: Request, item_id: int, body: DetailIn | None = None) -> dict[str, Any]:
+    service.record_sent(_path(request), item_id, False, body.detail if body else None)
+    return queries.get_item(_path(request), item_id)

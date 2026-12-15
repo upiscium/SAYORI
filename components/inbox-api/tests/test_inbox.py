@@ -1,0 +1,302 @@
+import logging
+import re
+import sqlite3
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from sayori_inbox import api
+from sayori_inbox.app import create_app
+
+SECRET = "SECRET-MARKER-xyz"
+
+
+def make(client, kind="approval", **kw):
+    data = {"kind": kind, "title": "t", "source": "manual", "body": "orig"}
+    if kind == "approval":
+        data["draft"] = "v1"
+    data.update(kw)
+    r = client.post("/internal/items", json=data)
+    assert r.status_code in (200, 201), r.text
+    return r.json()["id"]
+
+
+def item(client, i):
+    return client.get(f"/api/items/{i}").json()
+
+
+def snapshot(db_path):
+    c = sqlite3.connect(db_path)
+    try:
+        return (
+            c.execute("SELECT * FROM items ORDER BY id").fetchall(),
+            c.execute("SELECT * FROM drafts ORDER BY item_id, version").fetchall(),
+            c.execute("SELECT * FROM events ORDER BY id").fetchall(),
+        )
+    finally:
+        c.close()
+
+
+def test_schema_created_from_empty_file(db_path):
+    open(db_path, "w").close()
+    client = TestClient(create_app(db_path))
+    assert client.get("/healthz").status_code == 200
+    c = sqlite3.connect(db_path)
+    cols = lambda t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")]  # noqa: E731
+    assert cols("items") == [
+        "id", "kind", "state", "title", "source", "source_ref", "body",
+        "draft_version", "dedupe_key", "created_at", "updated_at",
+    ]  # fmt: skip
+    assert cols("drafts") == ["item_id", "version", "body", "author", "created_at"]
+    assert cols("events") == [
+        "id", "item_id", "type", "actor", "body", "draft_version", "created_at",
+    ]  # fmt: skip
+
+
+def test_db_path_from_env(tmp_path, monkeypatch):
+    p = tmp_path / "x.sqlite3"
+    monkeypatch.setenv("SAYORI_INBOX_DB", str(p))
+    create_app()
+    assert p.exists()
+
+
+def test_allowed_transitions(client):
+    i = make(client)
+    assert (
+        client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "v2"}).status_code
+        == 200
+    )
+    d = item(client, i)
+    assert d["draft_version"] == 2 and d["draft"]["body"] == "v2" and d["state"] == "awaiting_go"
+    assert (
+        client.post(
+            f"/api/items/{i}/returns", json={"base_version": 2, "instruction": "shorter"}
+        ).status_code
+        == 200
+    )
+    assert item(client, i)["state"] == "revising"
+    assert client.delete(f"/api/items/{i}/returns/current").status_code == 200
+    assert item(client, i)["state"] == "awaiting_go"
+    client.post(f"/api/items/{i}/returns", json={"base_version": 2, "instruction": "x"})
+    assert (
+        client.post(
+            f"/internal/items/{i}/revisions", json={"base_version": 2, "body": "v3"}
+        ).status_code
+        == 200
+    )
+    assert item(client, i)["state"] == "awaiting_go"
+    assert client.post(f"/api/items/{i}/go", json={"base_version": 3}).status_code == 200
+    assert item(client, i)["state"] == "go_given"
+    assert client.post(f"/internal/items/{i}/send-failed", json={"detail": "x"}).status_code == 200
+    assert item(client, i)["state"] == "send_failed"
+    assert client.post(f"/api/items/{i}/go", json={"base_version": 3}).status_code == 200
+    assert client.post(f"/internal/items/{i}/sent").status_code == 200
+    assert item(client, i)["state"] == "sent"
+    # close paths
+    a = make(client, dedupe_key="a")
+    assert client.post(f"/api/items/{a}/close", json={"reason": "no"}).status_code == 200
+    b = make(client, dedupe_key="b")
+    client.post(f"/api/items/{b}/returns", json={"base_version": 1, "instruction": "x"})
+    assert client.post(f"/api/items/{b}/close").status_code == 200
+    c = make(client, dedupe_key="c")
+    client.post(f"/api/items/{c}/go", json={"base_version": 1})
+    client.post(f"/internal/items/{c}/send-failed")
+    assert client.post(f"/api/items/{c}/close").status_code == 200
+    n = make(client, kind="notice")
+    assert client.post(f"/api/items/{n}/read").status_code == 200
+    assert item(client, n)["state"] == "read"
+
+
+def test_forbidden_transitions_return_409_and_change_nothing(client, db_path):
+    i = make(client)
+    client.post(f"/api/items/{i}/go", json={"base_version": 1})
+    r = make(client, dedupe_key="r")
+    client.post(f"/api/items/{r}/returns", json={"base_version": 1, "instruction": "x"})
+    s = make(client, dedupe_key="s")
+    client.post(f"/api/items/{s}/go", json={"base_version": 1})
+    client.post(f"/internal/items/{s}/sent")
+    n = make(client, kind="notice")
+    before = snapshot(db_path)
+    reqs = [
+        client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "z"}),
+        client.post(f"/api/items/{i}/returns", json={"base_version": 1, "instruction": "z"}),
+        client.post(f"/api/items/{i}/close"),
+        client.post(f"/api/items/{r}/go", json={"base_version": 1}),
+        client.put(f"/api/items/{r}/draft", json={"base_version": 1, "body": "z"}),
+        client.post(f"/api/items/{r}/returns", json={"base_version": 1, "instruction": "z"}),
+        client.post(f"/api/items/{s}/close"),
+        client.post(f"/api/items/{s}/go", json={"base_version": 1}),
+        client.post(f"/api/items/{n}/go", json={"base_version": 1}),
+        client.post(f"/api/items/{n}/close"),
+        client.put(f"/api/items/{n}/draft", json={"base_version": 1, "body": "z"}),
+        client.post(f"/api/items/{i}/read"),
+        client.delete(f"/api/items/{i}/returns/current"),
+        client.post(f"/internal/items/{i}/revisions", json={"base_version": 1, "body": "z"}),
+        client.post(f"/internal/items/{r}/sent"),
+    ]
+    assert [x.status_code for x in reqs] == [409] * len(reqs)
+    assert snapshot(db_path) == before
+
+
+def test_stale_base_version_409_changes_nothing(client, db_path):
+    i = make(client)
+    client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "v2"})
+    before = snapshot(db_path)
+    assert (
+        client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "q"}).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/api/items/{i}/returns", json={"base_version": 1, "instruction": "q"}
+        ).status_code
+        == 409
+    )
+    assert client.post(f"/api/items/{i}/go", json={"base_version": 1}).status_code == 409
+    assert snapshot(db_path) == before
+
+
+def test_revision_while_revising_becomes_current(client):
+    i = make(client)
+    client.post(f"/api/items/{i}/returns", json={"base_version": 1, "instruction": "x"})
+    r = client.post(f"/internal/items/{i}/revisions", json={"base_version": 1, "body": "new"})
+    assert r.status_code == 200 and r.json()["current"] is True
+    d = item(client, i)
+    assert d["state"] == "awaiting_go" and d["draft_version"] == 2 and d["draft"]["body"] == "new"
+
+
+def test_revision_after_cancel_and_edit_is_alternative(client, db_path):
+    i = make(client)
+    client.post(f"/api/items/{i}/returns", json={"base_version": 1, "instruction": "x"})
+    client.delete(f"/api/items/{i}/returns/current")
+    client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "mine"})
+    r = client.post(f"/internal/items/{i}/revisions", json={"base_version": 1, "body": "theirs"})
+    assert r.status_code == 200 and r.json()["current"] is False
+    d = item(client, i)
+    assert d["draft_version"] == 2 and d["draft"]["body"] == "mine"
+    alt = [e for e in d["events"] if e["type"] == "revised"]
+    assert len(alt) == 1 and alt[0]["body"] == "theirs"
+    c = sqlite3.connect(db_path)
+    assert c.execute("SELECT COUNT(*) FROM drafts WHERE body='theirs'").fetchone()[0] == 0
+
+
+def test_go_event_records_version(client):
+    i = make(client)
+    client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "v2"})
+    client.post(f"/api/items/{i}/go", json={"base_version": 2})
+    go = [e for e in item(client, i)["events"] if e["type"] == "go"]
+    assert len(go) == 1 and go[0]["draft_version"] == 2
+
+
+def test_dedupe_key(client):
+    a = client.post(
+        "/internal/items",
+        json={"kind": "notice", "title": "t", "source": "gmail", "body": "b", "dedupe_key": "k"},
+    )
+    b = client.post(
+        "/internal/items",
+        json={
+            "kind": "notice",
+            "title": "other",
+            "source": "gmail",
+            "body": "b",
+            "dedupe_key": "k",
+        },
+    )
+    assert a.status_code == 201 and b.status_code == 200
+    assert a.json()["id"] == b.json()["id"]
+    assert len(client.get("/api/items").json()["items"]) == 1
+
+
+def test_list_counts_order_and_filter(client):
+    n1 = make(client, kind="notice", dedupe_key="n1")
+    a1 = make(client, dedupe_key="a1")
+    n2 = make(client, kind="notice", dedupe_key="n2")
+    a2 = make(client, dedupe_key="a2")
+    client.post(f"/api/items/{n1}/read")
+    body = client.get("/api/items").json()
+    assert body["awaiting_go_count"] == 2 and body["unread_count"] == 1
+    assert [x["id"] for x in body["items"]] == [a2, a1, n2, n1]
+    only = client.get("/api/items", params={"kind": "approval"}).json()["items"]
+    assert [x["id"] for x in only] == [a2, a1]
+    unread = client.get("/api/items", params={"state": "unread"}).json()["items"]
+    assert [x["id"] for x in unread] == [n2]
+    assert client.get("/api/items", params={"state": "bogus"}).status_code == 422
+
+
+def test_internal_lists(client):
+    i = make(client)
+    j = make(client, dedupe_key="j")
+    client.post(f"/api/items/{i}/returns", json={"base_version": 1, "instruction": "short"})
+    client.post(f"/api/items/{j}/go", json={"base_version": 1})
+    rets = client.get("/internal/returns", params={"state": "open"}).json()
+    assert [(r["item_id"], r["instruction"], r["base_version"]) for r in rets] == [(i, "short", 1)]
+    gos = client.get("/internal/items", params={"state": "go_given"}).json()
+    assert [g["id"] for g in gos] == [j]
+
+
+def test_status_codes(client):
+    assert client.get("/api/items/999").status_code == 404
+    assert client.post("/api/items/999/read").status_code == 404
+    assert client.post("/internal/items/999/sent").status_code == 404
+    assert client.post("/api/items/1/go", json={}).status_code == 422
+    assert (
+        client.post(
+            "/internal/items",
+            json={"kind": "approval", "title": "t", "source": "manual", "body": "b"},
+        ).status_code
+        == 422
+    )
+    assert client.post("/internal/items", json={"kind": "x"}).status_code == 422
+
+
+def test_append_only(client, db_path):
+    i = make(client)
+    before = snapshot(db_path)
+    client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": "v2"})
+    client.post(f"/api/items/{i}/returns", json={"base_version": 2, "instruction": "x"})
+    client.delete(f"/api/items/{i}/returns/current")
+    client.post(f"/api/items/{i}/returns", json={"base_version": 2, "instruction": "x"})
+    client.post(f"/internal/items/{i}/revisions", json={"base_version": 2, "body": "v3"})
+    client.post(f"/api/items/{i}/go", json={"base_version": 3})
+    client.post(f"/api/items/{i}/go", json={"base_version": 3})  # 409
+    client.post(f"/internal/items/{i}/send-failed")
+    client.post(f"/api/items/{i}/close")
+    after = snapshot(db_path)
+    for old, new in ((before[1], after[1]), (before[2], after[2])):
+        assert len(new) >= len(old) and new[: len(old)] == old
+    c = sqlite3.connect(db_path)
+    for sql in (
+        "UPDATE drafts SET body='x'",
+        "DELETE FROM drafts",
+        "UPDATE events SET body='x'",
+        "DELETE FROM events",
+    ):
+        with pytest.raises(sqlite3.DatabaseError):
+            c.execute(sql)
+
+
+def test_bodies_not_logged(client, caplog):
+    caplog.set_level(logging.DEBUG)
+    i = make(client, body=SECRET + "b", draft=SECRET + "d")
+    client.put(f"/api/items/{i}/draft", json={"base_version": 1, "body": SECRET + "e"})
+    client.post(f"/api/items/{i}/returns", json={"base_version": 2, "instruction": SECRET + "r"})
+    client.post(f"/internal/items/{i}/revisions", json={"base_version": 2, "body": SECRET + "n"})
+    client.put(f"/api/items/{i}/draft", json={"base_version": 9, "body": SECRET + "bad"})
+    client.put(f"/api/items/{i}/draft", json={"base_version": "x", "body": SECRET + "bad"})
+    assert SECRET not in caplog.text
+
+
+def test_readme_lists_routes(db_path):
+    create_app(db_path)
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    documented = set(re.findall(r"`(GET|POST|PUT|DELETE) (/[^`\s?]+)", readme))
+    actual = {
+        (m, r.path)
+        for r in (*api.browser.routes, *api.internal.routes)
+        for m in getattr(r, "methods", ())
+        if r.path.startswith(("/api", "/internal"))
+    }
+    assert documented == actual
+    assert "SAYORI_INBOX_DB" in readme
