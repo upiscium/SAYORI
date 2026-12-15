@@ -180,3 +180,20 @@ def record_sent(path: str, item_id: int, ok: bool, detail: str | None) -> None:
         _event(
             conn, item_id, "sent" if ok else "send_failed", "sayori", detail, item["draft_version"]
         )
+
+
+def record_notified(path: str, item_id: int) -> bool:
+    """Record that the notification for this item went out. True if this call added the row.
+
+    The check and the insert share one transaction, so concurrent calls leave one row.
+    The item itself (state, updated_at) is not touched, and any kind of item is accepted.
+    """
+    with transaction(path) as conn:
+        _get(conn, item_id)
+        seen = conn.execute(
+            "SELECT 1 FROM events WHERE item_id = ? AND type = 'notified' LIMIT 1", (item_id,)
+        ).fetchone()
+        if seen is not None:
+            return False
+        _event(conn, item_id, "notified", "sayori")
+        return True

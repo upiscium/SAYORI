@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     item_id INTEGER NOT NULL REFERENCES items(id),
     type TEXT NOT NULL CHECK (type IN ('created', 'read', 'edited', 'returned', 'revised',
-        'go', 'closed', 'sent', 'send_failed', 'comment')),
+        'go', 'closed', 'sent', 'send_failed', 'comment', 'notified')),
     actor TEXT NOT NULL CHECK (actor IN ('human', 'sayori')),
     body TEXT,
     draft_version INTEGER,
@@ -67,11 +67,48 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
-def init_db(path: str) -> None:
-    conn = sqlite3.connect(path)
+def _events_table_sql() -> str:
+    start = SCHEMA.index("CREATE TABLE IF NOT EXISTS events")
+    return SCHEMA[start : SCHEMA.index(";", start)]
+
+
+def _widen_event_types(conn: sqlite3.Connection) -> None:
+    """Rebuild `events` when a file made before `notified` still has the old CHECK on `type`.
+
+    SQLite cannot alter a CHECK, so the rows are copied into a new table (same ids, same order).
+    The index and the append-only triggers go away with the old table; SCHEMA makes them again.
+    """
+    conn.execute("BEGIN IMMEDIATE")
     try:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'"
+        ).fetchone()
+        if row is not None and "'notified'" not in row[0]:
+            conn.execute("DROP TABLE IF EXISTS events_new")
+            conn.execute(
+                _events_table_sql().replace(
+                    "CREATE TABLE IF NOT EXISTS events", "CREATE TABLE events_new"
+                )
+            )
+            conn.execute(
+                "INSERT INTO events_new (id, item_id, type, actor, body, draft_version,"
+                " created_at) SELECT id, item_id, type, actor, body, draft_version, created_at"
+                " FROM events ORDER BY id"
+            )
+            conn.execute("DROP TABLE events")
+            conn.execute("ALTER TABLE events_new RENAME TO events")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute("COMMIT")
+
+
+def init_db(path: str) -> None:
+    conn = sqlite3.connect(path, isolation_level=None, timeout=10)
+    try:
+        _widen_event_types(conn)
         conn.executescript(SCHEMA)
-        conn.commit()
     finally:
         conn.close()
 
