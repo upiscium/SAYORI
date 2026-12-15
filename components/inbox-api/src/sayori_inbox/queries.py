@@ -63,6 +63,24 @@ def get_item_by_key(path: str, dedupe_key: str) -> dict[str, Any]:
     return get_item(path, row["id"])
 
 
+def latest_item_by_key_prefix(path: str, key_prefix: str) -> dict[str, Any]:
+    """The newest item whose dedupe_key starts with `key_prefix` (ties: the larger id).
+
+    The prefix is compared as text (no LIKE, so `%` and `_` match only themselves, and case
+    counts). A NULL dedupe_key matches nothing.
+    """
+    with closing(_connect(path)) as conn:
+        row = conn.execute(
+            "SELECT id FROM items"
+            " WHERE dedupe_key IS NOT NULL AND substr(dedupe_key, 1, length(?)) = ?"
+            " ORDER BY created_at DESC, id DESC LIMIT 1",
+            (key_prefix, key_prefix),
+        ).fetchone()
+    if row is None:
+        raise NotFound(key_prefix)
+    return get_item(path, row["id"])
+
+
 def list_by_state(path: str, state: str) -> list[dict[str, Any]]:
     with closing(_connect(path)) as conn:
         rows = conn.execute("SELECT * FROM items WHERE state = ? ORDER BY id", (state,)).fetchall()

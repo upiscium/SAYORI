@@ -234,6 +234,12 @@ def test_internal_needs_the_key(anon, db_path):
         assert anon.post("/internal/items/1/sent", headers=headers).status_code == 401
         assert anon.get("/internal/items/by-key/k", headers=headers).status_code == 401
         assert anon.post("/internal/items/1/notified", headers=headers).status_code == 401
+        assert anon.get("/internal/items/latest?key_prefix=k", headers=headers).status_code == 401
+        assert anon.get("/internal/items/latest", headers=headers).status_code == 401
+        assert (
+            anon.post("/internal/items/1/comments", json={"body": "c"}, headers=headers).status_code
+            == 401
+        )
         assert anon.get("/internal/nothing-here", headers=headers).status_code == 401
     assert dump(db_path) == before
     assert anon.post("/internal/items", json=NOTICE, headers=INTERNAL).status_code == 201

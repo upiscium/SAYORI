@@ -197,3 +197,13 @@ def record_notified(path: str, item_id: int) -> bool:
             return False
         _event(conn, item_id, "notified", "sayori")
         return True
+
+
+def add_comment(path: str, item_id: int, body: str) -> None:
+    """Add one `comment` row from the item's maker. Any kind and any state is accepted.
+
+    The item itself (state, updated_at) is not touched.
+    """
+    with transaction(path) as conn:
+        _get(conn, item_id)
+        _event(conn, item_id, "comment", "sayori", body)
