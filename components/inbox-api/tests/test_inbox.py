@@ -1,13 +1,17 @@
 import logging
 import re
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from conftest import INTERNAL
 from fastapi.testclient import TestClient
 
-from sayori_inbox import api, auth
+from sayori_inbox import api, auth, service
 from sayori_inbox.app import create_app
+from sayori_inbox.db import SCHEMA
 
 SECRET = "SECRET-MARKER-xyz"
 
@@ -275,6 +279,146 @@ def test_append_only(client, db_path):
     ):
         with pytest.raises(sqlite3.DatabaseError):
             c.execute(sql)
+
+
+# --- by-key and notified (#19)
+
+DIGEST_KEY = "digest:2026-12-15:morning"
+
+
+def notified_rows(db_path, i):
+    c = sqlite3.connect(db_path)
+    try:
+        return c.execute(
+            "SELECT type, actor FROM events WHERE item_id = ? AND type = 'notified'", (i,)
+        ).fetchall()
+    finally:
+        c.close()
+
+
+def test_by_key_returns_item_with_events_or_404(client):
+    i = make(client, dedupe_key="k1")
+    make(client, kind="notice", dedupe_key="k2")
+    r = client.get("/internal/items/by-key/k1")
+    assert r.status_code == 200
+    assert r.json() == item(client, i)
+    assert r.json()["dedupe_key"] == "k1" and r.json()["draft"]["body"] == "v1"
+    assert [e["type"] for e in r.json()["events"]] == ["created"]
+    assert client.get("/internal/items/by-key/nothing").status_code == 404
+    assert client.get(f"/internal/items/by-key/{i}").status_code == 404  # an id is not a key
+
+
+@pytest.mark.parametrize("url_key", [DIGEST_KEY, "digest%3A2026-12-15%3Amorning"])
+def test_by_key_with_colons(client, url_key):
+    i = make(client, kind="notice", dedupe_key=DIGEST_KEY, body="digest body")
+    r = client.get(f"/internal/items/by-key/{url_key}")
+    assert r.status_code == 200
+    assert r.json()["id"] == i and r.json()["dedupe_key"] == DIGEST_KEY
+    assert r.json()["body"] == "digest body" and "events" in r.json()
+    assert client.get("/internal/items/by-key/digest:2026-12-15:evening").status_code == 404
+
+
+def test_notified_first_then_not_first(client, db_path):
+    i = make(client, kind="notice")
+    other = make(client, kind="notice")
+    r1 = client.post(f"/internal/items/{i}/notified")
+    assert r1.status_code == 200 and r1.json()["first"] is True
+    assert r1.json()["item"] == item(client, i)
+    assert [(e["type"], e["actor"]) for e in r1.json()["item"]["events"]] == [
+        ("created", "sayori"),
+        ("notified", "sayori"),
+    ]
+    assert notified_rows(db_path, i) == [("notified", "sayori")]
+    before = snapshot(db_path)
+    r2 = client.post(f"/internal/items/{i}/notified")
+    assert r2.status_code == 200 and r2.json()["first"] is False
+    assert r2.json()["item"] == r1.json()["item"]
+    assert snapshot(db_path) == before
+    assert notified_rows(db_path, other) == []  # the record is per item
+    assert client.post(f"/internal/items/{other}/notified").json()["first"] is True
+    assert client.post("/internal/items/999/notified").status_code == 404
+
+
+@pytest.mark.parametrize(("kind", "state"), [("notice", "unread"), ("approval", "awaiting_go")])
+def test_notified_keeps_state_and_updated_at(client, db_path, kind, state):
+    i = make(client, kind=kind)
+    before = snapshot(db_path)
+    assert item(client, i)["state"] == state
+    for first in (True, False):
+        r = client.post(f"/internal/items/{i}/notified")
+        assert r.status_code == 200 and r.json()["first"] is first
+        assert r.json()["item"]["state"] == state
+    after = snapshot(db_path)
+    assert after[0] == before[0]  # the items row, with state and updated_at
+    assert after[1] == before[1]
+    assert len(after[2]) == len(before[2]) + 1
+
+
+def test_notified_in_any_state(client):
+    i = make(client)
+    client.post(f"/api/items/{i}/close")
+    updated_at = item(client, i)["updated_at"]
+    r = client.post(f"/internal/items/{i}/notified")
+    assert r.json()["first"] is True
+    assert r.json()["item"]["state"] == "closed" and r.json()["item"]["updated_at"] == updated_at
+
+
+def test_notified_concurrent_calls_add_one_row(client, db_path):
+    i = make(client, kind="notice")
+    n = 8
+    barrier = threading.Barrier(n)
+
+    def call(_):
+        barrier.wait()
+        return service.record_notified(db_path, i)
+
+    with ThreadPoolExecutor(n) as pool:
+        results = list(pool.map(call, range(n)))
+    assert sorted(results) == [False] * (n - 1) + [True]
+    assert notified_rows(db_path, i) == [("notified", "sayori")]
+
+
+def test_old_file_accepts_notified_after_start(db_path):
+    """A file made before `notified` has the old CHECK; starting the app widens it, once."""
+    old = SCHEMA.replace(", 'notified'", "")
+    assert old != SCHEMA
+    c = sqlite3.connect(db_path)
+    c.executescript(old)
+    c.execute(
+        "INSERT INTO items (kind, state, title, source, body, created_at, updated_at)"
+        " VALUES ('notice', 'unread', 't', 'manual', 'b', 'T0', 'T0')"
+    )
+    for type_ in ("created", "comment"):
+        c.execute(
+            "INSERT INTO events (item_id, type, actor, created_at) VALUES (1, ?, 'sayori', 'T0')",
+            (type_,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(
+            "INSERT INTO events (item_id, type, actor, created_at)"
+            " VALUES (1, 'notified', 'sayori', 'T0')"
+        )
+    c.commit()
+    c.close()
+    before = snapshot(db_path)
+
+    app = create_app(db_path)
+    assert snapshot(db_path) == before
+    c = TestClient(app, headers=INTERNAL)
+    assert c.post("/internal/items/1/notified").json()["first"] is True
+    create_app(db_path)  # a second start keeps the rows
+    assert c.post("/internal/items/1/notified").json()["first"] is False
+    rows = snapshot(db_path)[2]
+    assert [(r[0], r[2]) for r in rows] == [(1, "created"), (2, "comment"), (3, "notified")]
+    raw = sqlite3.connect(db_path)
+    for sql in ("UPDATE events SET body='x'", "DELETE FROM events"):
+        with pytest.raises(sqlite3.DatabaseError):
+            raw.execute(sql)
+    with pytest.raises(sqlite3.IntegrityError):
+        raw.execute(
+            "INSERT INTO events (item_id, type, actor, created_at) VALUES (1, 'x', 'sayori', 'T')"
+        )
+    raw.close()
 
 
 def test_bodies_not_logged(client, caplog):

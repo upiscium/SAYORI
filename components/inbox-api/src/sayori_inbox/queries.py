@@ -55,6 +55,14 @@ def get_item(path: str, item_id: int) -> dict[str, Any]:
     return item
 
 
+def get_item_by_key(path: str, dedupe_key: str) -> dict[str, Any]:
+    with closing(_connect(path)) as conn:
+        row = conn.execute("SELECT id FROM items WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
+    if row is None:
+        raise NotFound(dedupe_key)
+    return get_item(path, row["id"])
+
+
 def list_by_state(path: str, state: str) -> list[dict[str, Any]]:
     with closing(_connect(path)) as conn:
         rows = conn.execute("SELECT * FROM items WHERE state = ? ORDER BY id", (state,)).fetchall()

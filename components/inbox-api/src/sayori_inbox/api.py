@@ -139,6 +139,17 @@ def go_items(request: Request, state: Literal["go_given"] = "go_given") -> list[
     return queries.list_by_state(_path(request), state)
 
 
+@internal.get("/items/by-key/{dedupe_key}")
+def get_item_by_key(request: Request, dedupe_key: str) -> dict[str, Any]:
+    return queries.get_item_by_key(_path(request), dedupe_key)
+
+
+@internal.post("/items/{item_id}/notified")
+def notified(request: Request, item_id: int) -> dict[str, Any]:
+    first = service.record_notified(_path(request), item_id)
+    return {"first": first, "item": queries.get_item(_path(request), item_id)}
+
+
 @internal.post("/items/{item_id}/sent")
 def sent(request: Request, item_id: int, body: DetailIn | None = None) -> dict[str, Any]:
     service.record_sent(_path(request), item_id, True, body.detail if body else None)

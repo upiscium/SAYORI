@@ -57,6 +57,8 @@ uv run python -m sayori_inbox.passphrase
 項目を作る側向け：
 
 - `POST /internal/items`：`dedupe_key` が同じなら既存の項目を返す（200。新規は 201）。
+- `GET /internal/items/by-key/{dedupe_key}`：その `dedupe_key` の項目を、`GET /api/items/{item_id}` と同じ形で返す。無ければ 404。
+- `POST /internal/items/{item_id}/notified`：通知を送ったことを `events` に残す（`type=notified`・`actor=sayori`）。すでにあれば足さない。応答は `{"first": true|false, "item": <項目>}`。`state` と `updated_at` は変えない。項目の種類を問わない。
 - `GET /internal/returns?state=open`
 - `POST /internal/items/{item_id}/revisions`：`base_version`・`body`。
 - `GET /internal/items?state=go_given`
