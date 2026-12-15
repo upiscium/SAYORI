@@ -51,6 +51,37 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now sayori.service
 ```
 
+## NixOS のホスト（caspar）
+
+NixOS では、`/etc` と systemd を宣言的な設定が管理するので、`sayori.service` を手で置かない。
+このリポジトリの flake の `nixosModules.sayori` を、ホストの設定から読む。
+
+```nix
+# flake の inputs
+sayori = { url = "github:upiscium/SAYORI"; inputs.nixpkgs.follows = "nixpkgs"; };
+
+# ホストの設定
+imports = [ inputs.sayori.nixosModules.sayori ];
+services.sayori = {
+  enable = true;
+  user = "<runner を動かす利用者>";   # Claude のログインと接続を持つ利用者
+  openFirewall = true;                # 受信箱（3400）と ntfy（3401）を開ける
+};
+```
+
+module が作るもの：compose を起動する `sayori.service`、まとめの timer（8:30・18:30）、見張りの timer（9:00・19:00）、
+ファイアウォールの設定。秘密の値は `/etc/sayori/sayori.env`（root だけが読める。形は `sayori.env.example`）に人が入れる。
+このファイルが無いうちは、どの service も動かない。
+
+```sh
+sudo install -d -m 0700 /etc/sayori
+sudo install -m 0600 deploy/sayori.env.example /etc/sayori/sayori.env   # 値を入れる
+sudo systemctl start sayori.service
+systemctl list-timers 'sayori-*'
+```
+
+更新は、ホストの設定で `nix flake lock --update-input sayori` をして rebuild する。
+
 ## 注意
 
 - 届く範囲は LAN と Tailnet だけにする。インターネットには公開しない。

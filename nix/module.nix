@@ -1,0 +1,141 @@
+# SAYORI を NixOS のホストで動かす設定（docs/runner/DESIGN.md 8 節）。
+#
+#   imports = [ inputs.sayori.nixosModules.sayori ];
+#   services.sayori = { enable = true; user = "<runner を動かす利用者>"; openFirewall = true; };
+#
+# 秘密の値は、`envFile`（既定 /etc/sayori/sayori.env、root だけが読める）に人が入れる。
+# 形は deploy/sayori.env.example。
+self:
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.services.sayori;
+  src = self.outPath;
+  docker = "${config.virtualisation.docker.package}/bin/docker";
+  compose = "${docker} compose --project-name sayori -f ${src}/deploy/compose.yaml --env-file ${cfg.envFile}";
+  slots = {
+    morning = { digest = cfg.times.morning; watchdog = cfg.times.morningWatchdog; };
+    evening = { digest = cfg.times.evening; watchdog = cfg.times.eveningWatchdog; };
+  };
+
+  # runner の命令を 1 回動かす service と、それを起動する timer。
+  runnerService = command: slot: {
+    description = "SAYORI ${command} (${slot})";
+    after = [ "sayori.service" "network-online.target" ];
+    wants = [ "network-online.target" ];
+    # 設定のファイルが無いうちは、動かさない。
+    unitConfig.ConditionPathExists = cfg.envFile;
+    environment.PYTHONPATH = "${src}/components/runner";
+    environment.PYTHONDONTWRITEBYTECODE = "1";
+    path = cfg.runnerPath;
+    serviceConfig = {
+      Type = "oneshot";
+      User = cfg.user;
+      # systemd が root として読み、値を環境変数で渡す（利用者はファイルを読めなくてよい）。
+      EnvironmentFile = cfg.envFile;
+      # 開発環境（flake の devShell）と同じ版の Python を使う。
+      ExecStart = "${pkgs.python313}/bin/python3 -m sayori_runner ${command} --slot ${slot}";
+      TimeoutStartSec = if command == "digest" then "25min" else "5min";
+    };
+  };
+  runnerTimer = command: slot: time: {
+    description = "SAYORI ${command} (${slot})";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* ${time}:00 ${cfg.timeZone}";
+      # 止まっていて過ぎた分は、起動した後に 1 回だけ取り戻す。
+      Persistent = true;
+      Unit = "sayori-${command}-${slot}.service";
+    };
+  };
+  perSlot = f: lib.listToAttrs (lib.concatLists (lib.mapAttrsToList
+    (slot: t: [
+      (lib.nameValuePair "sayori-digest-${slot}" (f "digest" slot t.digest))
+      (lib.nameValuePair "sayori-watchdog-${slot}" (f "watchdog" slot t.watchdog))
+    ])
+    slots));
+in
+{
+  options.services.sayori = {
+    enable = lib.mkEnableOption "SAYORI (inbox, ntfy and the scheduled runner)";
+
+    user = lib.mkOption {
+      type = lib.types.str;
+      description = "runner を動かす利用者。Claude のログインと接続を持つ利用者にする。";
+    };
+
+    envFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/etc/sayori/sayori.env";
+      description = "設定と秘密の値のファイル（deploy/sayori.env.example の形）。人が置く。";
+    };
+
+    webPort = lib.mkOption {
+      type = lib.types.port;
+      default = 3400;
+      description = "受信箱のポート。envFile の SAYORI_WEB_PORT と同じ値にする。";
+    };
+
+    ntfyPort = lib.mkOption {
+      type = lib.types.port;
+      default = 3401;
+      description = "ntfy のポート。envFile の SAYORI_NTFY_PORT と同じ値にする。";
+    };
+
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "受信箱と ntfy のポートを、ファイアウォールで開ける。";
+    };
+
+    timeZone = lib.mkOption {
+      type = lib.types.str;
+      default = "Asia/Tokyo";
+      description = "timer の時刻の時刻帯。";
+    };
+
+    times = {
+      morning = lib.mkOption { type = lib.types.str; default = "08:30"; description = "朝のまとめの時刻。"; };
+      morningWatchdog = lib.mkOption { type = lib.types.str; default = "09:00"; description = "朝の見張りの時刻。"; };
+      evening = lib.mkOption { type = lib.types.str; default = "18:30"; description = "夕のまとめの時刻。"; };
+      eveningWatchdog = lib.mkOption { type = lib.types.str; default = "19:00"; description = "夕の見張りの時刻。"; };
+    };
+
+    runnerPath = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      description = "runner の PATH に足すもの（#4 から、Claude の CLI など）。";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [{
+      assertion = config.virtualisation.docker.enable;
+      message = "services.sayori needs virtualisation.docker.enable = true.";
+    }];
+
+    systemd.services = {
+      # compose を起動する。設定のファイルが無ければ、起動しない（失敗にもしない）。
+      sayori = {
+        description = "SAYORI (compose: inbox-api, inbox-web, ntfy)";
+        wantedBy = [ "multi-user.target" ];
+        requires = [ "docker.service" ];
+        after = [ "docker.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment.SAYORI_ENV_FILE = cfg.envFile;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${compose} up -d --build --wait";
+          ExecStop = "${compose} down";
+          TimeoutStartSec = "15min";
+        };
+      };
+    } // perSlot (command: slot: _time: runnerService command slot);
+
+    systemd.timers = perSlot runnerTimer;
+
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.webPort cfg.ntfyPort ];
+  };
+}
