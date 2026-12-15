@@ -3,7 +3,8 @@
 # 使い方：deploy/smoke.sh <env ファイル> <合言葉>
 set -eu
 
-env_file=$1
+# compose は相対パスを compose.yaml の場所から解決するので、絶対パスにしておく。
+env_file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 passphrase=$2
 dir=$(cd "$(dirname "$0")" && pwd)
 port=$(grep '^SAYORI_WEB_PORT=' "$env_file" | cut -d= -f2)
