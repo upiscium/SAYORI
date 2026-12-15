@@ -22,7 +22,7 @@
 |---|---|
 | `components/inbox-api/` | 受信箱の保存と API（Python） |
 | `components/inbox-web/` | 受信箱の画面（Next.js） |
-| `deploy/` | compose と systemd の定義 |
+| `deploy/` | compose と systemd の定義、配置の手順（[`deploy/README.md`](deploy/README.md)） |
 | `docs/` | 設計文書 |
 
 現在の作業は Epic #1「朝夕のまとめと受信箱」。

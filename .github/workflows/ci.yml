@@ -64,3 +64,25 @@ jobs:
         working-directory: components/inbox-web
       - run: npx playwright test
         working-directory: components/inbox-web
+
+  deploy-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write a throwaway env file
+        working-directory: deploy
+        run: |
+          cp sayori.env.example sayori.env
+          docker compose --env-file sayori.env build inbox-api
+          hash=$(printf 'ci-passphrase\n' | docker compose --env-file sayori.env run --rm --no-deps -T inbox-api python -m sayori_inbox.passphrase)
+          sed -i "s|^SAYORI_INBOX_PASSPHRASE_HASH=.*|SAYORI_INBOX_PASSPHRASE_HASH=$hash|" sayori.env
+          sed -i "s|^SAYORI_INBOX_INTERNAL_TOKEN=.*|SAYORI_INBOX_INTERNAL_TOKEN=$(openssl rand -hex 24)|" sayori.env
+      - name: Start
+        working-directory: deploy
+        run: docker compose --env-file sayori.env up -d --build --wait
+      - name: Smoke test
+        run: deploy/smoke.sh deploy/sayori.env ci-passphrase
+      - name: Logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose --env-file sayori.env logs --no-color | tail -100

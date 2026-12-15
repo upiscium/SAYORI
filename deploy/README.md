@@ -1,0 +1,54 @@
+# 配置
+
+1 ホストの上で、Docker（compose）と systemd で動かす。
+
+## 構成
+
+| サービス | 内容 | 外から届くか |
+|---|---|---|
+| `inbox-web` | 受信箱の画面（Next.js）。`/api/*` を `inbox-api` に中継する | 届く（`SAYORI_WEB_BIND`:`SAYORI_WEB_PORT`） |
+| `inbox-api` | 受信箱の保存と API | 届かない（compose の中だけ） |
+
+データは、ボリューム `sayori_inbox-data` の中の SQLite のファイル 1 つ。
+
+## 手順
+
+```sh
+cd deploy
+cp sayori.env.example sayori.env && chmod 600 sayori.env
+
+# 1. 合言葉のハッシュを作り、SAYORI_INBOX_PASSPHRASE_HASH に入れる（合言葉を 1 行入力する）
+docker compose --env-file sayori.env run --rm --no-deps inbox-api python -m sayori_inbox.passphrase
+
+# 2. 鍵を作り、SAYORI_INBOX_INTERNAL_TOKEN に入れる
+openssl rand -base64 32
+
+# 3. ブラウザで開くアドレスを SAYORI_INBOX_ALLOWED_ORIGINS に、
+#    待ち受けるアドレスとポートを SAYORI_WEB_BIND・SAYORI_WEB_PORT に入れる
+
+# 4. 起動して、確かめる
+docker compose --env-file sayori.env up -d --build --wait
+./smoke.sh sayori.env '<合言葉>'
+```
+
+`smoke.sh` は、ログイン、Origin の確認、項目を作る側の鍵、画面から内部向けの API に届かないこと、
+再起動の後もデータが残ることを確かめる。確認用の項目（題 `smoke`）が 1 件残る。
+
+## systemd で常時動かす
+
+`sayori.service` は、リポジトリを `/opt/sayori`、設定を `/etc/sayori/sayori.env`（モード 0600）に置く前提の例。
+
+```sh
+sudo install -m 0644 sayori.service /etc/systemd/system/sayori.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sayori.service
+```
+
+## 注意
+
+- 届く範囲は LAN と Tailnet だけにする。インターネットには公開しない。
+- ログインの失敗の制限（5 回で 15 分）は、画面を通すと接続元がすべて同じになるので、全員まとめてかかる
+  （本人の決定、2026-12-15）。
+- 画面の中継先（`inbox-api`）は build のときに決まる。サービス名を変えたら、build し直す。
+- データの控え：`docker run --rm -v sayori_inbox-data:/data -v "$PWD":/out busybox cp /data/inbox.sqlite3 /out/`
+  （書き込みの少ない時間に行う）。

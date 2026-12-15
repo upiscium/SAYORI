@@ -35,6 +35,7 @@ components/
 deploy/
   compose.yaml        api と web の 2 サービス
   sayori.service      compose を起動する systemd unit
+  smoke.sh            立ち上げた後の確認
 ```
 
 - ブラウザは inbox-web だけに繋ぐ。inbox-web が同一オリジンの `/api/*` を inbox-api に中継する。
@@ -79,6 +80,8 @@ awaiting_go ──直接直す──▶ awaiting_go（版が 1 つ進む）
 awaiting_go ──差し戻す──▶ revising ──新しい版が届く──▶ awaiting_go
 awaiting_go ──GO──▶ go_given ──▶ sent ／ send_failed
 awaiting_go ──閉じる──▶ closed
+revising ──閉じる──▶ closed
+send_failed ──閉じる──▶ closed
 send_failed ──GO──▶ go_given
 ```
 
@@ -129,7 +132,7 @@ send_failed ──GO──▶ go_given
 ## 7. 画面
 
 - **一覧**：上に「GO 待ち n 件・未読 n 件」。項目は 1 行ずつで、種類、題、出どころ、時刻。GO 待ちを上にまとめる。
-- **項目**：本文、その下に下書き（GO 待ちのみ）、その下に記録。下書きの下に、差し戻しの入力欄と、GO・差し戻す・閉じるのボタン。
+- **項目**：本文、その下に下書き（GO 待ちのみ）、その下に記録。下書きの下に、GO・差し戻す・閉じるのボタン。直してほしい点と、閉じる理由の入力欄は、それぞれのボタンを押した後の確かめの 1 段の中に出す（本人の決定、2026-12-15）。
 - スマホは 1 列。PC は左に一覧、右に項目の 2 列。
 - GO・差し戻す・閉じるは、押した後に確かめの 1 段を挟む（押し間違いを防ぐ）。
 - 飾りは最小限にし、文字の読みやすさを優先する。明るい配色と暗い配色の両方に対応する。
