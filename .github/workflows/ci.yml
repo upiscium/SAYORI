@@ -24,6 +24,21 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest -q
 
+  runner:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: components/runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+      - run: uvx ruff check .
+      - run: uvx ruff format --check .
+      - run: python3 -m unittest discover -s tests -t .
+
   inbox-web:
     runs-on: ubuntu-latest
     env:
@@ -96,6 +111,16 @@ jobs:
         run: docker compose --env-file sayori.env up -d --build --wait
       - name: Smoke test
         run: deploy/smoke.sh deploy/sayori.env ci-passphrase ci-phone
+      - name: Runner against the stack
+        run: |
+          set -a; . deploy/sayori.env; set +a
+          cd components/runner
+          python3 -m sayori_runner watchdog --slot morning | tee /dev/stderr | grep -q "digest missing"
+          python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "notify: sent"
+          python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "already sent"
+          python3 -m sayori_runner watchdog --slot morning | tee /dev/stderr | grep -q "digest present"
+          # runner が送った通知は 2 件（作れなかった知らせと、まとめ）。smoke.sh の確認用の 1 件は数えない。
+          curl -s -u phone:ci-phone "http://127.0.0.1:3401/sayori/json?poll=1" | grep -v '"title":"smoke"' | grep -c '"click":"http://127.0.0.1:3400/?item=' | grep -qx 2
       - name: Logs on failure
         if: failure()
         working-directory: deploy

@@ -7,6 +7,11 @@
   };
 
   outputs = { self, nixpkgs, flake-utils }:
+    {
+      # NixOS のホストで動かす設定（compose の起動、timer、ポート）。
+      nixosModules.sayori = import ./nix/module.nix self;
+      nixosModules.default = self.nixosModules.sayori;
+    } //
     flake-utils.lib.eachDefaultSystem (system:
       let pkgs = nixpkgs.legacyPackages.${system}; in {
         devShells.default = pkgs.mkShell {
