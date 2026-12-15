@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { scryptSync } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,19 @@ const WEB_PORT = 3401;
 const db = join(mkdtempSync(join(tmpdir(), "sayori-e2e-")), "inbox.sqlite3");
 
 export const API_URL = `http://127.0.0.1:${API_PORT}`;
+const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+
+// 試験用の合言葉と、項目を作る側の鍵（この試験の中だけで使う値）。
+export const PASSPHRASE = "e2e-passphrase";
+export const INTERNAL_TOKEN = "e2e-internal-token";
+
+// inbox-api が読む形（scrypt:n:r:p:塩:ハッシュ）のハッシュを作る。
+function passphraseHash(passphrase: string): string {
+  const [n, r, p] = [2 ** 14, 8, 1];
+  const salt = Buffer.from("00112233445566778899aabbccddeeff", "hex");
+  const digest = scryptSync(passphrase, salt, 32, { N: n, r, p });
+  return `scrypt:${n}:${r}:${p}:${salt.toString("hex")}:${digest.toString("hex")}`;
+}
 
 export default defineConfig({
   testDir: "./e2e",
@@ -17,7 +31,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: "list",
   use: {
-    baseURL: `http://127.0.0.1:${WEB_PORT}`,
+    baseURL: WEB_URL,
     locale: "ja-JP",
     timezoneId: "Asia/Tokyo",
     trace: "off",
@@ -31,12 +45,17 @@ export default defineConfig({
       command: `uv run --locked uvicorn sayori_inbox.app:create_app --factory --host 127.0.0.1 --port ${API_PORT}`,
       cwd: "../inbox-api",
       url: `${API_URL}/healthz`,
-      env: { SAYORI_INBOX_DB: db },
+      env: {
+        SAYORI_INBOX_DB: db,
+        SAYORI_INBOX_PASSPHRASE_HASH: passphraseHash(PASSPHRASE),
+        SAYORI_INBOX_INTERNAL_TOKEN: INTERNAL_TOKEN,
+        SAYORI_INBOX_ALLOWED_ORIGINS: WEB_URL,
+      },
       reuseExistingServer: false,
     },
     {
       command: `npm run dev -- --hostname 127.0.0.1 --port ${WEB_PORT}`,
-      url: `http://127.0.0.1:${WEB_PORT}/login`,
+      url: `${WEB_URL}/login`,
       env: { INBOX_API_URL: API_URL, NEXT_TELEMETRY_DISABLED: "1" },
       reuseExistingServer: false,
       timeout: 120_000,

@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
-import { API_URL } from "../playwright.config";
+import { API_URL, INTERNAL_TOKEN, PASSPHRASE } from "../playwright.config";
 
 let counter = 0;
 
@@ -9,26 +9,65 @@ export function uniqueTitle(label: string): string {
   return `${label} ${Date.now()}-${process.pid}-${counter}`;
 }
 
-export async function seedNotice(request: APIRequestContext, title: string, body: string) {
-  const response = await request.post(`${API_URL}/internal/items`, {
-    data: { kind: "notice", title, source: "manual", body },
-  });
+const internal = { Authorization: `Bearer ${INTERNAL_TOKEN}` };
+
+/** 項目を作る側として、inbox-api を直接呼ぶ。 */
+export async function seed(request: APIRequestContext, data: Record<string, unknown>) {
+  const response = await request.post(`${API_URL}/internal/items`, { headers: internal, data });
   expect(response.ok()).toBeTruthy();
   return (await response.json()) as { id: number };
 }
 
-export async function seedApproval(request: APIRequestContext, title: string, draft: string) {
-  const response = await request.post(`${API_URL}/internal/items`, {
-    data: {
-      kind: "approval",
-      title,
-      source: "manual",
-      body: "元の用件の要約です。",
-      draft,
-    },
+export function seedNotice(request: APIRequestContext, title: string, body: string) {
+  return seed(request, { kind: "notice", title, source: "manual", body });
+}
+
+export function seedApproval(request: APIRequestContext, title: string, draft: string) {
+  return seed(request, {
+    kind: "approval",
+    title,
+    source: "manual",
+    body: "元の用件の要約です。",
+    draft,
+  });
+}
+
+/** 差し戻しへの新しい版を届ける。 */
+export async function deliverRevision(
+  request: APIRequestContext,
+  id: number,
+  baseVersion: number,
+  body: string,
+) {
+  const response = await request.post(`${API_URL}/internal/items/${id}/revisions`, {
+    headers: internal,
+    data: { base_version: baseVersion, body },
   });
   expect(response.ok()).toBeTruthy();
-  return (await response.json()) as { id: number };
+}
+
+export async function login(page: Page) {
+  await page.goto("/login");
+  await page.getByLabel("合言葉").fill(PASSPHRASE);
+  await page.getByRole("button", { name: "ログイン" }).click();
+  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible();
+}
+
+/** ログイン済みのブラウザと同じ Cookie で、項目の今の状態を読む。 */
+export async function fetchItem(page: Page, id: number) {
+  const response = await page.request.get(`/api/items/${id}`);
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+
+/** 別の端末から直したことにする（同じ Cookie で、画面を通さずに下書きを直す）。 */
+export async function editElsewhere(page: Page, id: number, baseVersion: number, body: string) {
+  const origin = new URL(page.url()).origin;
+  const response = await page.request.put(`/api/items/${id}/draft`, {
+    headers: { Origin: origin },
+    data: { base_version: baseVersion, body },
+  });
+  expect(response.ok()).toBeTruthy();
 }
 
 /** 一覧から題で項目を開く（PC は 2 列、スマホは一覧から項目へ切り替わる）。 */

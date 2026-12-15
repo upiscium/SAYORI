@@ -1,6 +1,18 @@
 import { expect, test } from "@playwright/test";
-import { API_URL } from "../playwright.config";
-import { openItem, seedApproval, seedNotice, uniqueTitle } from "./helpers";
+import {
+  deliverRevision,
+  editElsewhere,
+  fetchItem,
+  login,
+  openItem,
+  seedApproval,
+  seedNotice,
+  uniqueTitle,
+} from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await login(page);
+});
 
 test("一覧に件数と項目が出て、知らせは開くと既読になる", async ({ page, request }) => {
   const title = uniqueTitle("朝のまとめ");
@@ -15,8 +27,7 @@ test("一覧に件数と項目が出て、知らせは開くと既読になる",
   await expect(page.getByRole("region", { name: "本文" }).getByText("日程の返事")).toBeVisible();
   await expect(page.getByRole("region", { name: "記録" }).getByText("本人：読んだ")).toBeVisible();
 
-  const item = await (await request.get(`${API_URL}/api/items/${id}`)).json();
-  expect(item.state).toBe("read");
+  expect((await fetchItem(page, id)).state).toBe("read");
 });
 
 test("下書きを直接直して保存すると、版が進む", async ({ page, request }) => {
@@ -48,10 +59,7 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
   await expect(page.getByRole("button", { name: "GO", exact: true })).toBeHidden();
   await expect(page.getByRole("region", { name: "記録" }).getByText("もっと短く。")).toBeVisible();
 
-  const revised = await request.post(`${API_URL}/internal/items/${id}/revisions`, {
-    data: { base_version: 1, body: "短い文面です。" },
-  });
-  expect(revised.ok()).toBeTruthy();
+  await deliverRevision(request, id, 1, "短い文面です。");
   await page.reload();
   await expect(page.getByRole("heading", { name: /第 2 版・SAYORI が書いた/ })).toBeVisible();
 
@@ -70,14 +78,14 @@ test("GO は確かめの 1 段を挟み、やめると何も起きない", async
 
   await page.getByRole("button", { name: "GO", exact: true }).click();
   await page.getByRole("button", { name: "やめる" }).click();
-  expect((await (await request.get(`${API_URL}/api/items/${id}`)).json()).state).toBe("awaiting_go");
+  expect((await fetchItem(page, id)).state).toBe("awaiting_go");
 
   await page.getByRole("button", { name: "GO", exact: true }).click();
   await page.getByRole("button", { name: "第 1 版で出す" }).click();
   await expect(page.getByText("GO を出しました。", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "直接直す" })).toBeHidden();
 
-  const item = await (await request.get(`${API_URL}/api/items/${id}`)).json();
+  const item = await fetchItem(page, id);
   expect(item.state).toBe("go_given");
   expect(item.events.at(-1)).toMatchObject({ type: "go", draft_version: 1 });
 });
@@ -93,7 +101,7 @@ test("閉じると、理由つきで終わる", async ({ page, request }) => {
 
   await expect(page.getByText("閉じました。")).toBeVisible();
   await expect(page.getByRole("region", { name: "記録" }).getByText("電話で済ませた")).toBeVisible();
-  expect((await (await request.get(`${API_URL}/api/items/${id}`)).json()).state).toBe("closed");
+  expect((await fetchItem(page, id)).state).toBe("closed");
 });
 
 test("画面を開いた後に版が進んでいたら、GO は通らず、読み直して知らせる", async ({ page, request }) => {
@@ -101,17 +109,14 @@ test("画面を開いた後に版が進んでいたら、GO は通らず、読�
   const { id } = await seedApproval(request, title, "古い文面です。");
   await openItem(page, title);
 
-  const edited = await request.put(`${API_URL}/api/items/${id}/draft`, {
-    data: { base_version: 1, body: "別の端末で直した文面です。" },
-  });
-  expect(edited.ok()).toBeTruthy();
+  await editElsewhere(page, id, 1, "別の端末で直した文面です。");
 
   await page.getByRole("button", { name: "GO", exact: true }).click();
   await page.getByRole("button", { name: "第 1 版で出す" }).click();
 
   await expect(page.getByText(/別の版が届いているか、状態が変わっています/)).toBeVisible();
   await expect(page.getByRole("region", { name: "下書き" }).getByText("別の端末で直した文面です。")).toBeVisible();
-  expect((await (await request.get(`${API_URL}/api/items/${id}`)).json()).state).toBe("awaiting_go");
+  expect((await fetchItem(page, id)).state).toBe("awaiting_go");
 });
 
 test("スマホでは一覧と項目が切り替わり、一覧へ戻れる", async ({ page, request }, testInfo) => {
