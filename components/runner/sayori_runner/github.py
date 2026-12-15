@@ -1,0 +1,198 @@
+"""Collecting from GitHub with `gh` (no model): PRs waiting for a decision, Issues where
+KAGARI stopped, and notifications addressed to the user. Nothing is marked as read."""
+
+import json
+import os
+import re
+import subprocess
+from datetime import UTC, datetime
+from typing import Any
+
+from .collect import Collector, Entry, Result, failed
+
+TIMEOUT_SECONDS = 60.0  # for one `gh` call
+LIMIT = 100  # per kind
+BLOCKED_LABEL = "kagari:blocked"
+REASONS = ("review_requested", "mention", "assign")
+PAGE_SIZE = 50  # the most the notifications API gives per page
+
+_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_SUBJECT_PATHS = {"PullRequest": "pull", "Issue": "issues"}
+
+
+class GhError(Exception):
+    """`gh` could not be used. The message is a short fixed label (no output of `gh`)."""
+
+
+def collector(owner: str, gh: str = "gh") -> Collector:
+    """The GitHub collector for the repositories of `owner`. `gh` is the executable."""
+    return lambda since: collect(owner, since, gh)
+
+
+def collect(owner: str, since: datetime, gh: str = "gh") -> Result:
+    try:
+        prs, more_prs = _search(gh, "prs", owner, "pr", "pr", "--draft=false", fields=",isDraft")
+        issues, more_issues = _search(
+            gh, "issues", owner, "issue", "kagari", "--label", BLOCKED_LABEL
+        )
+        notifications, more_notifications = _notifications(gh, since)
+    except GhError as exc:
+        return failed(str(exc))
+    standing = {entry.dedupe_key for entry in prs + issues}
+    # A PR (or Issue) that is already listed is not listed again as a notification.
+    notifications = [entry for key, entry in notifications if key not in standing]
+    over = [
+        label
+        for label, more in (
+            ("判断待ちの PR", more_prs),
+            ("止まった Issue", more_issues),
+            ("通知", more_notifications),
+        )
+        if more
+    ]
+    note = None
+    if over:
+        note = f"GitHub：{'・'.join(over)}は {LIMIT} 件までを載せています。ほかにもあります。"
+    return Result(ok=True, action=tuple(prs + issues + notifications), note=note)
+
+
+def _gh(gh: str, *args: str) -> Any:
+    """Run `gh` once (no shell) and return its output as JSON."""
+    env = dict(os.environ) | {"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
+    try:
+        done = subprocess.run(
+            [gh, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=TIMEOUT_SECONDS,
+            check=False,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        raise GhError("gh timed out") from None
+    except OSError:
+        raise GhError("gh not found") from None
+    if done.returncode != 0:
+        raise GhError(f"gh exited with {done.returncode}")
+    try:
+        return json.loads(done.stdout.decode("utf-8"))
+    except ValueError:
+        raise GhError("gh output is not JSON") from None
+
+
+def _shape(ok: bool) -> None:
+    if not ok:
+        raise GhError("gh output has an unexpected shape")
+
+
+def _time(text: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise GhError("gh output has an unexpected shape") from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _search(
+    gh: str, what: str, owner: str, key: str, kind: str, *filters: str, fields: str = ""
+) -> tuple[list[Entry], bool]:
+    """Open PRs or Issues in the owner's repositories. Returns (entries, there were more)."""
+    rows = _gh(
+        gh,
+        "search",
+        what,
+        f"--owner={owner}",  # `=`: a value that starts with `-` cannot become an option
+        "--state=open",
+        *filters,
+        f"--limit={LIMIT + 1}",
+        "--json=number,title,url,repository" + fields,
+    )
+    _shape(isinstance(rows, list))
+    # The search already leaves drafts out; this holds even if it did not.
+    rows = [row for row in rows if not (isinstance(row, dict) and row.get("isDraft") is True)]
+    entries = []
+    for row in rows[:LIMIT]:
+        _shape(isinstance(row, dict))
+        repo_field = row.get("repository")
+        repo = repo_field.get("nameWithOwner") if isinstance(repo_field, dict) else None
+        number, title, url = row.get("number"), row.get("title"), row.get("url")
+        _shape(
+            isinstance(repo, str)
+            and _REPO.fullmatch(repo) is not None
+            and isinstance(number, int)
+            and not isinstance(number, bool)
+            and isinstance(title, str)
+            and isinstance(url, str)
+        )
+        entries.append(
+            Entry(
+                kind=kind,
+                headline=f"{repo} #{number}",
+                title=title,
+                url=url,
+                dedupe_key=f"github:{key}:{repo}#{number}",
+            )
+        )
+    return entries, len(rows) > LIMIT
+
+
+def _notifications(gh: str, since: datetime) -> tuple[list[tuple[str | None, Entry]], bool]:
+    """Unread notifications addressed to the user and updated after `since`.
+
+    Returns ([(key of the PR or Issue it is about, entry)], there were more).
+    """
+    stamp = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    threads: list[Any] = []
+    page = 1
+    while len(threads) <= LIMIT:
+        # Unread only is the API's default. Newest first.
+        rows = _gh(gh, "api", f"notifications?per_page={PAGE_SIZE}&page={page}&since={stamp}")
+        _shape(isinstance(rows, list))
+        threads.extend(rows)
+        if len(rows) < PAGE_SIZE:
+            break
+        page += 1
+    found = []
+    for thread in threads[:LIMIT]:
+        _shape(isinstance(thread, dict))
+        thread_id, reason, updated = (
+            thread.get("id"),
+            thread.get("reason"),
+            thread.get("updated_at"),
+        )
+        subject, repo_field = thread.get("subject"), thread.get("repository")
+        _shape(
+            isinstance(thread_id, str)
+            and thread_id != ""
+            and isinstance(reason, str)
+            and isinstance(updated, str)
+            and isinstance(subject, dict)
+            and isinstance(repo_field, dict)
+        )
+        title, repo = subject.get("title"), repo_field.get("full_name")
+        _shape(isinstance(title, str) and isinstance(repo, str) and _REPO.fullmatch(repo))
+        updated_at = _time(updated)
+        if reason not in REASONS or updated_at <= since:
+            continue
+        # `subject.url` is an API address; the page's address is built here from its number.
+        number = None
+        path = _SUBJECT_PATHS.get(subject.get("type"))
+        api_url = subject.get("url")
+        if path and isinstance(api_url, str):
+            match = re.search(r"/(\d+)\Z", api_url)
+            number = match.group(1) if match else None
+        if number is None:
+            headline, url, about = repo, f"https://github.com/{repo}", None
+        else:
+            headline = f"{repo} #{number}"
+            url = f"https://github.com/{repo}/{path}/{number}"
+            about = f"github:{'pr' if path == 'pull' else 'issue'}:{repo}#{number}"
+        entry = Entry(
+            kind="notification",
+            headline=headline,
+            title=title,
+            url=url,
+            dedupe_key=f"github:notification:{thread_id}",
+        )
+        found.append((about, entry))
+    return found, len(threads) > LIMIT

@@ -7,8 +7,9 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TextIO
 
-from . import commands
-from .config import ConfigError, load
+from . import commands, github
+from .collect import Collectors, gmail_placeholder
+from .config import Config, ConfigError, load
 from .inbox import InboxClient
 from .ntfy import NtfyClient
 from .slot import SLOTS, run_for, utc_now
@@ -32,28 +33,36 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def default_collectors(config: Config) -> Collectors:
+    """What `digest` collects from. Gmail is a placeholder until #4 C replaces it here."""
+    return {"github": github.collector(config.github_owner), "gmail": gmail_placeholder}
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     env: Mapping[str, str] | None = None,
     now: Callable[[], datetime] = utc_now,
-    compose: commands.Compose = commands.placeholder_compose,
+    collectors: Collectors | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
-    """Run one command and return the exit code. `env`, `now`, `compose` and the streams can
-    be replaced (tests, and #4 for `compose`)."""
+    """Run one command and return the exit code. `env`, `now`, `collectors` (what `digest`
+    collects from, by source) and the streams can be replaced (tests)."""
     out = sys.stdout if stdout is None else stdout
     err = sys.stderr if stderr is None else stderr
     args = _parser().parse_args(argv)
     try:
-        config = load(os.environ if env is None else env)
+        config = load(os.environ if env is None else env, digest=args.command == "digest")
     except ConfigError as exc:
         print("missing environment variables: " + ", ".join(exc.missing), file=err)
         return EXIT_USAGE
     ctx = commands.Context(config, InboxClient(config), NtfyClient(config), out, err)
     if args.command == "digest":
-        return commands.digest(run_for(args.slot, now()), ctx, compose)
+        started = now()
+        if collectors is None:
+            collectors = default_collectors(config)
+        return commands.digest(run_for(args.slot, started), ctx, collectors, started)
     if args.command == "watchdog":
         return commands.watchdog(run_for(args.slot, now()), ctx)
     return commands.notify(args.item, ctx)

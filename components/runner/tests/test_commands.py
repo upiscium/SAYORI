@@ -9,16 +9,28 @@ from pathlib import Path
 from unittest import mock
 
 from sayori_runner import transport
-from sayori_runner.cli import main
-from sayori_runner.slot import Run
+from sayori_runner.cli import default_collectors, main
+from sayori_runner.collect import Entry, Result, gmail_placeholder
+from sayori_runner.config import load
 
-from .fakes import FakeInbox, FakeNtfy, closed_port_url
+from .fakes import FakeGh, FakeInbox, FakeNtfy, closed_port_url, gh_pr
 
 INBOX_TOKEN = "inbox-token-SECRET-1"
 NTFY_TOKEN = "ntfy-token-SECRET-2"
 BODY = "BODY-SECRET-3 メールの中身"
 PUBLIC_URL = "https://sayori.example.test"
 NOW = datetime(2026, 12, 14, 23, 30, tzinfo=UTC)  # 2026-12-15 08:30 in Japan
+# What the collectors of these tests return: one line for the digest, no single item.
+INFO = Entry("mail", "差出人", BODY, "https://mail.example.test/t/1", "gmail:t1")
+COLLECTORS = {
+    "github": lambda since: Result(ok=True),
+    "gmail": lambda since: Result(ok=True, info=(INFO,)),
+}
+DIGEST_LINES = [
+    "digest: github ok (0 action, 0 info)",
+    "digest: gmail ok (0 action, 1 info)",
+    "digest: created 0 items",
+]
 
 
 class RunnerTestCase(unittest.TestCase):
@@ -34,16 +46,17 @@ class RunnerTestCase(unittest.TestCase):
             "SAYORI_NTFY_URL": self.ntfy.url,
             "SAYORI_NTFY_TOPIC": "sayori-test",
             "SAYORI_NTFY_TOKEN": NTFY_TOKEN,
+            "SAYORI_GITHUB_OWNER": "octo",
         }
         self.printed = ""  # everything any run wrote to stdout and stderr
 
-    def run_main(self, *argv: str, now: datetime = NOW, compose=None) -> tuple[int, str, str]:
+    def run_main(self, *argv: str, now: datetime = NOW, collectors=None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = main(
             list(argv),
             env=self.env,
             now=lambda: now,
-            compose=compose or (lambda run: BODY),
+            collectors=COLLECTORS if collectors is None else collectors,
             stdout=out,
             stderr=err,
         )
@@ -63,19 +76,27 @@ class DigestTest(RunnerTestCase):
         code, out, err = self.run_main("digest", "--slot", "morning")
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
-        self.assertEqual(out.splitlines(), ["digest: created item 12", "notify: sent item 12"])
+        self.assertEqual(
+            out.splitlines(),
+            [
+                *DIGEST_LINES,
+                "digest: created item 12",
+                "digest: recorded state on item 12",
+                "notify: sent item 12",
+            ],
+        )
         self.assertEqual(len(self.inbox.items), 1)
         item = self.inbox.items[0]
         self.assertEqual(
-            {k: item[k] for k in ("kind", "source", "title", "body", "dedupe_key")},
+            {k: item[k] for k in ("kind", "source", "title", "dedupe_key")},
             {
                 "kind": "notice",
                 "source": "sayori",
                 "title": "12/15 朝のまとめ",
-                "body": BODY,
                 "dedupe_key": "digest:2026-12-15:morning",
             },
         )
+        self.assertIn(BODY, item["body"])
         self.assertTrue(self.inbox.notified(item))
         self.assertEqual(len(self.ntfy.requests), 1)
         self.assertEqual(self.notified_calls(), ["/internal/items/12/notified"])
@@ -85,7 +106,8 @@ class DigestTest(RunnerTestCase):
         code, out, _ = self.run_main("digest", "--slot", "morning")
         self.assertEqual(code, 0)
         self.assertEqual(
-            out.splitlines(), ["digest: item 12 already exists", "notify: already sent item 12"]
+            out.splitlines(),
+            [*DIGEST_LINES, "digest: item 12 already exists", "notify: already sent item 12"],
         )
         self.assertEqual(len(self.inbox.items), 1)
         self.assertEqual(len(self.ntfy.requests), 1)
@@ -105,29 +127,22 @@ class DigestTest(RunnerTestCase):
         )
         self.assertEqual(len(self.ntfy.messages), 3)
 
-    def test_default_content_is_the_placeholder_line(self) -> None:
-        out, err = io.StringIO(), io.StringIO()
-        code = main(
-            ["digest", "--slot", "evening"], env=self.env, now=lambda: NOW, stdout=out, stderr=err
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(self.inbox.items[0]["body"], "（まとめの中身は、まだ作っていません）")
+    def test_default_collectors_are_github_and_the_gmail_placeholder(self) -> None:
+        # Not called here: the default GitHub collector would run the real `gh`.
+        collectors = default_collectors(load(self.env, digest=True))
+        self.assertEqual(set(collectors), {"github", "gmail"})
+        self.assertIs(collectors["gmail"], gmail_placeholder)
+        self.assertEqual(gmail_placeholder(NOW), Result(ok=True, action=(), info=(), usage=None))
 
-    def test_compose_receives_the_run(self) -> None:
-        seen: list[Run] = []
-        self.run_main("digest", "--slot", "evening", compose=lambda run: seen.append(run) or "x")
-        self.assertEqual([(r.day.isoformat(), r.slot) for r in seen], [("2026-12-15", "evening")])
-
-    def test_compose_failure_creates_nothing_and_exits_1(self) -> None:
-        def broken(run: Run) -> str:
+    def test_collector_exception_counts_as_that_source_failing(self) -> None:
+        def broken(since: datetime) -> Result:
             raise RuntimeError("BODY-SECRET in the exception message")
 
-        code, out, err = self.run_main("digest", "--slot", "morning", compose=broken)
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertIn("compose failed", err)
-        self.assertEqual(self.inbox.requests, [])
-        self.assertEqual(self.ntfy.requests, [])
+        collectors = {"github": broken, "gmail": COLLECTORS["gmail"]}
+        code, _, err = self.run_main("digest", "--slot", "morning", collectors=collectors)
+        self.assertEqual(code, 0)
+        self.assertIn("digest: github failed (RuntimeError)", err)
+        self.assertIn("> GitHub を読めませんでした。", self.inbox.items[0]["body"])
         self.assert_no_secrets_printed()
 
     def test_inbox_failure_exits_1_without_notifying(self) -> None:
@@ -361,6 +376,7 @@ class NotifyCommandTest(RunnerTestCase):
 
 class MissingSettingsTest(RunnerTestCase):
     REQUIRED = ("SAYORI_INBOX_INTERNAL_TOKEN", "SAYORI_PUBLIC_URL", "SAYORI_NTFY_TOKEN")
+    OWNER = "SAYORI_GITHUB_OWNER"
     COMMANDS = (("digest", "--slot", "morning"), ("watchdog", "--slot", "morning"))
 
     def test_each_missing_variable_exits_2_without_any_request(self) -> None:
@@ -389,16 +405,33 @@ class MissingSettingsTest(RunnerTestCase):
         self.assertTrue(self.inbox.requests)
         self.assertTrue(self.ntfy.requests)
 
+    def test_github_owner_is_required_by_digest_only(self) -> None:
+        full = dict(self.env)
+        for value in (None, "", "  "):
+            with self.subTest(value=value):
+                self.env = {k: v for k, v in full.items() if k != self.OWNER}
+                if value is not None:
+                    self.env[self.OWNER] = value
+                code, out, err = self.run_main("digest", "--slot", "morning")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(self.OWNER, err)
+                for other in self.REQUIRED:
+                    self.assertNotIn(other, err)
+                self.assertEqual(self.inbox.requests, [])
+                self.assertEqual(self.ntfy.requests, [])
+        # `watchdog` and `notify` work as before without it.
+        self.assertEqual(self.run_main("watchdog", "--slot", "morning")[0], 0)
+        self.assertEqual(self.run_main("notify", "--item", "12")[0], 0)
+        self.assertEqual(load(full, digest=True).github_owner, "octo")
+
     def test_all_missing_names_are_listed(self) -> None:
         self.env = {"SAYORI_INBOX_URL": self.inbox.url, "SAYORI_NTFY_URL": self.ntfy.url}
         code, _, err = self.run_main("digest", "--slot", "morning")
         self.assertEqual(code, 2)
-        for name in self.REQUIRED:
+        for name in (*self.REQUIRED, self.OWNER):
             self.assertIn(name, err)
 
     def test_defaults_for_the_optional_variables(self) -> None:
-        from sayori_runner.config import load
-
         config = load(
             {
                 "SAYORI_INBOX_INTERNAL_TOKEN": INBOX_TOKEN,
@@ -446,7 +479,8 @@ class OutputTest(RunnerTestCase):
         self.assertIn("inbox failed", self.printed)
         self.assertIn("inbox unreachable", self.printed)
         self.assert_no_secrets_printed()
-        self.assertNotIn("まだ作っていません", self.printed)
+        self.assertNotIn("新しいもの", self.printed)
+        self.assertNotIn("mail.example.test", self.printed)
         self.assertNotIn("30 分たっても", self.printed)
 
 
@@ -466,11 +500,15 @@ class ModuleEntryTest(unittest.TestCase):
         )
 
     def test_runs_with_settings_and_exits_2_without(self) -> None:
-        inbox, ntfy = FakeInbox(INBOX_TOKEN), FakeNtfy(NTFY_TOKEN)
+        inbox, ntfy, gh = FakeInbox(INBOX_TOKEN), FakeNtfy(NTFY_TOKEN), FakeGh()
         self.addCleanup(inbox.close)
         self.addCleanup(ntfy.close)
+        self.addCleanup(gh.close)
+        gh.prs = [gh_pr("octo/app", 7, "PR-TITLE-SECRET")]
+        gh.write()
         env = {
-            "PATH": "",
+            "PATH": str(gh.dir),  # the only `gh` the child can find is the fake one
+            "SAYORI_GITHUB_OWNER": "octo",
             "SAYORI_INBOX_URL": inbox.url,
             "SAYORI_PUBLIC_URL": PUBLIC_URL,
             "SAYORI_NTFY_URL": ntfy.url,
@@ -482,14 +520,27 @@ class ModuleEntryTest(unittest.TestCase):
         self.assertIn("SAYORI_NTFY_TOKEN", done.stderr)
         self.assertNotIn("SAYORI_PUBLIC_URL", done.stderr)
         self.assertEqual(inbox.requests + ntfy.requests, [])
+        self.assertEqual(gh.calls, [])
 
         env |= {"SAYORI_INBOX_INTERNAL_TOKEN": INBOX_TOKEN, "SAYORI_NTFY_TOKEN": NTFY_TOKEN}
         done = self.run_module(env, "digest", "--slot", "morning")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertRegex(done.stdout, r"\Adigest: created item 12\nnotify: sent item 12\n\Z")
-        self.assertRegex(inbox.items[0]["dedupe_key"], r"\Adigest:\d{4}-\d\d-\d\d:morning\Z")
+        self.assertEqual(
+            done.stdout.splitlines(),
+            [
+                "digest: github ok (1 action, 0 info)",
+                "digest: gmail ok (0 action, 0 info)",
+                "digest: created 1 items",
+                "digest: created item 13",
+                "digest: recorded state on item 13",
+                "notify: sent item 13",
+            ],
+        )
+        self.assertEqual(inbox.items[0]["dedupe_key"], "github:pr:octo/app#7")
+        self.assertRegex(inbox.items[1]["dedupe_key"], r"\Adigest:\d{4}-\d\d-\d\d:morning\Z")
+        self.assertIn("--owner=octo", gh.calls[0])
         self.assertEqual(len(ntfy.messages), 1)
-        for secret in (INBOX_TOKEN, NTFY_TOKEN):
+        for secret in (INBOX_TOKEN, NTFY_TOKEN, "PR-TITLE-SECRET", "github.com"):
             self.assertNotIn(secret, done.stdout + done.stderr)
 
 
