@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from sayori_inbox import api
+from sayori_inbox import api, auth
 from sayori_inbox.app import create_app
 
 SECRET = "SECRET-MARKER-xyz"
@@ -294,7 +294,7 @@ def test_readme_lists_routes(db_path):
     documented = set(re.findall(r"`(GET|POST|PUT|DELETE) (/[^`\s?]+)", readme))
     actual = {
         (m, r.path)
-        for r in (*api.browser.routes, *api.internal.routes)
+        for r in (*auth.router.routes, *api.browser.routes, *api.internal.routes)
         for m in getattr(r, "methods", ())
         if r.path.startswith(("/api", "/internal"))
     }

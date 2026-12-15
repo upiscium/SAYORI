@@ -10,11 +10,37 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 
 ## 設定
 
-- `SAYORI_INBOX_DB`：SQLite ファイルのパス（既定 `./inbox.sqlite3`）。`create_app(db_path)` の引数でも渡せる。表は起動時に無ければ作る。
+環境変数は起動時に 1 回読む。
+
+| 環境変数 | 内容 | 未設定のとき |
+|---|---|---|
+| `SAYORI_INBOX_DB` | SQLite ファイルのパス。`create_app(db_path)` の引数でも渡せる。表は起動時に無ければ作る。 | `./inbox.sqlite3` |
+| `SAYORI_INBOX_PASSPHRASE_HASH` | 合言葉のハッシュ（下の手順で作る 1 行）。平文の合言葉は置かない。 | ログインは 503。`/api/*` は 401 のまま（開かない）。形が違う値も同じ。 |
+| `SAYORI_INBOX_ALLOWED_ORIGINS` | 変更を伴う `/api/*` の要求に許す `Origin`。カンマ区切り（例 `http://sayori.lan:3000,https://sayori.example.ts.net`）。完全に一致するものだけ通す。 | 変更を伴う要求（ログインを含む）はすべて 403。 |
+| `SAYORI_INBOX_COOKIE_SECURE` | `true` のとき、セッションの Cookie に `Secure` を付ける（HTTPS で届けるとき）。 | 付けない。 |
+| `SAYORI_INBOX_INTERNAL_TOKEN` | `/internal/*` の共有の鍵。 | `/internal/*` はすべて 503（開かない）。 |
+
+### 合言葉のハッシュの作り方
+
+```sh
+uv run python -m sayori_inbox.passphrase
+```
+
+標準入力から合言葉を 1 行読み、`scrypt:<n>:<r>:<p>:<塩>:<ハッシュ>` の 1 行を標準出力に出す。この 1 行を `SAYORI_INBOX_PASSPHRASE_HASH` に入れる。端末に合言葉は表示されるので、履歴に残したくないときは `stty -echo` の後に打つか、ファイルから渡す。
+
+内部向けの鍵は、たとえば `python -c 'import secrets; print(secrets.token_urlsafe(32))'` で作る。
+
+## 認証
+
+- **ログイン**：`POST /api/session`（JSON `{"passphrase": "..."}`）。成功は 204 で、セッションの Cookie `sayori_inbox_session`（`HttpOnly`・`SameSite=Strict`・`Path=/`・90 日）を出す。合言葉の違いは 401、形の違う入力は 422。
+- **ログアウト**：`DELETE /api/session`。そのセッションを無効にする（204）。
+- **保護**：`POST /api/session` と `/healthz` を除く `/api/*` は、有効なセッションが無ければ 401。期限切れと、無効にしたセッションも 401。
+- **Origin**：`/api/*` の `GET`・`HEAD`・`OPTIONS` 以外の要求は、`Origin` が許可の一覧に無ければ（`Origin` が無い場合も）403。セッションの確認より先に見る。
+- **失敗の制限**：ログインの失敗が同じ接続元のアドレスから 5 回続くと、15 分のあいだ、その接続元からのログインを 429 で断る（正しい合言葉でも）。成功で回数を戻す。回数はメモリに持つので、再起動で消える。接続元は TCP の相手のアドレスで見る（`X-Forwarded-For` は見ない）ので、`inbox-web` を通る要求はまとめて 1 つの接続元になる。
+- **項目を作る側**：`/internal/*` は `Authorization: Bearer <鍵>` が要る。鍵なし・違う鍵は 401。
+- セッションは、Cookie の値の SHA-256 だけをデータベース（`sessions` 表）に置く。合言葉・セッションの値・鍵は、ログにも応答にも出さない。
 
 ## API
-
-認証はまだ無い（次の Issue で足す）。
 
 ブラウザ向け：
 
@@ -26,6 +52,7 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 - `DELETE /api/items/{item_id}/returns/current`
 - `POST /api/items/{item_id}/go`：`base_version`。
 - `POST /api/items/{item_id}/close`：`reason` 任意。
+- `POST /api/session`・`DELETE /api/session`：上の「認証」。
 
 項目を作る側向け：
 
@@ -36,4 +63,4 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 - `POST /internal/items/{item_id}/sent`
 - `POST /internal/items/{item_id}/send-failed`
 
-状態コード：無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。
+状態コード：セッションが無ければ 401、`Origin` が合わなければ 403、無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。
