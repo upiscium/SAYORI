@@ -78,6 +78,7 @@ services.sayori = {
   enable = true;
   user = "<runner を動かす利用者>";   # Claude のログインと接続を持つ利用者
   openFirewall = true;                # 受信箱（3400）と ntfy（3401）を開ける
+  runnerPath = [ pkgs.claude-code pkgs.gh ];  # まとめが使う道具（Claude の CLI と gh）
 };
 ```
 
@@ -92,6 +93,9 @@ sudo install -m 0600 /tmp/sayori.env /etc/sayori/sayori.env && rm /tmp/sayori.en
 sudo systemctl start sayori.service
 systemctl list-timers 'sayori-*'
 ```
+
+まとめは、runner を動かす利用者の Claude のログイン（Gmail の接続）と、`gh` のログインを使う。
+個人に合わせた仕分けの基準は、その利用者の `~/.config/sayori/triage.md` に書く（任意）。
 
 更新は、ホストの設定で `nix flake lock --update-input sayori` をして rebuild する。
 

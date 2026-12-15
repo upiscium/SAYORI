@@ -28,7 +28,7 @@ ruff check . && ruff format --check .           # 検査
 ## まとめ（`digest`）
 
 1. **前回の時刻**を、集める先（`github`・`gmail`）ごとに得る。`GET /internal/items/latest?key_prefix=digest:` の項目の `events` から、`type=comment` で `sayori-digest-state: ` で始まる最後の行を探し、続く JSON の `cursors` を読む。項目が無い、行が無い、JSON が読めない、値が 7 日より前（または今より後）なら、その先は 24 時間前。
-2. **集める**。集める関数は、先ごとに 1 つ（前回の時刻を受け取り、結果を返す。`sayori_runner.collect` の `Result`・`Entry`）。使う関数は `sayori_runner.cli.default_collectors` の 1 か所で決まり、`main` の `collectors` で差し替えられる。Gmail は、まだ「成功・一覧は空・利用量なし」を返すだけ（`collect.gmail_placeholder`）。関数が例外を出したら、その先は失敗として扱う。
+2. **集める**。集める関数は、先ごとに 1 つ（前回の時刻を受け取り、結果を返す。`sayori_runner.collect` の `Result`・`Entry`）。使う関数は `sayori_runner.cli.default_collectors` の 1 か所で決まり、`main` の `collectors` で差し替えられる。GitHub は `gh` で集める（モデルを使わない）。Gmail は、Claude の CLI を 1 回起動して、未読を読んで仕分ける（下の「Gmail の仕分け」）。関数が例外を出したら、その先は失敗として扱う。
 3. **個別の項目**を、要対応の 1 件ごとに作る（`kind=notice`、`source` は `github` か `gmail`、`source_ref` は元の用件の URL、題は「見出し：題」、本文は要点と元の用件へのリンク）。通知しない。`dedupe_key` が同じ項目がすでにあれば、増えない。
 4. **まとめの項目**を作り、通知する。新しく作ったときだけ、`POST /internal/items/{id}/comments` で記録を 1 つ足す：`sayori-digest-state: {"cursors": {"github": "2026-12-14T23:30:00Z", "gmail": "…"}}`（成功した先は、この回を始めた時刻。失敗した先は、前回の値のまま。利用量があれば `"usage": {"<先>": "<利用量の文字>"}` も入る）。記録を足せなかったら終了コード 1（項目は残り、通知もする。次の回は、1 つ前の記録か 24 時間前から集め直す）。
 
@@ -122,3 +122,24 @@ watchdog: created item 13
 watchdog: item 13 already exists
 watchdog: sent inbox-unreachable alert
 ```
+
+## Gmail の仕分け（`sayori_runner.gmail_triage`）
+
+- Claude の CLI を、非対話で 1 回起動する（モデルは Haiku）。使えるツールは、Gmail の検索と、スレッドの取得の 2 つだけ（どちらも読み取り）。組み込みのツールは外す。
+- 起動する場所は空の一時ディレクトリ。渡す環境変数は `HOME`・`PATH`・`LANG` だけ（runner の鍵やトークンは渡さない）。時間切れは 10 分。
+- 検索語は `is:unread in:inbox after:<前回の時刻>`。上限は 50 件。
+- 返ってきた JSON は、1 件ずつ形を確かめる。スレッドの ID が Gmail の ID の形でない、分類が 3 つのどれでもない、同じ ID が重なる、50 件を超える、のどれかなら、Gmail は失敗として扱う。
+- 差出人・件名・要点は、ただの文字としてまとめに入る。リンクは、スレッドの ID から組み立てた Gmail のアドレスだけ。
+- Gmail を既読にしない。
+
+### 仕分けの基準
+
+- 既定の基準は `sayori_runner/triage_default.md`。
+- `SAYORI_TRIAGE_FILE`（無ければ `~/.config/sayori/triage.md`）のファイルがあれば、既定の基準の後ろに足して渡す。食い違うときは、足したほうが優先される。個人に合わせた基準（相手の名前、所属など）は、このファイルに書く。
+
+### 設定（任意）
+
+| 名前 | 内容 |
+|---|---|
+| `SAYORI_TRIAGE_FILE` | 個人に合わせた基準のファイル |
+| `SAYORI_CLAUDE_BIN` | Claude の CLI の場所（無ければ `PATH` から探す） |

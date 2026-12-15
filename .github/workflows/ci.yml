@@ -114,15 +114,19 @@ jobs:
       - name: Runner against the stack
         run: |
           set -a; . deploy/sayori.env; set +a
-          # まとめが使う外の道具は、ここでは偽物にする（GitHub には繋がない）。
+          # まとめが使う外の道具は、ここでは偽物にする（GitHub にも Claude にも繋がない）。
           export SAYORI_GITHUB_OWNER=ci-owner
           mkdir -p "$RUNNER_TEMP/fakebin"
           printf '#!/bin/sh\necho "[]"\n' > "$RUNNER_TEMP/fakebin/gh"
-          chmod +x "$RUNNER_TEMP/fakebin/gh"
+          printf '#!/bin/sh\necho %s\n' "'{\"is_error\": false, \"structured_output\": {\"threads\": [], \"truncated\": false}}'" > "$RUNNER_TEMP/fakebin/claude"
+          chmod +x "$RUNNER_TEMP/fakebin/gh" "$RUNNER_TEMP/fakebin/claude"
           export PATH="$RUNNER_TEMP/fakebin:$PATH"
           cd components/runner
           python3 -m sayori_runner watchdog --slot morning | tee /dev/stderr | grep -q "digest missing"
-          python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "notify: sent"
+          python3 -m sayori_runner digest --slot morning | tee /dev/stderr > "$RUNNER_TEMP/digest.out"
+          grep -q "github ok" "$RUNNER_TEMP/digest.out"
+          grep -q "gmail ok" "$RUNNER_TEMP/digest.out"
+          grep -q "notify: sent" "$RUNNER_TEMP/digest.out"
           python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "already sent"
           python3 -m sayori_runner watchdog --slot morning | tee /dev/stderr | grep -q "digest present"
           # runner が送った通知は 2 件（作れなかった知らせと、まとめ）。smoke.sh の確認用の 1 件は数えない。

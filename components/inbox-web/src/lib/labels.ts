@@ -50,6 +50,11 @@ export function describeEvent(event: ItemEvent): string {
   return eventLabel[event.type] ?? event.type;
 }
 
+/** runner が項目に残す、機械が読むための記録（どこまで集めたか・利用量）。画面には出さない。 */
+export function isInternalEvent(event: ItemEvent): boolean {
+  return event.type === "comment" && (event.body ?? "").startsWith("sayori-digest-state:");
+}
+
 /** 記録の本文として画面に出してよいもの（固定の英語の目印は出さない）。 */
 export function eventBody(event: ItemEvent): string | null {
   if (event.type === "comment" && event.body === "return cancelled") {

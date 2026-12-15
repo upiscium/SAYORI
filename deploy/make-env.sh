@@ -3,13 +3,14 @@
 #
 # 使い方：deploy/make-env.sh <出力先> <ブラウザで開くホストのアドレス> [ほかに開くアドレス...]
 #   例：deploy/make-env.sh ./sayori.env 10.0.0.5 100.64.0.5
+# GitHub の持ち主（自分の利用者名）は、環境変数 SAYORI_GITHUB_OWNER で渡す。無ければ gh のログインから得る。
 #
 # 聞くもの：受信箱の合言葉、スマホの ntfy アプリに入れる合言葉（利用者 phone）。
 # 作るもの：それぞれのハッシュ、項目を作る側の鍵、ntfy の runner のトークン。
 # 要るもの：python3 と docker（ntfy のハッシュとトークンを作るのに使う）。
 set -eu
 
-[ $# -ge 2 ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 out=$1
 host=$2
 shift 2
@@ -17,6 +18,8 @@ dir=$(cd "$(dirname "$0")" && pwd)
 ntfy_image=$(sed -n 's/^ *image: *\(binwiederhier\/ntfy:[^ ]*\).*/\1/p' "$dir/compose.yaml")
 web_port=${SAYORI_WEB_PORT:-3400}
 ntfy_port=${SAYORI_NTFY_PORT:-3401}
+github_owner=${SAYORI_GITHUB_OWNER:-$(gh api user --jq .login 2>/dev/null || true)}
+[ -n "$github_owner" ] || { echo "GitHub の持ち主が分かりません（SAYORI_GITHUB_OWNER を渡すか、gh にログインしてください）" >&2; exit 1; }
 
 [ -e "$out" ] && { echo "すでにあります：$out（上書きしません）" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 が要ります" >&2; exit 1; }
@@ -68,6 +71,7 @@ SAYORI_NTFY_TOPIC=sayori
 SAYORI_PUBLIC_URL=http://$host:$web_port
 SAYORI_INBOX_URL=http://127.0.0.1:8400
 SAYORI_NTFY_URL=http://127.0.0.1:$ntfy_port
+SAYORI_GITHUB_OWNER=$github_owner
 ENV
 echo "作りました：$out" >&2
 echo "受信箱：http://$host:$web_port　ntfy：http://$host:$ntfy_port（利用者 phone、トピック sayori）" >&2
