@@ -3,7 +3,7 @@
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import queries, service
 
@@ -53,6 +53,10 @@ class RevisionIn(_In):
 
 class DetailIn(_In):
     detail: str | None = None
+
+
+class CommentIn(_In):
+    body: str = Field(min_length=1, max_length=4000)
 
 
 def _path(request: Request) -> str:
@@ -139,6 +143,13 @@ def go_items(request: Request, state: Literal["go_given"] = "go_given") -> list[
     return queries.list_by_state(_path(request), state)
 
 
+@internal.get("/items/latest")
+def latest_item(
+    request: Request, key_prefix: Annotated[str, Query(min_length=1)]
+) -> dict[str, Any]:
+    return queries.latest_item_by_key_prefix(_path(request), key_prefix)
+
+
 @internal.get("/items/by-key/{dedupe_key}")
 def get_item_by_key(request: Request, dedupe_key: str) -> dict[str, Any]:
     return queries.get_item_by_key(_path(request), dedupe_key)
@@ -148,6 +159,12 @@ def get_item_by_key(request: Request, dedupe_key: str) -> dict[str, Any]:
 def notified(request: Request, item_id: int) -> dict[str, Any]:
     first = service.record_notified(_path(request), item_id)
     return {"first": first, "item": queries.get_item(_path(request), item_id)}
+
+
+@internal.post("/items/{item_id}/comments")
+def comments(request: Request, item_id: int, body: CommentIn) -> dict[str, Any]:
+    service.add_comment(_path(request), item_id, body.body)
+    return queries.get_item(_path(request), item_id)
 
 
 @internal.post("/items/{item_id}/sent")

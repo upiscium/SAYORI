@@ -421,6 +421,194 @@ def test_old_file_accepts_notified_after_start(db_path):
     raw.close()
 
 
+# --- latest and comments (#27)
+
+
+def set_created_at(db_path, i, value):
+    c = sqlite3.connect(db_path)
+    try:
+        c.execute("UPDATE items SET created_at = ? WHERE id = ?", (value, i))
+        c.commit()
+    finally:
+        c.close()
+
+
+def latest(client, prefix):
+    return client.get("/internal/items/latest", params={"key_prefix": prefix})
+
+
+def test_latest_returns_newest_with_events(client, db_path):
+    old = make(client, kind="notice", dedupe_key="digest:2026-12-14:evening")
+    new = make(client, kind="notice", dedupe_key=DIGEST_KEY)
+    older = make(client, kind="notice", dedupe_key="digest:2026-12-13:morning")
+    set_created_at(db_path, old, "2026-12-14T09:00:00.000000+00:00")
+    set_created_at(db_path, new, "2026-12-15T00:00:00.000000+00:00")
+    set_created_at(db_path, older, "2026-12-13T00:00:00.000000+00:00")  # largest id, oldest
+    client.post(f"/internal/items/{new}/comments", json={"body": "until T"})
+    r = latest(client, "digest:")
+    assert r.status_code == 200
+    assert r.json() == item(client, new)
+    assert r.json()["id"] == new and r.json()["dedupe_key"] == DIGEST_KEY
+    assert [(e["type"], e["actor"], e["body"]) for e in r.json()["events"]] == [
+        ("created", "sayori", None),
+        ("comment", "sayori", "until T"),
+    ]
+    assert all("created_at" in e for e in r.json()["events"])
+    assert latest(client, "digest:2026-12-14").json()["id"] == old
+    assert latest(client, DIGEST_KEY).json()["id"] == new  # the whole key is a prefix too
+
+
+def test_latest_same_created_at_takes_larger_id(client, db_path):
+    a = make(client, kind="notice", dedupe_key="digest:a")
+    b = make(client, kind="notice", dedupe_key="digest:b")
+    for i in (a, b):
+        set_created_at(db_path, i, "2026-12-15T00:00:00.000000+00:00")
+    assert latest(client, "digest:").json()["id"] == max(a, b)
+
+
+def test_latest_skips_newer_digest_missed(client, db_path):
+    digest = make(client, kind="notice", dedupe_key=DIGEST_KEY)
+    missed = make(client, kind="notice", dedupe_key="digest-missed:2026-12-15:evening")
+    set_created_at(db_path, digest, "2026-12-15T00:00:00.000000+00:00")
+    set_created_at(db_path, missed, "2026-12-15T09:00:00.000000+00:00")
+    assert latest(client, "digest:").json()["id"] == digest
+    assert latest(client, "digest-missed:").json()["id"] == missed
+    assert latest(client, "digest").json()["id"] == missed  # both match: the newer one
+
+
+def test_latest_404_and_422(client):
+    make(client, kind="notice", dedupe_key="other:1")
+    assert latest(client, "digest:").status_code == 404
+    assert latest(client, "other:12").status_code == 404  # longer than the key
+    assert latest(client, "ther:").status_code == 404  # not the start of the key
+    assert client.get("/internal/items/latest").status_code == 422
+    assert client.get("/internal/items/latest?key_prefix=").status_code == 422
+    assert latest(client, "other:").status_code == 200
+
+
+def test_latest_percent_and_underscore_are_literal(client):
+    colon = make(client, kind="notice", dedupe_key="digest:1")
+    for prefix in ("digest_", "digest%", "%", "_", "d%", "______", "%:1"):
+        assert latest(client, prefix).status_code == 404, prefix
+    under = make(client, kind="notice", dedupe_key="digest_1")
+    percent = make(client, kind="notice", dedupe_key="digest%1")
+    assert latest(client, "digest_").json()["id"] == under
+    assert latest(client, "digest%").json()["id"] == percent
+    assert latest(client, "digest:").json()["id"] == colon
+    assert latest(client, "DIGEST:").status_code == 404  # case counts
+
+
+def test_latest_ignores_items_without_dedupe_key(client):
+    make(client, kind="notice")
+    make(client)
+    for prefix in ("digest:", "N", "n", "None", "null", "%", "_", " "):
+        assert latest(client, prefix).status_code == 404, prefix
+    keyed = make(client, kind="notice", dedupe_key="n1")
+    make(client, kind="notice")  # newer, no key
+    assert latest(client, "n").json()["id"] == keyed
+
+
+def test_latest_needs_the_key(client, anon):
+    make(client, kind="notice", dedupe_key=DIGEST_KEY)
+    url = "/internal/items/latest?key_prefix=digest:"
+    assert anon.get(url).status_code == 401
+    assert anon.get(url, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert anon.get(url, headers=INTERNAL).status_code == 200
+
+
+def test_by_key_latest_still_returns_that_item(client):
+    assert client.get("/internal/items/by-key/latest").status_code == 404
+    i = make(client, kind="notice", dedupe_key="latest")
+    r = client.get("/internal/items/by-key/latest")
+    assert r.status_code == 200 and r.json() == item(client, i)
+    assert r.json()["dedupe_key"] == "latest"
+
+
+def comment_rows(db_path, i):
+    c = sqlite3.connect(db_path)
+    try:
+        return c.execute(
+            "SELECT type, actor, body FROM events WHERE item_id = ? AND type = 'comment'"
+            " ORDER BY id",
+            (i,),
+        ).fetchall()
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "state"),
+    [("notice", "unread"), ("notice", "read"), ("approval", "awaiting_go"), ("approval", "closed")],
+)
+def test_comments_adds_one_row_and_keeps_item(client, db_path, kind, state):
+    i = make(client, kind=kind)
+    other = make(client, kind=kind)
+    if state == "read":
+        assert client.post(f"/api/items/{i}/read").status_code == 200
+    if state == "closed":
+        assert client.post(f"/api/items/{i}/close").status_code == 200
+    before = snapshot(db_path)
+    shown = item(client, i)
+    assert shown["state"] == state
+    r = client.post(f"/internal/items/{i}/comments", json={"body": "collected until T1"})
+    assert r.status_code == 200
+    assert r.json() == item(client, i)
+    assert r.json()["state"] == state and r.json()["updated_at"] == shown["updated_at"]
+    assert r.json()["events"][:-1] == shown["events"]
+    last = r.json()["events"][-1]
+    assert (last["type"], last["actor"], last["body"]) == (
+        "comment",
+        "sayori",
+        "collected until T1",
+    )
+    after = snapshot(db_path)
+    assert after[0] == before[0]  # the items rows, with state and updated_at
+    assert after[1] == before[1]
+    assert after[2][:-1] == before[2] and len(after[2]) == len(before[2]) + 1
+    assert comment_rows(db_path, i) == [("comment", "sayori", "collected until T1")]
+    assert comment_rows(db_path, other) == []
+    # Each call adds one more row (unlike `notified`).
+    assert (
+        client.post(f"/internal/items/{i}/comments", json={"body": "x" * 4000}).status_code == 200
+    )
+    assert [b for _, _, b in comment_rows(db_path, i)] == ["collected until T1", "x" * 4000]
+    assert snapshot(db_path)[0] == before[0]
+
+
+def test_comments_404_422_401(client, anon, db_path):
+    i = make(client, kind="notice")
+    before = snapshot(db_path)
+    assert client.post("/internal/items/999/comments", json={"body": "c"}).status_code == 404
+    url = f"/internal/items/{i}/comments"
+    assert client.post(url).status_code == 422
+    for bad in ({}, {"body": ""}, {"body": "x" * 4001}, {"body": None}, {"body": 1}):
+        assert client.post(url, json=bad).status_code == 422, bad
+    assert anon.post(url, json={"body": "c"}).status_code == 401
+    assert (
+        anon.post(url, json={"body": "c"}, headers={"Authorization": "Bearer wrong"}).status_code
+        == 401
+    )
+    assert snapshot(db_path) == before
+    assert anon.post(url, json={"body": "c"}, headers=INTERNAL).status_code == 200
+
+
+def test_comment_body_not_logged(client, caplog):
+    caplog.set_level(logging.DEBUG)
+    i = make(client, kind="notice", dedupe_key=DIGEST_KEY)
+    assert (
+        client.post(f"/internal/items/{i}/comments", json={"body": SECRET + "c"}).status_code == 200
+    )
+    assert (
+        client.post("/internal/items/999/comments", json={"body": SECRET + "n"}).status_code == 404
+    )
+    assert (
+        client.post(f"/internal/items/{i}/comments", json={"body": SECRET * 400}).status_code == 422
+    )
+    assert SECRET + "c" in latest(client, "digest:").text  # stored and returned
+    assert caplog.records  # something was logged, so the check below is not empty
+    assert SECRET not in caplog.text
+
+
 def test_bodies_not_logged(client, caplog):
     caplog.set_level(logging.DEBUG)
     i = make(client, body=SECRET + "b", draft=SECRET + "d")
