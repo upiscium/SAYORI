@@ -24,6 +24,9 @@ packages = ["src/sayori_inbox"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# .pytest_cache を作らない。KAGARI の作業ディレクトリに、片付けられないディレクトリが残るのを防ぐ
+# （pytest はこのディレクトリを所有者だけが触れる権限で作る）。
+addopts = "-p no:cacheprovider"
 
 [tool.ruff]
 line-length = 100
