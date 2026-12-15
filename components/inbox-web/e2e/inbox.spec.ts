@@ -1,0 +1,136 @@
+import { expect, test } from "@playwright/test";
+import { API_URL } from "../playwright.config";
+import { openItem, seedApproval, seedNotice, uniqueTitle } from "./helpers";
+
+test("一覧に件数と項目が出て、知らせは開くと既読になる", async ({ page, request }) => {
+  const title = uniqueTitle("朝のまとめ");
+  const { id } = await seedNotice(request, title, "## 要対応\n\n- 日程の返事\n\n## 知っておくこと\n\n- CI が通った");
+
+  await page.goto("/");
+  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible();
+  await openItem(page, title);
+
+  // 本文の中の見出しは、項目の題（h2）より下の階層で出る。
+  await expect(page.getByRole("heading", { level: 4, name: "要対応" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "本文" }).getByText("日程の返事")).toBeVisible();
+  await expect(page.getByRole("region", { name: "記録" }).getByText("本人：読んだ")).toBeVisible();
+
+  const item = await (await request.get(`${API_URL}/api/items/${id}`)).json();
+  expect(item.state).toBe("read");
+});
+
+test("下書きを直接直して保存すると、版が進む", async ({ page, request }) => {
+  const title = uniqueTitle("返信の下書き");
+  await seedApproval(request, title, "お世話になっております。最初の文面です。");
+  await openItem(page, title);
+
+  await page.getByRole("button", { name: "直接直す" }).click();
+  await page.getByRole("textbox", { name: "下書きの編集" }).fill("お世話になっております。直した文面です。");
+  await page.getByRole("button", { name: "保存する" }).click();
+
+  await expect(page.getByText("下書きを保存しました。")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /第 2 版・本人が直した/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "下書き" }).getByText("直した文面です。")).toBeVisible();
+});
+
+test("差し戻すと直し待ちになり、取り消せる。届いた版が現在の版になる", async ({ page, request }) => {
+  const title = uniqueTitle("差し戻す下書き");
+  const { id } = await seedApproval(request, title, "長い文面です。");
+  await openItem(page, title);
+
+  // 直してほしい点を書くまで、差し戻せない。
+  await expect(page.getByRole("button", { name: "差し戻す", exact: true })).toBeDisabled();
+  await page.getByLabel("直してほしい点").fill("もっと短く。");
+  await page.getByRole("button", { name: "差し戻す", exact: true }).click();
+  await page.getByRole("button", { name: "この内容で差し戻す" }).click();
+
+  await expect(page.getByText("差し戻し中です。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "GO", exact: true })).toBeHidden();
+  await expect(page.getByRole("region", { name: "記録" }).getByText("もっと短く。")).toBeVisible();
+
+  const revised = await request.post(`${API_URL}/internal/items/${id}/revisions`, {
+    data: { base_version: 1, body: "短い文面です。" },
+  });
+  expect(revised.ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: /第 2 版・SAYORI が書いた/ })).toBeVisible();
+
+  await page.getByLabel("直してほしい点").fill("やはり敬語を増やす。");
+  await page.getByRole("button", { name: "差し戻す", exact: true }).click();
+  await page.getByRole("button", { name: "この内容で差し戻す" }).click();
+  await page.getByRole("button", { name: "差し戻しを取り消す" }).click();
+  await expect(page.getByText("差し戻しを取り消しました。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "GO", exact: true })).toBeVisible();
+});
+
+test("GO は確かめの 1 段を挟み、やめると何も起きない", async ({ page, request }) => {
+  const title = uniqueTitle("GO を出す下書き");
+  const { id } = await seedApproval(request, title, "この内容で送ります。");
+  await openItem(page, title);
+
+  await page.getByRole("button", { name: "GO", exact: true }).click();
+  await page.getByRole("button", { name: "やめる" }).click();
+  expect((await (await request.get(`${API_URL}/api/items/${id}`)).json()).state).toBe("awaiting_go");
+
+  await page.getByRole("button", { name: "GO", exact: true }).click();
+  await page.getByRole("button", { name: "第 1 版で出す" }).click();
+  await expect(page.getByText("GO を出しました。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "直接直す" })).toBeHidden();
+
+  const item = await (await request.get(`${API_URL}/api/items/${id}`)).json();
+  expect(item.state).toBe("go_given");
+  expect(item.events.at(-1)).toMatchObject({ type: "go", draft_version: 1 });
+});
+
+test("閉じると、理由つきで終わる", async ({ page, request }) => {
+  const title = uniqueTitle("閉じる下書き");
+  const { id } = await seedApproval(request, title, "返信は不要かもしれません。");
+  await openItem(page, title);
+
+  await page.getByLabel("閉じる理由").fill("電話で済ませた");
+  await page.getByRole("button", { name: "閉じる", exact: true }).click();
+  await page.getByRole("button", { name: "出さずに閉じる" }).click();
+
+  await expect(page.getByText("閉じました。")).toBeVisible();
+  await expect(page.getByRole("region", { name: "記録" }).getByText("電話で済ませた")).toBeVisible();
+  expect((await (await request.get(`${API_URL}/api/items/${id}`)).json()).state).toBe("closed");
+});
+
+test("画面を開いた後に版が進んでいたら、GO は通らず、読み直して知らせる", async ({ page, request }) => {
+  const title = uniqueTitle("版が食い違う下書き");
+  const { id } = await seedApproval(request, title, "古い文面です。");
+  await openItem(page, title);
+
+  const edited = await request.put(`${API_URL}/api/items/${id}/draft`, {
+    data: { base_version: 1, body: "別の端末で直した文面です。" },
+  });
+  expect(edited.ok()).toBeTruthy();
+
+  await page.getByRole("button", { name: "GO", exact: true }).click();
+  await page.getByRole("button", { name: "第 1 版で出す" }).click();
+
+  await expect(page.getByText(/別の版が届いているか、状態が変わっています/)).toBeVisible();
+  await expect(page.getByRole("region", { name: "下書き" }).getByText("別の端末で直した文面です。")).toBeVisible();
+  expect((await (await request.get(`${API_URL}/api/items/${id}`)).json()).state).toBe("awaiting_go");
+});
+
+test("スマホでは一覧と項目が切り替わり、一覧へ戻れる", async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== "phone", "スマホの画面幅だけで確かめる");
+  const title = uniqueTitle("スマホの項目");
+  await seedNotice(request, title, "本文です。");
+
+  await openItem(page, title);
+  await expect(page.getByRole("complementary", { name: "項目の一覧" })).toBeHidden();
+  await page.getByRole("button", { name: "← 一覧へ" }).click();
+  await expect(page.getByRole("complementary", { name: "項目の一覧" })).toBeVisible();
+});
+
+test("PC では一覧と項目が並ぶ", async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== "pc", "PC の画面幅だけで確かめる");
+  const title = uniqueTitle("PC の項目");
+  await seedNotice(request, title, "本文です。");
+
+  await openItem(page, title);
+  await expect(page.getByRole("complementary", { name: "項目の一覧" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "← 一覧へ" })).toBeHidden();
+});

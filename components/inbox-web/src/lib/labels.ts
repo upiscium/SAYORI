@@ -1,0 +1,69 @@
+import type { EventType, ItemEvent, Kind, State } from "./api";
+
+export const kindLabel: Record<Kind, string> = {
+  notice: "知らせ",
+  approval: "GO 待ち",
+};
+
+export const stateLabel: Record<State, string> = {
+  unread: "未読",
+  read: "既読",
+  awaiting_go: "GO 待ち",
+  revising: "直し待ち",
+  go_given: "GO 済み・送信待ち",
+  sent: "送信済み",
+  send_failed: "送信に失敗",
+  closed: "閉じた",
+};
+
+export const sourceLabel: Record<string, string> = {
+  gmail: "Gmail",
+  github: "GitHub",
+  slack: "Slack",
+  discord: "Discord",
+  sayori: "SAYORI",
+  manual: "手入力",
+};
+
+const eventLabel: Record<EventType, string> = {
+  created: "項目ができた",
+  read: "読んだ",
+  edited: "下書きを直接直した",
+  returned: "差し戻した",
+  revised: "直した版が届いた",
+  go: "GO を出した",
+  closed: "閉じた",
+  sent: "送信した",
+  send_failed: "送信に失敗した",
+  comment: "メモ",
+};
+
+export function describeEvent(event: ItemEvent): string {
+  if (event.type === "comment" && event.body === "return cancelled") {
+    return "差し戻しを取り消した";
+  }
+  if (event.type === "revised" && event.body !== null) {
+    return "直した版が届いた（別案。現在の下書きは変えていない）";
+  }
+  return eventLabel[event.type];
+}
+
+/** 記録の本文として画面に出してよいもの（固定の英語の目印は出さない）。 */
+export function eventBody(event: ItemEvent): string | null {
+  if (event.type === "comment" && event.body === "return cancelled") {
+    return null;
+  }
+  return event.body;
+}
+
+const formatter = new Intl.DateTimeFormat("ja-JP", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+export function formatTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : formatter.format(date);
+}
