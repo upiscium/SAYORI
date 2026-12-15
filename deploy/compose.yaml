@@ -9,9 +9,9 @@ services:
     env_file: ${SAYORI_ENV_FILE:-./sayori.env}
     volumes:
       - inbox-data:/data
-    # ホストの外には出さない。画面と、同じ compose の中のコンポーネントだけが繋ぐ。
-    expose:
-      - "8400"
+    # ホストの中（127.0.0.1）だけに出す。繋ぐのは、画面と、同じホストで動く runner。
+    ports:
+      - "127.0.0.1:${SAYORI_API_PORT:-8400}:8400"
     read_only: true
     tmpfs:
       - /tmp
@@ -35,5 +35,41 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # スマホへの通知。既定では誰も読み書きできない。利用者・権限・トークンは設定で用意する。
+  ntfy:
+    image: binwiederhier/ntfy:v2.38.4
+    command: serve
+    restart: unless-stopped
+    environment:
+      NTFY_BASE_URL: ${SAYORI_NTFY_BASE_URL:?}
+      NTFY_LISTEN_HTTP: ":8080"
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_AUTH_FILE: /var/lib/ntfy/user.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_AUTH_USERS: ${SAYORI_NTFY_AUTH_USERS:?}
+      NTFY_AUTH_ACCESS: "runner:${SAYORI_NTFY_TOPIC:-sayori}:wo,phone:${SAYORI_NTFY_TOPIC:-sayori}:ro"
+      NTFY_AUTH_TOKENS: "runner:${SAYORI_NTFY_TOKEN:?}"
+      NTFY_ENABLE_SIGNUP: "false"
+      NTFY_ENABLE_LOGIN: "true"
+    volumes:
+      - ntfy-cache:/var/cache/ntfy
+      - ntfy-data:/var/lib/ntfy
+    ports:
+      - "${SAYORI_NTFY_BIND:-127.0.0.1}:${SAYORI_NTFY_PORT:-3401}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 http://127.0.0.1:8080/v1/health -O - | grep -Eo '\"healthy\"\\s*:\\s*true' || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   inbox-data:
+  ntfy-cache:
+  ntfy-data:
