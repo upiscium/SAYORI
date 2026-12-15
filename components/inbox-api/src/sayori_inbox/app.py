@@ -1,16 +1,26 @@
 """Application factory for the inbox API."""
 
+import time
+from collections.abc import Callable
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import api, service
+from . import api, auth, service
+from .config import load_settings
 from .db import init_db, resolve_db_path
+from .ratelimit import LoginLimiter
 
 
-def create_app(db_path: str | None = None) -> FastAPI:
+def create_app(db_path: str | None = None, clock: Callable[[], float] = time.time) -> FastAPI:
+    """`clock` returns the time in epoch seconds (session expiry and the login limit use it)."""
     app = FastAPI(title="SAYORI inbox", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db_path = resolve_db_path(db_path)
+    app.state.settings = load_settings()
+    app.state.clock = clock
+    app.state.login_limiter = LoginLimiter(clock)
     init_db(app.state.db_path)
+    auth.install_gate(app)
 
     @app.exception_handler(service.NotFound)
     def _not_found(_: Request, exc: service.NotFound) -> JSONResponse:
@@ -24,6 +34,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    app.include_router(auth.router)
     app.include_router(api.browser)
     app.include_router(api.internal)
     return app

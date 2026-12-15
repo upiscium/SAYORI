@@ -1,0 +1,112 @@
+"""Access control: the gate in front of `/api/*` and `/internal/*`, and login / logout."""
+
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from . import passphrase, sessions
+from .config import Settings
+from .internal_auth import check_bearer
+from .ratelimit import Blocked, LoginLimiter
+
+logger = logging.getLogger(__name__)
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+LOGIN_PATH = "/api/session"
+
+router = APIRouter(prefix="/api")
+
+
+def _deny(status: int, detail: str) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status_code=status)
+
+
+def _under(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def install_gate(app: FastAPI) -> None:
+    """Check every request before routing, so paths with no route are closed too."""
+
+    @app.middleware("http")
+    async def gate(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        settings: Settings = request.app.state.settings
+        path = request.url.path
+        if _under(path, "/internal"):
+            if not settings.internal_token:
+                return _deny(503, "internal token is not configured")
+            if not check_bearer(request.headers.get("authorization"), settings.internal_token):
+                return _deny(401, "unauthorized")
+        elif _under(path, "/api"):
+            if request.method not in SAFE_METHODS:
+                origin = request.headers.get("origin")
+                if origin is None or origin not in settings.allowed_origins:
+                    return _deny(403, "origin not allowed")
+            if not (request.method == "POST" and path == LOGIN_PATH):
+                valid = await run_in_threadpool(
+                    sessions.is_valid,
+                    request.app.state.db_path,
+                    request.cookies.get(sessions.COOKIE_NAME),
+                    request.app.state.clock(),
+                )
+                if not valid:
+                    return _deny(401, "unauthorized")
+        return await call_next(request)
+
+
+# The body is taken as raw JSON, not as a model: a validation error would echo the input
+# (the passphrase) back in the 422 response.
+@router.post("/session", status_code=204)
+def login(request: Request, body: Annotated[Any, Body()] = None) -> Response:
+    state = request.app.state
+    settings: Settings = state.settings
+    if not passphrase.is_usable(settings.passphrase_hash):
+        return _deny(503, "passphrase is not configured")
+    given = body.get("passphrase") if isinstance(body, dict) else None
+    if not isinstance(given, str) or set(body) != {"passphrase"}:
+        return _deny(422, "passphrase is required")
+    source = request.client.host if request.client else "unknown"
+    limiter: LoginLimiter = state.login_limiter
+    try:
+        ok = limiter.attempt(
+            source, lambda: passphrase.verify_passphrase(given, settings.passphrase_hash)
+        )
+    except Blocked:
+        logger.warning("login refused (too many failures) from %s", source)
+        return _deny(429, "too many failed logins")
+    if not ok:
+        logger.warning("login failed from %s", source)
+        return _deny(401, "unauthorized")
+    token = sessions.create(state.db_path, state.clock())
+    response = Response(status_code=204)
+    response.set_cookie(
+        sessions.COOKIE_NAME,
+        token,
+        max_age=sessions.MAX_AGE_SECONDS,
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=settings.cookie_secure,
+    )
+    return response
+
+
+@router.delete("/session", status_code=204)
+def logout(request: Request) -> Response:
+    settings: Settings = request.app.state.settings
+    sessions.revoke(request.app.state.db_path, request.cookies.get(sessions.COOKIE_NAME))
+    response = Response(status_code=204)
+    response.delete_cookie(
+        sessions.COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=settings.cookie_secure,
+    )
+    return response
