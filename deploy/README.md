@@ -12,7 +12,19 @@
 
 データは、ボリューム `sayori_inbox-data`（受信箱。SQLite のファイル 1 つ）と、`sayori_ntfy-data`・`sayori_ntfy-cache`（ntfy の利用者と、届ける前の通知）。
 
-## 手順
+## 設定のファイルを作る（おすすめ）
+
+`make-env.sh` が、合言葉を 2 つ聞いて、ハッシュ・鍵・トークンを作り、設定のファイルを丸ごと書く。
+
+```sh
+deploy/make-env.sh ./sayori.env <ブラウザで開くホストのアドレス> [ほかに開くアドレス...]
+# 例（LAN と Tailnet の両方から開く）：deploy/make-env.sh ./sayori.env 10.0.0.5 100.64.0.5
+```
+
+聞かれるのは、受信箱の合言葉と、スマホの ntfy アプリに入れる合言葉（利用者 `phone`）。
+下の「手順」の 1〜4 は、これで済む。
+
+## 手順（手で作る場合）
 
 ```sh
 cd deploy
@@ -74,8 +86,9 @@ module が作るもの：compose を起動する `sayori.service`、まとめの
 このファイルが無いうちは、どの service も動かない。
 
 ```sh
+deploy/make-env.sh /tmp/sayori.env <ホストのアドレス> [ほかに開くアドレス...]
 sudo install -d -m 0700 /etc/sayori
-sudo install -m 0600 deploy/sayori.env.example /etc/sayori/sayori.env   # 値を入れる
+sudo install -m 0600 /tmp/sayori.env /etc/sayori/sayori.env && rm /tmp/sayori.env
 sudo systemctl start sayori.service
 systemctl list-timers 'sayori-*'
 ```
@@ -85,6 +98,7 @@ systemctl list-timers 'sayori-*'
 ## 注意
 
 - 届く範囲は LAN と Tailnet だけにする。インターネットには公開しない。
+- Docker が開けたポートは、ホストのファイアウォールの設定に関係なく、待ち受けるアドレス（`SAYORI_WEB_BIND`・`SAYORI_NTFY_BIND`）に届く相手すべてに開く。
 - ログインの失敗の制限（5 回で 15 分）は、画面を通すと接続元がすべて同じになるので、全員まとめてかかる
   （本人の決定、2026-12-15）。
 - 画面の中継先（`inbox-api`）は build のときに決まる。サービス名を変えたら、build し直す。
