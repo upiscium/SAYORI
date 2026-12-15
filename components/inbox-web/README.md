@@ -1,0 +1,15 @@
+# inbox-web
+
+受信箱の画面（Next.js）。設計は [`docs/inbox/DESIGN.md`](../../docs/inbox/DESIGN.md)。
+
+- ブラウザはこの画面だけに繋ぐ。`/api/*` は同一オリジンのまま `inbox-api` に中継する。
+- 中継先は build のときの環境変数 `INBOX_API_URL`（既定 `http://inbox-api:8400`）で決まる。
+- 文字は端末の書体を使い、外部から書体を取得しない。
+
+```sh
+nix develop --command just web-lint    # 検査
+nix develop --command just web-build   # build
+nix develop --command just web-dev     # 開発用に起動（inbox-api は 127.0.0.1:8400 を想定）
+```
+
+この版の Next.js は、以前の版と書き方が違う所がある。実装の前に `node_modules/next/dist/docs/` の該当する資料を読む（`AGENTS.md`）。

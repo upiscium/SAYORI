@@ -14,6 +14,7 @@
           shellHook = ''
             export UV_PYTHON=${pkgs.python313}/bin/python3
             export UV_PYTHON_DOWNLOADS=never
+            export NEXT_TELEMETRY_DISABLED=1
           '';
         };
       });
