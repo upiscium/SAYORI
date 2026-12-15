@@ -114,6 +114,12 @@ jobs:
       - name: Runner against the stack
         run: |
           set -a; . deploy/sayori.env; set +a
+          # まとめが使う外の道具は、ここでは偽物にする（GitHub には繋がない）。
+          export SAYORI_GITHUB_OWNER=ci-owner
+          mkdir -p "$RUNNER_TEMP/fakebin"
+          printf '#!/bin/sh\necho "[]"\n' > "$RUNNER_TEMP/fakebin/gh"
+          chmod +x "$RUNNER_TEMP/fakebin/gh"
+          export PATH="$RUNNER_TEMP/fakebin:$PATH"
           cd components/runner
           python3 -m sayori_runner watchdog --slot morning | tee /dev/stderr | grep -q "digest missing"
           python3 -m sayori_runner digest --slot morning | tee /dev/stderr | grep -q "notify: sent"
