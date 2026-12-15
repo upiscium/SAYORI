@@ -1,0 +1,39 @@
+# SAYORI：1 ホストの上で、受信箱の API と画面を動かす。
+# 起動：docker compose --env-file sayori.env up -d --build --wait
+name: sayori
+
+services:
+  inbox-api:
+    build: ../components/inbox-api
+    restart: unless-stopped
+    env_file: ${SAYORI_ENV_FILE:-./sayori.env}
+    volumes:
+      - inbox-data:/data
+    # ホストの外には出さない。画面と、同じ compose の中のコンポーネントだけが繋ぐ。
+    expose:
+      - "8400"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  inbox-web:
+    build: ../components/inbox-web
+    restart: unless-stopped
+    depends_on:
+      inbox-api:
+        condition: service_healthy
+    ports:
+      - "${SAYORI_WEB_BIND:-127.0.0.1}:${SAYORI_WEB_PORT:-3400}:3000"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  inbox-data:

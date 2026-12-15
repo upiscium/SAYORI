@@ -1,0 +1,20 @@
+# SAYORI を compose で起動する systemd unit。
+# 置き場所の例：リポジトリを /opt/sayori、設定を /etc/sayori/sayori.env（モード 0600）。
+# docker の場所がホストで違うときは、ExecStart と ExecStop のパスを直す。
+[Unit]
+Description=SAYORI (inbox)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/sayori/deploy
+Environment=SAYORI_ENV_FILE=/etc/sayori/sayori.env
+ExecStart=/usr/bin/docker compose --env-file /etc/sayori/sayori.env up -d --build --wait
+ExecStop=/usr/bin/docker compose --env-file /etc/sayori/sayori.env down
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
