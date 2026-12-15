@@ -2,7 +2,7 @@
 
 default: check
 
-check: api-lint api-test web-lint web-build
+check: api-lint api-test runner-check web-lint web-build
 
 api-lint:
     cd components/inbox-api && uv run ruff check . && uv run ruff format --check .
@@ -28,3 +28,7 @@ web-dev: web-install
 # 通し試験：本物の inbox-api と、開発用に起動した画面を使う（PC とスマホの画面幅）。
 web-e2e: web-install
     cd components/inbox-web && npx playwright test
+
+# runner（標準ライブラリだけ）：検査と試験。
+runner-check:
+    cd components/runner && ruff check . && ruff format --check . && python3 -m unittest discover -s tests -t .
