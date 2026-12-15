@@ -252,22 +252,6 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
             <p className={styles.error}>送信に失敗しました。もう一度 GO を出すか、閉じてください。</p>
           )}
 
-          {canAct && (
-            <div className={styles.field}>
-              <label htmlFor="instruction" className={styles.label}>
-                直してほしい点（差し戻すときに書く）
-              </label>
-              <textarea
-                id="instruction"
-                className={styles.textarea}
-                value={instruction}
-                onChange={(event) => setInstruction(event.target.value)}
-                rows={3}
-                placeholder="例：2 段落目を短く。日程は来週の候補を 2 つ挙げる。"
-              />
-            </div>
-          )}
-
           <div className={styles.actions}>
             {canGo && (
               <ConfirmButton
@@ -288,7 +272,24 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                 label="差し戻す"
                 confirmLabel="この内容で差し戻す"
                 tone="plain"
-                disabled={busy || instruction.trim() === ""}
+                disabled={busy}
+                confirmDisabled={instruction.trim() === ""}
+                extra={
+                  <span className={styles.confirmField}>
+                    <label htmlFor="instruction" className={styles.label}>
+                      直してほしい点
+                    </label>
+                    <textarea
+                      id="instruction"
+                      className={styles.textarea}
+                      value={instruction}
+                      onChange={(event) => setInstruction(event.target.value)}
+                      rows={3}
+                      placeholder="例：2 段落目を短く。日程は来週の候補を 2 つ挙げる。"
+                      autoFocus
+                    />
+                  </span>
+                }
                 onConfirm={sendReturn}
               />
             )}

@@ -8,13 +8,23 @@ interface Props {
   confirmLabel: string;
   tone: "primary" | "plain" | "danger";
   disabled?: boolean;
+  /** 確かめの 1 段で、確定のボタンだけを押せなくする（入力が要るとき）。 */
+  confirmDisabled?: boolean;
   /** 確かめの 1 段の中だけに出す入力欄など。 */
   extra?: ReactNode;
   onConfirm: () => void;
 }
 
 /** 押し間違いを防ぐため、2 回目の押下で確定する。 */
-export function ConfirmButton({ label, confirmLabel, tone, disabled, extra, onConfirm }: Props) {
+export function ConfirmButton({
+  label,
+  confirmLabel,
+  tone,
+  disabled,
+  confirmDisabled,
+  extra,
+  onConfirm,
+}: Props) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
@@ -36,7 +46,7 @@ export function ConfirmButton({ label, confirmLabel, tone, disabled, extra, onCo
         type="button"
         className={styles.button}
         data-tone={tone}
-        disabled={disabled}
+        disabled={disabled || confirmDisabled}
         onClick={() => {
           setAsking(false);
           onConfirm();

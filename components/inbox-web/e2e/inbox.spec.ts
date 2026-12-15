@@ -49,10 +49,11 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
   const { id } = await seedApproval(request, title, "長い文面です。");
   await openItem(page, title);
 
-  // 直してほしい点を書くまで、差し戻せない。
-  await expect(page.getByRole("button", { name: "差し戻す", exact: true })).toBeDisabled();
-  await page.getByLabel("直してほしい点").fill("もっと短く。");
+  // 直してほしい点の欄は、「差し戻す」を押した後にだけ出る。書くまで、確定できない。
+  await expect(page.getByLabel("直してほしい点")).toBeHidden();
   await page.getByRole("button", { name: "差し戻す", exact: true }).click();
+  await expect(page.getByRole("button", { name: "この内容で差し戻す" })).toBeDisabled();
+  await page.getByLabel("直してほしい点").fill("もっと短く。");
   await page.getByRole("button", { name: "この内容で差し戻す" }).click();
 
   await expect(page.getByText("差し戻し中です。")).toBeVisible();
@@ -63,8 +64,8 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
   await page.reload();
   await expect(page.getByRole("heading", { name: /第 2 版・SAYORI が書いた/ })).toBeVisible();
 
-  await page.getByLabel("直してほしい点").fill("やはり敬語を増やす。");
   await page.getByRole("button", { name: "差し戻す", exact: true }).click();
+  await page.getByLabel("直してほしい点").fill("やはり敬語を増やす。");
   await page.getByRole("button", { name: "この内容で差し戻す" }).click();
   await page.getByRole("button", { name: "差し戻しを取り消す" }).click();
   await expect(page.getByText("差し戻しを取り消しました。")).toBeVisible();
