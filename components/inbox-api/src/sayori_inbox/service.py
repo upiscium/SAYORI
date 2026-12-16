@@ -15,6 +15,9 @@ class Conflict(Exception):
 
 
 NOTICE_STATES = ("unread", "read")
+# An approval item can be archived only when nothing is left to do or to send.
+ARCHIVABLE_APPROVAL_STATES = ("sent", "closed")
+SQLITE_MAX_ID = 2**63 - 1
 
 
 def _get(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
@@ -207,3 +210,77 @@ def add_comment(path: str, item_id: int, body: str) -> None:
     with transaction(path) as conn:
         _get(conn, item_id)
         _event(conn, item_id, "comment", "sayori", body)
+
+
+def _archivable(item: sqlite3.Row) -> bool:
+    return item["kind"] == "notice" or item["state"] in ARCHIVABLE_APPROVAL_STATES
+
+
+def _set_archived(conn: sqlite3.Connection, item_id: int, archived: bool) -> None:
+    """Set or clear `archived_at` and add the record. `state` is not touched."""
+    ts = now()
+    conn.execute(
+        "UPDATE items SET archived_at = ?, updated_at = ? WHERE id = ?",
+        (ts if archived else None, ts, item_id),
+    )
+    _event(conn, item_id, "archived" if archived else "unarchived", "human")
+
+
+def archive_item(path: str, item_id: int) -> None:
+    """Archive one item. An item that is already archived is left as it is."""
+    with transaction(path) as conn:
+        item = _get(conn, item_id)
+        if item["archived_at"] is not None:
+            return
+        if not _archivable(item):
+            raise Conflict(f"cannot archive in {item['state']}")
+        _set_archived(conn, item_id, True)
+
+
+def unarchive_item(path: str, item_id: int) -> None:
+    """Put one archived item back. An item that is not archived is left as it is."""
+    with transaction(path) as conn:
+        item = _get(conn, item_id)
+        if item["archived_at"] is None:
+            return
+        _set_archived(conn, item_id, False)
+
+
+def archive_items(path: str, ids: list[int]) -> dict[str, list[Any]]:
+    """Archive the chosen items that can be archived, in one transaction.
+
+    An id that is already archived goes into neither list. A repeated id counts once.
+    """
+    archived: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    with transaction(path) as conn:
+        for item_id in dict.fromkeys(ids):
+            row = None
+            if 0 < item_id <= SQLITE_MAX_ID:
+                row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                skipped.append({"id": item_id, "reason": "not_found"})
+            elif row["archived_at"] is not None:
+                continue
+            elif not _archivable(row):
+                skipped.append({"id": item_id, "reason": "not_archivable"})
+            else:
+                _set_archived(conn, item_id, True)
+                archived.append(item_id)
+    return {"archived": archived, "skipped": skipped}
+
+
+def archive_read(path: str) -> list[int]:
+    """Archive every item that is done: read notices, and sent or closed approval items."""
+    marks = ", ".join("?" for _ in ARCHIVABLE_APPROVAL_STATES)
+    with transaction(path) as conn:
+        rows = conn.execute(
+            "SELECT id FROM items WHERE archived_at IS NULL AND ("
+            " (kind = 'notice' AND state = 'read')"
+            f" OR (kind = 'approval' AND state IN ({marks}))) ORDER BY id",
+            ARCHIVABLE_APPROVAL_STATES,
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+        for item_id in ids:
+            _set_archived(conn, item_id, True)
+    return ids

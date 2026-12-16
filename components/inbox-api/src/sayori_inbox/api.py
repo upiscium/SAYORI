@@ -3,7 +3,7 @@
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from . import queries, service
 
@@ -59,6 +59,10 @@ class CommentIn(_In):
     body: str = Field(min_length=1, max_length=4000)
 
 
+class ArchiveIn(_In):
+    ids: list[StrictInt] = Field(min_length=1, max_length=200)
+
+
 def _path(request: Request) -> str:
     return request.app.state.db_path
 
@@ -69,9 +73,22 @@ internal = APIRouter(prefix="/internal")
 
 @browser.get("/items")
 def list_items(
-    request: Request, kind: Kind | None = None, state: State | None = None
+    request: Request,
+    kind: Kind | None = None,
+    state: State | None = None,
+    archived: bool = False,
 ) -> dict[str, Any]:
-    return queries.list_items(_path(request), kind, state)
+    return queries.list_items(_path(request), kind, state, archived)
+
+
+@browser.post("/items/archive")
+def archive_items(request: Request, body: ArchiveIn) -> dict[str, Any]:
+    return service.archive_items(_path(request), body.ids)
+
+
+@browser.post("/items/archive-read")
+def archive_read(request: Request) -> dict[str, Any]:
+    return {"archived": service.archive_read(_path(request))}
 
 
 @browser.get("/items/{item_id}")
@@ -112,6 +129,18 @@ def go(request: Request, item_id: int, body: GoIn) -> dict[str, Any]:
 @browser.post("/items/{item_id}/close")
 def close(request: Request, item_id: int, body: CloseIn | None = None) -> dict[str, Any]:
     service.close_item(_path(request), item_id, body.reason if body else None)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/archive")
+def archive(request: Request, item_id: int) -> dict[str, Any]:
+    service.archive_item(_path(request), item_id)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.delete("/items/{item_id}/archive")
+def unarchive(request: Request, item_id: int) -> dict[str, Any]:
+    service.unarchive_item(_path(request), item_id)
     return queries.get_item(_path(request), item_id)
 
 
