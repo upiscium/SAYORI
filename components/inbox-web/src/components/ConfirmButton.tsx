@@ -7,6 +7,7 @@ interface Props {
   label: string;
   confirmLabel: string;
   tone: "primary" | "plain" | "danger";
+  size?: "small";
   disabled?: boolean;
   /** 確かめの 1 段で、確定のボタンだけを押せなくする（入力が要るとき）。 */
   confirmDisabled?: boolean;
@@ -20,6 +21,7 @@ export function ConfirmButton({
   label,
   confirmLabel,
   tone,
+  size,
   disabled,
   confirmDisabled,
   extra,
@@ -32,6 +34,7 @@ export function ConfirmButton({
         type="button"
         className={styles.button}
         data-tone={tone}
+        data-size={size}
         disabled={disabled}
         onClick={() => setAsking(true)}
       >
@@ -46,6 +49,7 @@ export function ConfirmButton({
         type="button"
         className={styles.button}
         data-tone={tone}
+        data-size={size}
         disabled={disabled || confirmDisabled}
         onClick={() => {
           setAsking(false);
@@ -54,7 +58,13 @@ export function ConfirmButton({
       >
         {confirmLabel}
       </button>
-      <button type="button" className={styles.button} data-tone="plain" onClick={() => setAsking(false)}>
+      <button
+        type="button"
+        className={styles.button}
+        data-tone="plain"
+        data-size={size}
+        onClick={() => setAsking(false)}
+      >
         やめる
       </button>
     </span>

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import Markdown from "react-markdown";
-import { ApiError, api, type Item } from "@/lib/api";
+import { ApiError, api, isArchivable, type Item } from "@/lib/api";
 import {
   describeEvent,
   eventBody,
@@ -166,6 +166,48 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           )}
         </p>
       </header>
+
+      <div className={styles.actions}>
+        {item.archived_at !== null ? (
+          <>
+            <span className={styles.waiting}>アーカイブ済み</span>
+            <button
+              type="button"
+              className={styles.button}
+              data-tone="plain"
+              data-size="small"
+              disabled={busy}
+              onClick={() =>
+                act(
+                  () => api<Item>(`/items/${id}/archive`, { method: "DELETE" }),
+                  "受信箱に戻しました。",
+                )
+              }
+            >
+              受信箱に戻す
+            </button>
+          </>
+        ) : (
+          isArchivable(item) && (
+            <button
+              type="button"
+              className={styles.button}
+              data-tone="plain"
+              data-size="small"
+              disabled={busy}
+              onClick={async () => {
+                const ok = await act(
+                  () => api<Item>(`/items/${id}/archive`, { method: "POST" }),
+                  "アーカイブしました。",
+                );
+                if (ok) onBack();
+              }}
+            >
+              アーカイブ
+            </button>
+          )
+        )}
+      </div>
 
       {notice && (
         <p className={notice.kind === "error" ? styles.error : styles.info} role="status">

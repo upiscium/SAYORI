@@ -38,7 +38,13 @@
     overflow-y: auto;
   }
 
-  .back {
+  .linkButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+.back {
     display: none;
   }
 }
@@ -64,6 +70,62 @@
   grid-row: 2;
   color: var(--text-muted);
   font-size: 0.9rem;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 8px var(--space);
+  border-bottom: 1px solid var(--border);
+}
+
+.rowLine {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+}
+
+.rowLine .row {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+
+.pick {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: auto 0 auto var(--space);
+  accent-color: var(--accent);
+}
+
+.rowAction {
+  flex: none;
+  min-width: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.rowAction:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.rowAction:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.listPane > .info {
+  margin: 8px var(--space);
 }
 
 .list {
@@ -281,6 +343,12 @@
 .button[data-tone="danger"] {
   border-color: var(--danger);
   color: var(--danger);
+}
+
+.button[data-size="small"] {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 0.9rem;
 }
 
 .button:disabled {
