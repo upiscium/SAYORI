@@ -240,6 +240,65 @@ def test_internal_lists(client):
     assert [g["id"] for g in gos] == [j]
 
 
+def test_open_returns_rows_carry_thread_values(client):
+    mail = make(
+        client,
+        title="mail",
+        source="gmail",
+        source_ref="https://mail.google.com/mail/u/0/#inbox/abc",
+        dedupe_key="gmail:abc",
+        body="mail body",
+    )
+    plain = make(client, title="plain")
+    other = make(client, dedupe_key="not-returned")
+    # Return the later item first: the order must follow item_id, not the time of the return.
+    client.post(f"/api/items/{plain}/returns", json={"base_version": 1, "instruction": "p"})
+    client.put(f"/api/items/{mail}/draft", json={"base_version": 1, "body": "v2"})
+    client.post(f"/api/items/{mail}/returns", json={"base_version": 2, "instruction": "old"})
+    client.delete(f"/api/items/{mail}/returns/current")
+    client.post(f"/api/items/{mail}/returns", json={"base_version": 2, "instruction": "new"})
+    returned_at = {
+        i: [e for e in item(client, i)["events"] if e["type"] == "returned"][-1]["created_at"]
+        for i in (mail, plain)
+    }
+
+    rets = client.get("/internal/returns", params={"state": "open"}).json()
+
+    assert other not in [r["item_id"] for r in rets]
+    assert [list(r) for r in rets] == [
+        [
+            "item_id", "title", "body", "base_version", "instruction", "returned_at", "draft",
+            "dedupe_key", "source", "source_ref",
+        ]
+    ] * 2  # fmt: skip
+    assert rets == [
+        {
+            "item_id": mail,
+            "title": "mail",
+            "body": "mail body",
+            "base_version": 2,
+            "instruction": "new",
+            "returned_at": returned_at[mail],
+            "draft": "v2",
+            "dedupe_key": "gmail:abc",
+            "source": "gmail",
+            "source_ref": "https://mail.google.com/mail/u/0/#inbox/abc",
+        },
+        {
+            "item_id": plain,
+            "title": "plain",
+            "body": "orig",
+            "base_version": 1,
+            "instruction": "p",
+            "returned_at": returned_at[plain],
+            "draft": "v1",
+            "dedupe_key": None,
+            "source": "manual",
+            "source_ref": None,
+        },
+    ]
+
+
 def test_status_codes(client):
     assert client.get("/api/items/999").status_code == 404
     assert client.post("/api/items/999/read").status_code == 404
