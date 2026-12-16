@@ -75,27 +75,3 @@ test("選んだものをまとめて片付けられる", async ({ page, request 
   expect((await fetchItem(page, c.id)).archived_at).toBeNull();
   await expect(page.getByRole("checkbox", { name: `選ぶ：${keep}` })).toBeHidden();
 });
-
-// ほかの試験の項目も巻き込むので、この 1 件だけは最後に、単独で動かす。
-test.describe("既読をすべて", () => {
-  test.describe.configure({ mode: "serial" });
-
-  test("既読はまとめて片付き、未読は残る", async ({ page, request }) => {
-    const read = uniqueTitle("読んだ知らせ");
-    const unread = uniqueTitle("まだ読んでいない知らせ");
-    const readItem = await seedNotice(request, read, "本文");
-    const unreadItem = await seedNotice(request, unread, "本文");
-    await openItem(page, read); // 開くと既読になる
-    await expect(page.getByRole("region", { name: "記録" }).getByText("本人：読んだ")).toBeVisible();
-    await page.goto("/");
-
-    await page.getByRole("button", { name: "既読をすべてアーカイブ" }).click();
-    await page.getByRole("button", { name: /既読の \d+ 件をアーカイブする/ }).click();
-    await expect(page.getByText(/\d+ 件をアーカイブしました。/)).toBeVisible();
-
-    expect((await fetchItem(page, readItem.id)).archived_at).not.toBeNull();
-    const still = await fetchItem(page, unreadItem.id);
-    expect(still.archived_at).toBeNull();
-    expect(still.state).toBe("unread");
-  });
-});

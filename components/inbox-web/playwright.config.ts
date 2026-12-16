@@ -37,8 +37,19 @@ export default defineConfig({
     trace: "off",
   },
   projects: [
-    { name: "pc", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } } },
-    { name: "phone", use: { ...devices["Pixel 7"] } },
+    {
+      name: "pc",
+      testIgnore: /zz-/,
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },
+    },
+    { name: "phone", testIgnore: /zz-/, use: { ...devices["Pixel 7"] } },
+    // ほかの試験の項目に触る試験（zz-*）は、全部が終わった後に動かす。
+    {
+      name: "after-all",
+      testMatch: /zz-/,
+      dependencies: ["pc", "phone"],
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } },
+    },
   ],
   webServer: [
     {
