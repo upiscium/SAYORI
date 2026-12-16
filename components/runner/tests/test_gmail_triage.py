@@ -273,7 +273,27 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(action.url, "https://mail.google.com/mail/u/0/#all/1a27996ee215f0ec")
         self.assertEqual(info.dedupe_key, "gmail:2b00000000000002")
         self.assertIsNone(info.summary)
-        self.assertIsNone(result.note)
+
+    def test_dropped_mail_is_named_by_count_and_sender(self) -> None:
+        result = gmail_triage.to_result(self.triage())
+        self.assertEqual(result.note, "載せなかった未読 1 件：田中")
+        self.assertNotIn("tanaka@example.com", result.note or "")
+        self.assertNotIn("日程の確認", result.note or "")  # no subject, no summary
+
+    def test_dropped_senders_are_listed_once_and_capped(self) -> None:
+        def drop(i: int, sender: str) -> dict:
+            return THREAD | {"thread_id": f"{i:016x}", "category": "drop", "from": sender}
+
+        threads = [drop(0, '"News" <n@example.com>'), drop(1, "News <n@example.com>")]
+        threads += [drop(i, f"S{i} <s{i}@example.com>") for i in range(2, 12)]
+        threads.append(drop(12, "<bare@example.com>"))
+        note = gmail_triage.dropped_line(gmail_triage.parse(cli_output(threads)))
+        self.assertEqual(
+            note,
+            "載せなかった未読 13 件：News、S2、S3、S4、S5、S6、S7、S8 ほか 4 件の差出人",
+        )
+        self.assertEqual(gmail_triage.sender_name("<bare@example.com>"), "bare@example.com")
+        self.assertIsNone(gmail_triage.dropped_line(gmail_triage.parse(cli_output([THREAD]))))
 
     def test_usage_line_and_truncated_note(self) -> None:
         result = gmail_triage.to_result(self.triage(truncated=True))
