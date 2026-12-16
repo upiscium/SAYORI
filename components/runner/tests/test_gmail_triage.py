@@ -19,8 +19,29 @@ THREAD = {
 }
 
 
-def cli_output(threads: list[dict], *, truncated: bool = False, **extra: object) -> bytes:
+SEARCH, GET = gmail_triage.TOOLS
+
+
+def lines(*events: dict) -> bytes:
+    return "\n".join(json.dumps(event, ensure_ascii=False) for event in events).encode("utf-8")
+
+
+def init_event(tools: tuple[str, ...] = gmail_triage.TOOLS) -> dict:
+    return {"type": "system", "subtype": "init", "tools": ["StructuredOutput", *tools]}
+
+
+def search_events(*, is_error: bool = False, name: str = SEARCH) -> list[dict]:
+    use = {"type": "tool_use", "id": "toolu_1", "name": name}
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": is_error}
+    return [
+        {"type": "assistant", "message": {"content": [use]}},
+        {"type": "user", "message": {"content": [result]}},
+    ]
+
+
+def result_event(threads: list, *, truncated: bool = False, **extra: object) -> dict:
     output: dict[str, object] = {
+        "type": "result",
         "is_error": False,
         "structured_output": {"threads": threads, "truncated": truncated},
         "total_cost_usd": 0.01234567,
@@ -34,7 +55,17 @@ def cli_output(threads: list[dict], *, truncated: bool = False, **extra: object)
         },
     }
     output.update(extra)
-    return json.dumps(output, ensure_ascii=False).encode("utf-8")
+    return output
+
+
+def cli_output(threads: list, *, truncated: bool = False, **extra: object) -> bytes:
+    """A whole run that went well: the tools were there, the search was called and succeeded."""
+    return lines(
+        init_event(), *search_events(), result_event(threads, truncated=truncated, **extra)
+    )
+
+
+NO_TOOLS_OUTPUT = lines(init_event(()), result_event([]))
 
 
 class ParseTest(unittest.TestCase):
@@ -61,13 +92,41 @@ class ParseTest(unittest.TestCase):
             },
         )
 
-    def test_empty_list_is_a_success(self) -> None:
+    def test_empty_list_is_a_success_when_the_search_was_really_done(self) -> None:
         self.assertEqual(gmail_triage.parse(cli_output([])).threads, ())
+
+    def test_no_gmail_tools_is_a_failure_not_an_empty_inbox(self) -> None:
+        # What the CLI really gives without the Gmail connection: no error, "no threads".
+        for tools in ((), (SEARCH,), (GET,)):
+            with self.subTest(tools=tools), self.assertRaises(TriageError) as caught:
+                gmail_triage.parse(lines(init_event(tools), result_event([])))
+            self.assertEqual(caught.exception.kind, gmail_triage.TOOLS_UNAVAILABLE)
+        with self.subTest("no init event"), self.assertRaises(TriageError) as caught:
+            gmail_triage.parse(lines(*search_events(), result_event([])))
+        self.assertEqual(caught.exception.kind, gmail_triage.TOOLS_UNAVAILABLE)
+
+    def test_answer_without_a_successful_search_is_a_failure(self) -> None:
+        cases = {
+            "search never called": [],
+            "search failed": search_events(is_error=True),
+            "only get_thread called": search_events(name=GET),
+            "only another tool called": search_events(name="StructuredOutput"),
+        }
+        for name, events in cases.items():
+            with self.subTest(name), self.assertRaises(TriageError) as caught:
+                gmail_triage.parse(lines(init_event(), *events, result_event([THREAD])))
+            self.assertEqual(caught.exception.kind, "gmail search was not done")
+
+    def test_no_result_event_is_a_failure(self) -> None:
+        with self.assertRaises(TriageError):
+            gmail_triage.parse(lines(init_event(), *search_events()))
 
     def test_refuses_broken_output(self) -> None:
         cases = {
             "not json": b"sorry, I could not",
             "not utf-8": b"\xff\xfe",
+            "empty": b"",
+            "a line that is not an object": b"[1, 2]",
             "error flag": cli_output([THREAD], is_error=True),
             "no structured output": cli_output([THREAD], structured_output=None),
             "threads not a list": cli_output([], structured_output={"threads": {}, "truncated": 0}),
@@ -149,6 +208,8 @@ class PromptAndCommandTest(unittest.TestCase):
             self.assertRegex(tool, r"__(search_threads|get_thread)$")
         self.assertEqual(argv[argv.index("--model") + 1], "haiku")
         self.assertIn("--no-session-persistence", argv)
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", argv)
         self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), gmail_triage.SCHEMA)
 
     def test_child_env_passes_no_secrets(self) -> None:
@@ -223,6 +284,60 @@ class CollectorTest(unittest.TestCase):
         )
         self.assertIn("50 件まで", result.note or "")
         self.assertIsNone(gmail_triage.usage_line({"models": {}, "cost_usd": 0.0}))
+
+    def fake_that_lacks_tools(self, root: Path, times: int) -> dict[str, str]:
+        """A fake CLI whose first `times` starts have no Gmail tools. Returns the env to use."""
+        good = cli_output([THREAD]).decode("utf-8")
+        bad = NO_TOOLS_OUTPUT.decode("utf-8")
+        fake = root / "claude"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, sys\n"
+            f"count = pathlib.Path({str(root / 'count')!r})\n"
+            "n = int(count.read_text()) if count.exists() else 0\n"
+            "count.write_text(str(n + 1))\n"
+            f"sys.stdout.write({bad!r} if n < {times} else {good!r})\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        return {"HOME": str(root), "PATH": os.environ["PATH"], "SAYORI_CLAUDE_BIN": str(fake)}
+
+    def test_collector_starts_again_when_the_tools_were_missing(self) -> None:
+        since = datetime(2026, 12, 15, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            waits: list[float] = []
+            env = self.fake_that_lacks_tools(root, times=2)
+            result = gmail_triage.collector(env, sleep=waits.append)(since)
+            self.assertTrue(result.ok)
+            self.assertEqual(len(result.action), 1)
+            self.assertEqual((root / "count").read_text(), "3")
+            self.assertEqual(waits, [gmail_triage.RETRY_WAIT_SECONDS] * 2)
+
+    def test_collector_gives_up_when_the_tools_stay_missing(self) -> None:
+        since = datetime(2026, 12, 15, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            waits: list[float] = []
+            env = self.fake_that_lacks_tools(root, times=99)
+            result = gmail_triage.collector(env, sleep=waits.append)(since)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.error, gmail_triage.TOOLS_UNAVAILABLE)
+            self.assertEqual(
+                (root / "count").read_text(), str(gmail_triage.RETRIES_WHEN_UNAVAILABLE + 1)
+            )
+            self.assertEqual(len(waits), gmail_triage.RETRIES_WHEN_UNAVAILABLE)
+
+    def test_other_failures_are_not_started_again(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "claude"
+            fake.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(3)\n", encoding="utf-8")
+            fake.chmod(0o755)
+            env = {"HOME": directory, "PATH": os.environ["PATH"], "SAYORI_CLAUDE_BIN": str(fake)}
+            waits: list[float] = []
+            result = gmail_triage.collector(env, sleep=waits.append)(datetime.now(UTC))
+        self.assertEqual(result.error, "claude failed")
+        self.assertEqual(waits, [])
 
     def test_collector_turns_a_failed_run_into_a_failed_result(self) -> None:
         collect = gmail_triage.collector(

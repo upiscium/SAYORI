@@ -509,10 +509,24 @@ class ModuleEntryTest(unittest.TestCase):
         gh.write()
         # A fake Claude CLI next to the fake `gh`: it finds no unread mail.
         claude = Path(gh.dir) / "claude"
-        answer = {"is_error": False, "structured_output": {"threads": [], "truncated": False}}
+        tools = ["mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread"]
+        use = {"type": "tool_use", "id": "t1", "name": tools[0]}
+        events = [
+            {"type": "system", "subtype": "init", "tools": tools},
+            {"type": "assistant", "message": {"content": [use]}},
+            {
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]},
+            },
+            {
+                "type": "result",
+                "is_error": False,
+                "structured_output": {"threads": [], "truncated": False},
+            },
+        ]
+        stream = "\n".join(json.dumps(event) for event in events)
         claude.write_text(
-            f"#!{sys.executable}\nimport sys\nsys.stdout.write({json.dumps(answer)!r})\n",
-            encoding="utf-8",
+            f"#!{sys.executable}\nimport sys\nsys.stdout.write({stream!r})\n", encoding="utf-8"
         )
         claude.chmod(0o755)
         env = {

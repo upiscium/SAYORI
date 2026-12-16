@@ -9,7 +9,8 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,7 @@ MODEL = "haiku"
 TOOLS = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread")
 MAX_THREADS = 50
 TIMEOUT_SECONDS = 600
+TOOLS_UNAVAILABLE = "gmail tools unavailable"
 CATEGORIES = ("action", "info", "drop")
 THREAD_ID = re.compile(r"[0-9a-f]{8,32}")
 # Longer strings are cut, not refused: a long subject is normal mail, not an attack.
@@ -137,8 +139,11 @@ def command(claude_bin: str, prompt: str) -> list[str]:
         ",".join(TOOLS),
         "--json-schema",
         json.dumps(SCHEMA, ensure_ascii=False),
+        # The event stream (not only the final answer): it shows which tools the session
+        # had and which ones were really called. `parse` needs that evidence.
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
         "--no-session-persistence",
     ]
 
@@ -185,11 +190,24 @@ def run(
 
 
 def parse(stdout: bytes) -> Triage:
-    try:
-        output = json.loads(stdout.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
-        raise TriageError("output is not json") from error
-    if not isinstance(output, dict) or output.get("is_error") is not False:
+    """Check the event stream of one run, then the answer.
+
+    Without the Gmail tools the model does not fail: it answers "no threads" at once. So an
+    answer counts only when the stream proves that the session had both tools and that the
+    search was called and did not fail. (2026-12-16: a run started without the Gmail
+    connection reported no mail, and the digest silently missed the unread mail.)
+    """
+    events = _events(stdout)
+    init = next(
+        (e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None
+    )
+    tools = init.get("tools") if init else None
+    if not isinstance(tools, list) or not all(tool in tools for tool in TOOLS):
+        raise TriageError(TOOLS_UNAVAILABLE)
+    if not _search_succeeded(events):
+        raise TriageError("gmail search was not done")
+    output = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if output is None or output.get("is_error") is not False:
         raise TriageError("claude reported an error")
     answer = output.get("structured_output")
     if not isinstance(answer, dict):
@@ -204,6 +222,43 @@ def parse(stdout: bytes) -> Triage:
     if len({thread.thread_id for thread in checked}) != len(checked):
         raise TriageError("duplicate thread")
     return Triage(threads=checked, truncated=truncated, usage=_usage(output))
+
+
+def _events(stdout: bytes) -> list[dict[str, Any]]:
+    """The JSON objects of the stream, one per line."""
+    try:
+        lines = stdout.decode("utf-8").splitlines()
+        events = [json.loads(line) for line in lines if line.strip()]
+    except (UnicodeDecodeError, ValueError) as error:
+        raise TriageError("output is not json") from error
+    if not events or not all(isinstance(event, dict) for event in events):
+        raise TriageError("output is not json")
+    return events
+
+
+def _content(event: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [part for part in content if isinstance(part, dict) and part.get("type") == kind]
+
+
+def _search_succeeded(events: list[dict[str, Any]]) -> bool:
+    """True when a `search_threads` call got a result that is not an error."""
+    calls = {
+        part.get("id")
+        for event in events
+        if event.get("type") == "assistant"
+        for part in _content(event, "tool_use")
+        if part.get("name") == TOOLS[0]
+    }
+    return any(
+        part.get("tool_use_id") in calls and not part.get("is_error")
+        for event in events
+        if event.get("type") == "user"
+        for part in _content(event, "tool_result")
+    )
 
 
 def _thread(entry: Any) -> Thread:
@@ -268,23 +323,37 @@ def claude_bin(env: Mapping[str, str]) -> str:
     return env.get("SAYORI_CLAUDE_BIN", "").strip() or "claude"
 
 
+# The connection to Gmail is made while the CLI starts; when it is not ready in time, the
+# session has no Gmail tools. Waiting a little and starting again usually gets them.
+RETRIES_WHEN_UNAVAILABLE = 2
+RETRY_WAIT_SECONDS = 20.0
+
 TRUNCATED_NOTE = f"Gmail：未読は {MAX_THREADS} 件までを載せています。ほかにも未読があります。"
 
 
-def collector(env: Mapping[str, str]) -> Collector:
-    """The Gmail collector for the digest: unread mail since the last digest, sorted by Haiku."""
+def collector(env: Mapping[str, str], sleep: Callable[[float], None] = time.sleep) -> Collector:
+    """The Gmail collector for the digest: unread mail since the last digest, sorted by Haiku.
+
+    A run that started without the Gmail tools is started again (after a wait), a few times.
+    Every other failure is final: the digest then says that Gmail could not be read.
+    """
 
     def collect(since: datetime) -> Result:
-        try:
-            triage = run(
-                int(since.timestamp()),
-                claude_bin=claude_bin(env),
-                env=env,
-                extra_criteria=default_extra_criteria(env),
-            )
-        except TriageError as error:
-            return failed(error.kind)
-        return to_result(triage)
+        for attempt in range(RETRIES_WHEN_UNAVAILABLE + 1):
+            try:
+                triage = run(
+                    int(since.timestamp()),
+                    claude_bin=claude_bin(env),
+                    env=env,
+                    extra_criteria=default_extra_criteria(env),
+                )
+            except TriageError as error:
+                if error.kind == TOOLS_UNAVAILABLE and attempt < RETRIES_WHEN_UNAVAILABLE:
+                    sleep(RETRY_WAIT_SECONDS)
+                    continue
+                return failed(error.kind)
+            return to_result(triage)
+        return failed(TOOLS_UNAVAILABLE)  # not reached: the loop always returns
 
     return collect
 
