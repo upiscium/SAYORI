@@ -44,8 +44,12 @@ uv run python -m sayori_inbox.passphrase
 
 ブラウザ向け：
 
-- `GET /api/items`：`kind`・`state` で絞る。応答に `awaiting_go_count`・`unread_count`。
-- `GET /api/items/{item_id}`：本文・現在の下書き・`events`（時刻順）。
+- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`・`state` で絞る（`archived` と併用できる）。応答に `awaiting_go_count`・`unread_count`（どちらも、アーカイブしていない項目だけを数える）と、`archived_count`（アーカイブした項目の数）。
+- `GET /api/items/{item_id}`：本文・現在の下書き・`events`（時刻順）・`archived_at`（アーカイブした時刻。していなければ `null`）。アーカイブした項目も返す。
+- `POST /api/items/{item_id}/archive`：アーカイブする。応答は項目。知らせはどの状態でも、GO 待ちは `sent`・`closed` のときだけ（それ以外は 409）。`state` は変えず、`events` に記録を 1 つ足す（`type=archived`・`actor=human`）。すでにアーカイブ済みなら、何も変えずに 200。
+- `DELETE /api/items/{item_id}/archive`：元に戻す。応答は項目。`state` は変えず、`events` に記録を 1 つ足す（`type=unarchived`・`actor=human`）。アーカイブしていなければ、何も変えずに 200。
+- `POST /api/items/archive`：`ids`（1〜200 個の整数）。アーカイブできるものをアーカイブする（1 つのトランザクション）。応答は `{"archived": [id…], "skipped": [{"id": …, "reason": "not_found" | "not_archivable"}…]}`。すでにアーカイブ済みのものは、どちらにも入れない。
+- `POST /api/items/archive-read`：アーカイブしていない項目のうち、知らせで `read` のものと、GO 待ちで `sent`・`closed` のものを、すべてアーカイブする（未読の知らせは対象にしない）。応答は `{"archived": [id…]}`。
 - `POST /api/items/{item_id}/read`
 - `PUT /api/items/{item_id}/draft`：`base_version`・`body`。
 - `POST /api/items/{item_id}/returns`：`base_version`・`instruction`。
@@ -56,7 +60,7 @@ uv run python -m sayori_inbox.passphrase
 
 項目を作る側向け：
 
-- `POST /internal/items`：`dedupe_key` が同じなら既存の項目を返す（200。新規は 201）。
+- `POST /internal/items`：`dedupe_key` が同じなら既存の項目を返す（200。新規は 201）。アーカイブ済みの項目も既存として返す（作り直さない。アーカイブも解かない）。`by-key`・`latest`・`comments`・`notified` も、アーカイブした項目に今までどおり働く。
 - `GET /internal/items/by-key/{dedupe_key}`：その `dedupe_key` の項目を、`GET /api/items/{item_id}` と同じ形で返す。無ければ 404。
 - `GET /internal/items/latest?key_prefix=<文字>`：`dedupe_key` が `<文字>` で始まる項目のうち、`created_at` が最も新しいもの（同じなら `id` が大きいもの）を、`GET /api/items/{item_id}` と同じ形で返す。無ければ 404。`key_prefix` は必須で 1 文字以上（無い・空は 422）。前方一致は文字そのものとして比べる（`%` と `_` は記号として扱わない。大文字と小文字は区別する）。`dedupe_key` が無い項目は合わない。
 - `POST /internal/items/{item_id}/comments`：`body`（1 文字以上 4000 文字以下）。`events` に記録を 1 つ足す（`type=comment`・`actor=sayori`）。呼ぶたびに足す。応答は項目。`state` と `updated_at` は変えない。項目の種類と状態を問わない。

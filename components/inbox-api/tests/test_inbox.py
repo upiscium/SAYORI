@@ -50,7 +50,7 @@ def test_schema_created_from_empty_file(db_path):
     cols = lambda t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")]  # noqa: E731
     assert cols("items") == [
         "id", "kind", "state", "title", "source", "source_ref", "body",
-        "draft_version", "dedupe_key", "created_at", "updated_at",
+        "draft_version", "dedupe_key", "created_at", "updated_at", "archived_at",
     ]  # fmt: skip
     assert cols("drafts") == ["item_id", "version", "body", "author", "created_at"]
     assert cols("events") == [

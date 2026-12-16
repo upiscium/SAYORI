@@ -1,6 +1,7 @@
 """SQLite storage: schema and connection helper."""
 
 import os
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,7 +23,8 @@ CREATE TABLE IF NOT EXISTS items (
     draft_version INTEGER,
     dedupe_key TEXT UNIQUE,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
 );
 CREATE TABLE IF NOT EXISTS drafts (
     item_id INTEGER NOT NULL REFERENCES items(id),
@@ -36,7 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     item_id INTEGER NOT NULL REFERENCES items(id),
     type TEXT NOT NULL CHECK (type IN ('created', 'read', 'edited', 'returned', 'revised',
-        'go', 'closed', 'sent', 'send_failed', 'comment', 'notified')),
+        'go', 'closed', 'sent', 'send_failed', 'comment', 'notified', 'archived', 'unarchived')),
     actor TEXT NOT NULL CHECK (actor IN ('human', 'sayori')),
     body TEXT,
     draft_version INTEGER,
@@ -72,31 +74,49 @@ def _events_table_sql() -> str:
     return SCHEMA[start : SCHEMA.index(";", start)]
 
 
+def _event_types(table_sql: str) -> set[str]:
+    """The values the CHECK on `events.type` allows, read from a CREATE TABLE text."""
+    found = re.search(r"\btype\s+IN\s*\(([^)]*)\)", table_sql, re.IGNORECASE)
+    return set(re.findall(r"'([^']*)'", found.group(1))) if found else set()
+
+
 def _widen_event_types(conn: sqlite3.Connection) -> None:
-    """Rebuild `events` when a file made before `notified` still has the old CHECK on `type`.
+    """Rebuild `events` when the file's CHECK on `type` lacks a type that SCHEMA has now.
 
     SQLite cannot alter a CHECK, so the rows are copied into a new table (same ids, same order).
     The index and the append-only triggers go away with the old table; SCHEMA makes them again.
     """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'"
+    ).fetchone()
+    if row is None or _event_types(_events_table_sql()) <= _event_types(row[0]):
+        return
+    conn.execute("DROP TABLE IF EXISTS events_new")
+    conn.execute(
+        _events_table_sql().replace("CREATE TABLE IF NOT EXISTS events", "CREATE TABLE events_new")
+    )
+    conn.execute(
+        "INSERT INTO events_new (id, item_id, type, actor, body, draft_version, created_at)"
+        " SELECT id, item_id, type, actor, body, draft_version, created_at"
+        " FROM events ORDER BY id"
+    )
+    conn.execute("DROP TABLE events")
+    conn.execute("ALTER TABLE events_new RENAME TO events")
+
+
+def _add_archived_at(conn: sqlite3.Connection) -> None:
+    """Add `items.archived_at` (NULL for every row) to a file made before archiving."""
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
+    if columns and "archived_at" not in columns:
+        conn.execute("ALTER TABLE items ADD COLUMN archived_at TEXT")
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring an older file up to SCHEMA, in one transaction."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'"
-        ).fetchone()
-        if row is not None and "'notified'" not in row[0]:
-            conn.execute("DROP TABLE IF EXISTS events_new")
-            conn.execute(
-                _events_table_sql().replace(
-                    "CREATE TABLE IF NOT EXISTS events", "CREATE TABLE events_new"
-                )
-            )
-            conn.execute(
-                "INSERT INTO events_new (id, item_id, type, actor, body, draft_version,"
-                " created_at) SELECT id, item_id, type, actor, body, draft_version, created_at"
-                " FROM events ORDER BY id"
-            )
-            conn.execute("DROP TABLE events")
-            conn.execute("ALTER TABLE events_new RENAME TO events")
+        _widen_event_types(conn)
+        _add_archived_at(conn)
     except BaseException:
         conn.execute("ROLLBACK")
         raise
@@ -107,7 +127,7 @@ def _widen_event_types(conn: sqlite3.Connection) -> None:
 def init_db(path: str) -> None:
     conn = sqlite3.connect(path, isolation_level=None, timeout=10)
     try:
-        _widen_event_types(conn)
+        _migrate(conn)
         conn.executescript(SCHEMA)
     finally:
         conn.close()

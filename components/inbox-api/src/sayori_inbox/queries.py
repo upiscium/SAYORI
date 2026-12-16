@@ -13,25 +13,40 @@ def _connect(path: str) -> sqlite3.Connection:
     return conn
 
 
-def list_items(path: str, kind: str | None, state: str | None) -> dict[str, Any]:
-    where, args = [], []
+def list_items(
+    path: str, kind: str | None, state: str | None, archived: bool = False
+) -> dict[str, Any]:
+    """Items that are not archived, or (`archived`) only the archived ones, newest archive first.
+
+    The counts do not follow the filters: the first two count items that are not archived.
+    """
+    where = ["archived_at IS NOT NULL" if archived else "archived_at IS NULL"]
+    args = []
     if kind:
         where.append("kind = ?")
         args.append(kind)
     if state:
         where.append("state = ?")
         args.append(state)
-    sql = "SELECT * FROM items"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY (state = 'awaiting_go') DESC, created_at DESC, id DESC"
+    sql = "SELECT * FROM items WHERE " + " AND ".join(where)
+    if archived:
+        sql += " ORDER BY archived_at DESC, id DESC"
+    else:
+        sql += " ORDER BY (state = 'awaiting_go') DESC, created_at DESC, id DESC"
     with closing(_connect(path)) as conn:
         items = [dict(r) for r in conn.execute(sql, args)]
         counts = conn.execute(
-            "SELECT COALESCE(SUM(state = 'awaiting_go'), 0) AS a,"
-            " COALESCE(SUM(state = 'unread'), 0) AS u FROM items"
+            "SELECT"
+            " COALESCE(SUM(archived_at IS NULL AND state = 'awaiting_go'), 0) AS a,"
+            " COALESCE(SUM(archived_at IS NULL AND state = 'unread'), 0) AS u,"
+            " COALESCE(SUM(archived_at IS NOT NULL), 0) AS x FROM items"
         ).fetchone()
-    return {"items": items, "awaiting_go_count": counts["a"], "unread_count": counts["u"]}
+    return {
+        "items": items,
+        "awaiting_go_count": counts["a"],
+        "unread_count": counts["u"],
+        "archived_count": counts["x"],
+    }
 
 
 def get_item(path: str, item_id: int) -> dict[str, Any]:
