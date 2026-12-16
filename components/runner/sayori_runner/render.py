@@ -70,6 +70,8 @@ def item_body(entry: Entry) -> str:
     parts = []
     if entry.summary and one_line(entry.summary):
         parts.append(plain(entry.summary))
+    if entry.caution and one_line(entry.caution):
+        parts.append(f"**注意**：{plain(entry.caution)}")
     link = _link(entry.url, "元の用件を開く")
     parts.append(link or "（元の用件へのリンクはありません）")
     return "\n\n".join(parts)

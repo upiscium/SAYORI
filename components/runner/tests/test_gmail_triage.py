@@ -311,7 +311,8 @@ class CollectorTest(unittest.TestCase):
 
     def fake_that_lacks_tools(self, root: Path, times: int) -> dict[str, str]:
         """A fake CLI whose first `times` starts have no Gmail tools. Returns the env to use."""
-        good = cli_output([THREAD]).decode("utf-8")
+        # A thread that needs no reply: the collector then starts Claude only for the sorting.
+        good = cli_output([THREAD | {"needs_reply": False}]).decode("utf-8")
         bad = NO_TOOLS_OUTPUT.decode("utf-8")
         fake = root / "claude"
         fake.write_text(

@@ -63,13 +63,14 @@ def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) ->
         made = 0
         for source, result in good.items():
             for entry in result.action:
-                _, created = ctx.inbox.create_notice(
-                    render.entry_title(entry),
-                    render.item_body(entry),
-                    entry.dedupe_key,
-                    source=source,
-                    source_ref=render.safe_url(entry.url),
-                )
+                fields = {"source": source, "source_ref": render.safe_url(entry.url)}
+                title, text = render.entry_title(entry), render.item_body(entry)
+                if entry.draft:
+                    _, created = ctx.inbox.create_approval(
+                        title, text, entry.draft, entry.dedupe_key, **fields
+                    )
+                else:
+                    _, created = ctx.inbox.create_notice(title, text, entry.dedupe_key, **fields)
                 made += created
         print(f"digest: created {made} items", file=ctx.out)
         item, created = ctx.inbox.create_notice(run.digest_title, body, run.digest_key)

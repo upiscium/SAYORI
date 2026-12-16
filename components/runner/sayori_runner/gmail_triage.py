@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import claude_cli
+from . import claude_cli, reply
 from .claude_cli import ClaudeError
 from .collect import Collector, Entry, Result, failed
 
@@ -219,34 +219,88 @@ def collector(env: Mapping[str, str], sleep: Callable[[float], None] = time.slee
             )
         except TriageError as error:
             return failed(error.kind)
-        return to_result(triage)
+        return to_result(triage, write_drafts(triage, env, sleep))
 
     return collect
 
 
-def to_result(triage: Triage) -> Result:
+DEFAULT_DRAFT_LIMIT = 5
+NO_DRAFT = "下書きは作っていません。"
+
+
+@dataclass(frozen=True)
+class Drafts:
+    """Reply drafts by thread id, with what they cost. A thread that should have had a draft
+    but has none is in `missing` (too many, or the writing failed)."""
+
+    by_thread: dict[str, reply.Draft]
+    missing: frozenset[str]
+    usage: dict[str, Any]
+
+
+def draft_limit(env: Mapping[str, str]) -> int:
+    given = env.get("SAYORI_DRAFT_LIMIT", "").strip()
+    return int(given) if given.isdecimal() else DEFAULT_DRAFT_LIMIT
+
+
+def write_drafts(
+    triage: Triage, env: Mapping[str, str], sleep: Callable[[float], None] = time.sleep
+) -> Drafts:
+    """A reply draft (Sonnet) for each thread that needs a reply, up to the limit.
+
+    One start per thread, so a failure costs only that draft: the thread then becomes a
+    plain notice that says so.
+    """
+    wanted = [t for t in triage.threads if t.category == "action" and t.needs_reply]
+    limit = draft_limit(env)
+    written: dict[str, reply.Draft] = {}
+    usage: dict[str, Any] = {"models": {}, "cost_usd": 0.0}
+    if wanted[:limit]:
+        style = reply.load_style(reply.self_dir(env))
+        for thread in wanted[:limit]:
+            try:
+                draft = claude_cli.with_retry(
+                    lambda thread=thread: reply.write(thread.thread_id, style=style, env=env),
+                    sleep,
+                )
+            except ClaudeError:
+                continue
+            written[thread.thread_id] = draft
+            usage = claude_cli.add_usage(usage, draft.usage)
+    missing = frozenset(t.thread_id for t in wanted if t.thread_id not in written)
+    return Drafts(by_thread=written, missing=missing, usage=usage)
+
+
+def to_result(triage: Triage, drafts: Drafts | None = None) -> Result:
     """`drop` is left out. The digest writes every text here as plain text (render.py)."""
 
-    def entries(category: str) -> tuple[Entry, ...]:
-        return tuple(
-            Entry(
-                kind="mail",
-                headline=thread.sender,
-                title=thread.subject,
-                url=thread.url,
-                dedupe_key=f"gmail:{thread.thread_id}",
-                summary=thread.summary or None,
-            )
-            for thread in triage.threads
-            if thread.category == category
+    def entry(thread: Thread) -> Entry:
+        draft = drafts.by_thread.get(thread.thread_id) if drafts else None
+        caution = draft.caution if draft else None
+        if drafts and thread.thread_id in drafts.missing:
+            caution = NO_DRAFT
+        return Entry(
+            kind="mail",
+            headline=thread.sender,
+            title=thread.subject,
+            url=thread.url,
+            dedupe_key=f"gmail:{thread.thread_id}",
+            summary=thread.summary or None,
+            draft=draft.body if draft else None,
+            caution=caution,
         )
+
+    def entries(category: str) -> tuple[Entry, ...]:
+        return tuple(entry(thread) for thread in triage.threads if thread.category == category)
+
+    usage = claude_cli.add_usage(triage.usage, drafts.usage) if drafts else triage.usage
 
     notes = [dropped_line(triage), TRUNCATED_NOTE if triage.truncated else None]
     return Result(
         ok=True,
         action=entries("action"),
         info=entries("info"),
-        usage=claude_cli.usage_line(triage.usage),
+        usage=claude_cli.usage_line(usage),
         note="　".join(note for note in notes if note) or None,
     )
 
