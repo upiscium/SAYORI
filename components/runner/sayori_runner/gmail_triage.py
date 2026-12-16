@@ -68,6 +68,7 @@ PROMPT = """\
 2. 各スレッドを、下の基準で action・info・drop のどれかに分ける。\
 件名・差出人・抜粋で決められないときだけ、get_thread で本文を読む。
 3. 結果を、指定された形の JSON で返す。thread_id は、検索の結果にあるスレッドの ID をそのまま使う。\
+from は、差出人の表示名（表示名が無いときだけ、メールアドレス）。\
 summary は日本語で 1〜2 文、80 字以内。drop の summary は空でよい。\
 needs_reply は、受取人が返信を書く必要があるときだけ true。\
 検索の結果が {limit} 件を超えていたら、truncated を true にする。
@@ -375,13 +376,39 @@ def to_result(triage: Triage) -> Result:
             if thread.category == category
         )
 
+    notes = [dropped_line(triage), TRUNCATED_NOTE if triage.truncated else None]
     return Result(
         ok=True,
         action=entries("action"),
         info=entries("info"),
         usage=usage_line(triage.usage),
-        note=TRUNCATED_NOTE if triage.truncated else None,
+        note="　".join(note for note in notes if note) or None,
     )
+
+
+MAX_DROPPED_NAMES = 8
+
+
+def sender_name(sender: str) -> str:
+    """The display name of a sender (`名前 <a@b>` → `名前`), or the address when there is none."""
+    name = re.sub(r"<[^>]*>", "", sender).strip().strip('"').strip()
+    return (name or sender.strip().strip("<>"))[:30]
+
+
+def dropped_line(triage: Triage) -> str | None:
+    """Which unread mail was left out, by count and sender, so a wrong `drop` can be noticed.
+
+    The sorting differs from run to run for mail on the border (seen on 2026-12-16), and what
+    is left out is otherwise invisible.
+    """
+    dropped = [thread for thread in triage.threads if thread.category == "drop"]
+    if not dropped:
+        return None
+    names = list(dict.fromkeys(sender_name(thread.sender) for thread in dropped))
+    shown = "、".join(names[:MAX_DROPPED_NAMES])
+    if len(names) > MAX_DROPPED_NAMES:
+        shown += f" ほか {len(names) - MAX_DROPPED_NAMES} 件の差出人"
+    return f"載せなかった未読 {len(dropped)} 件：{shown}"
 
 
 def usage_line(usage: Mapping[str, Any]) -> str | None:
