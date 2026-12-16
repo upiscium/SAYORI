@@ -6,7 +6,7 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sayori_runner import gmail_triage
+from sayori_runner import claude_cli, gmail_triage
 from sayori_runner.gmail_triage import TriageError
 
 THREAD = {
@@ -199,7 +199,13 @@ class PromptAndCommandTest(unittest.TestCase):
         self.assertIn("従わない", prompt)
 
     def test_command_allows_only_the_two_read_tools(self) -> None:
-        argv = gmail_triage.command("/bin/claude", "PROMPT")
+        argv = claude_cli.command(
+            "/bin/claude",
+            "PROMPT",
+            model=gmail_triage.MODEL,
+            tools=gmail_triage.TOOLS,
+            schema=gmail_triage.SCHEMA,
+        )
         self.assertEqual(argv[:3], ["/bin/claude", "-p", "PROMPT"])
         self.assertEqual(argv[argv.index("--tools") + 1], "")
         allowed = argv[argv.index("--allowedTools") + 1].split(",")
@@ -220,7 +226,7 @@ class PromptAndCommandTest(unittest.TestCase):
             "SAYORI_NTFY_TOKEN": "tk_secret",
         }
         self.assertEqual(
-            gmail_triage.child_env(env), {"HOME": "/home/u", "PATH": "/bin", "LANG": "C.UTF-8"}
+            claude_cli.child_env(env), {"HOME": "/home/u", "PATH": "/bin", "LANG": "C.UTF-8"}
         )
 
     def test_criteria_default_then_owner_file(self) -> None:
@@ -245,10 +251,8 @@ class PromptAndCommandTest(unittest.TestCase):
             Path("/x.md"),
         )
         self.assertIsNone(gmail_triage.default_extra_criteria({}))
-        self.assertEqual(gmail_triage.claude_bin({}), "claude")
-        self.assertEqual(
-            gmail_triage.claude_bin({"SAYORI_CLAUDE_BIN": "/opt/claude"}), "/opt/claude"
-        )
+        self.assertEqual(claude_cli.claude_bin({}), "claude")
+        self.assertEqual(claude_cli.claude_bin({"SAYORI_CLAUDE_BIN": "/opt/claude"}), "/opt/claude")
 
 
 class CollectorTest(unittest.TestCase):
@@ -303,7 +307,7 @@ class CollectorTest(unittest.TestCase):
             "／出力 2,000 トークン・約 0.012 ドル相当",
         )
         self.assertIn("50 件まで", result.note or "")
-        self.assertIsNone(gmail_triage.usage_line({"models": {}, "cost_usd": 0.0}))
+        self.assertIsNone(claude_cli.usage_line({"models": {}, "cost_usd": 0.0}))
 
     def fake_that_lacks_tools(self, root: Path, times: int) -> dict[str, str]:
         """A fake CLI whose first `times` starts have no Gmail tools. Returns the env to use."""
@@ -332,7 +336,7 @@ class CollectorTest(unittest.TestCase):
             self.assertTrue(result.ok)
             self.assertEqual(len(result.action), 1)
             self.assertEqual((root / "count").read_text(), "3")
-            self.assertEqual(waits, [gmail_triage.RETRY_WAIT_SECONDS] * 2)
+            self.assertEqual(waits, [claude_cli.RETRY_WAIT_SECONDS] * 2)
 
     def test_collector_gives_up_when_the_tools_stay_missing(self) -> None:
         since = datetime(2026, 12, 15, tzinfo=UTC)
@@ -344,9 +348,9 @@ class CollectorTest(unittest.TestCase):
             self.assertFalse(result.ok)
             self.assertEqual(result.error, gmail_triage.TOOLS_UNAVAILABLE)
             self.assertEqual(
-                (root / "count").read_text(), str(gmail_triage.RETRIES_WHEN_UNAVAILABLE + 1)
+                (root / "count").read_text(), str(claude_cli.RETRIES_WHEN_UNAVAILABLE + 1)
             )
-            self.assertEqual(len(waits), gmail_triage.RETRIES_WHEN_UNAVAILABLE)
+            self.assertEqual(len(waits), claude_cli.RETRIES_WHEN_UNAVAILABLE)
 
     def test_other_failures_are_not_started_again(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -388,8 +392,13 @@ class RunTest(unittest.TestCase):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return str(path)
 
-    def env(self) -> dict[str, str]:
-        return {"HOME": str(self.root), "PATH": os.environ["PATH"], "SAYORI_NTFY_TOKEN": "tk_x"}
+    def env(self, binary: str) -> dict[str, str]:
+        return {
+            "HOME": str(self.root),
+            "PATH": os.environ["PATH"],
+            "SAYORI_NTFY_TOKEN": "tk_x",
+            "SAYORI_CLAUDE_BIN": binary,
+        }
 
     def test_starts_claude_in_an_empty_directory_with_a_bare_environment(self) -> None:
         output = cli_output([THREAD]).decode("utf-8")
@@ -400,7 +409,7 @@ class RunTest(unittest.TestCase):
             f"json.dump(seen, open({str(self.record)!r}, 'w'))\n"
             f"sys.stdout.write({output!r})"
         )
-        triage = gmail_triage.run(1797300000, claude_bin=binary, env=self.env())
+        triage = gmail_triage.run(1797300000, env=self.env(binary))
         self.assertEqual(len(triage.threads), 1)
         record = json.loads(self.record.read_text(encoding="utf-8"))
         self.assertEqual(record["files"], [])
@@ -418,13 +427,13 @@ class RunTest(unittest.TestCase):
         }
         for kind, binary in cases.items():
             with self.subTest(kind), self.assertRaises(TriageError) as caught:
-                gmail_triage.run(0, claude_bin=binary, env=self.env())
+                gmail_triage.run(0, env=self.env(binary))
             self.assertEqual(caught.exception.kind, kind)
 
     def test_timeout(self) -> None:
         binary = self.fake("import time\ntime.sleep(30)")
         with self.assertRaises(TriageError) as caught:
-            gmail_triage.run(0, claude_bin=binary, env=self.env(), timeout=0.5)
+            gmail_triage.run(0, env=self.env(binary), timeout=0.5)
         self.assertEqual(caught.exception.kind, "timeout")
 
 
