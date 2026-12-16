@@ -1,12 +1,17 @@
 import { expect, test } from "@playwright/test";
-import { fetchItem, login, openItem, seedApproval, seedNotice, uniqueTitle } from "./helpers";
+import {
+  fetchItem,
+  login,
+  openItem,
+  row,
+  seedApproval,
+  seedNotice,
+  uniqueTitle,
+} from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await login(page);
 });
-
-const list = (page: import("@playwright/test").Page) =>
-  page.getByRole("complementary", { name: "項目の一覧" });
 
 test("項目を開いてアーカイブすると、受信箱から消え、アーカイブ済みから戻せる", async ({ page, request }) => {
   const title = uniqueTitle("片付ける知らせ");
@@ -14,7 +19,7 @@ test("項目を開いてアーカイブすると、受信箱から消え、ア�
   await openItem(page, title);
 
   await page.getByRole("button", { name: "アーカイブ", exact: true }).click();
-  await expect(list(page).getByRole("button", { name: new RegExp(title) })).toBeHidden();
+  await expect(row(page, title)).toBeHidden();
   expect((await fetchItem(page, id)).archived_at).not.toBeNull();
 
   await page.getByRole("button", { name: /^アーカイブ済み/ }).click();
@@ -24,7 +29,7 @@ test("項目を開いてアーカイブすると、受信箱から消え、ア�
   expect((await fetchItem(page, id)).archived_at).toBeNull();
 
   await page.getByRole("button", { name: "← 受信箱へ" }).click();
-  await expect(list(page).getByRole("button", { name: new RegExp(`^${title}`) })).toBeVisible();
+  await expect(row(page, title)).toBeVisible();
 });
 
 test("一覧の行から、1 件ずつ片付けられる", async ({ page, request }) => {
@@ -34,7 +39,7 @@ test("一覧の行から、1 件ずつ片付けられる", async ({ page, reques
 
   await page.getByRole("button", { name: `アーカイブ：${title}` }).click();
   await expect(page.getByText("アーカイブしました。")).toBeVisible();
-  await expect(list(page).getByRole("button", { name: new RegExp(`^${title}`) })).toBeHidden();
+  await expect(row(page, title)).toBeHidden();
   expect((await fetchItem(page, id)).archived_at).not.toBeNull();
 });
 
@@ -42,7 +47,7 @@ test("GO を待っている項目は、片付けられない", async ({ page, re
   const title = uniqueTitle("送信待ちの下書き");
   await seedApproval(request, title, "まだ GO を出していません。");
   await page.goto("/");
-  await expect(list(page).getByRole("button", { name: new RegExp(`^${title}`) })).toBeVisible();
+  await expect(row(page, title)).toBeVisible();
   await expect(page.getByRole("button", { name: `アーカイブ：${title}` })).toBeHidden();
 
   await openItem(page, title);
