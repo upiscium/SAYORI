@@ -113,13 +113,14 @@ def list_by_state(path: str, state: str) -> list[dict[str, Any]]:
 
 
 def open_returns(path: str) -> list[dict[str, Any]]:
-    """Items in `revising`, with the latest return instruction."""
+    """Items in `revising`, with the latest return instruction and the item's source values."""
     with closing(_connect(path)) as conn:
         rows = conn.execute(
             "SELECT i.id AS item_id, i.title, i.body, i.draft_version AS base_version,"
             " e.body AS instruction, e.created_at AS returned_at,"
             " (SELECT d.body FROM drafts d WHERE d.item_id = i.id AND d.version = i.draft_version)"
-            "   AS draft"
+            "   AS draft,"
+            " i.dedupe_key, i.source, i.source_ref"
             " FROM items i JOIN events e ON e.id = ("
             "   SELECT MAX(id) FROM events WHERE item_id = i.id AND type = 'returned')"
             " WHERE i.state = 'revising' ORDER BY i.id"

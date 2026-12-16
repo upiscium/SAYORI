@@ -65,7 +65,7 @@ uv run python -m sayori_inbox.passphrase
 - `GET /internal/items/latest?key_prefix=<文字>`：`dedupe_key` が `<文字>` で始まる項目のうち、`created_at` が最も新しいもの（同じなら `id` が大きいもの）を、`GET /api/items/{item_id}` と同じ形で返す。無ければ 404。`key_prefix` は必須で 1 文字以上（無い・空は 422）。前方一致は文字そのものとして比べる（`%` と `_` は記号として扱わない。大文字と小文字は区別する）。`dedupe_key` が無い項目は合わない。
 - `POST /internal/items/{item_id}/comments`：`body`（1 文字以上 4000 文字以下）。`events` に記録を 1 つ足す（`type=comment`・`actor=sayori`）。呼ぶたびに足す。応答は項目。`state` と `updated_at` は変えない。項目の種類と状態を問わない。
 - `POST /internal/items/{item_id}/notified`：通知を送ったことを `events` に残す（`type=notified`・`actor=sayori`）。すでにあれば足さない。応答は `{"first": true|false, "item": <項目>}`。`state` と `updated_at` は変えない。項目の種類を問わない。
-- `GET /internal/returns?state=open`
+- `GET /internal/returns?state=open`：`revising` の項目を、`item_id` の昇順で返す。各行は `item_id`・`title`・`body`・`base_version`（今の下書きの版）・`instruction`（最新の差し戻しの指示）・`returned_at`（その差し戻しの時刻）・`draft`（今の下書きの本文）と、項目の値そのままの `dedupe_key`・`source`・`source_ref`（`dedupe_key` と `source_ref` は、無ければ `null`）。
 - `POST /internal/items/{item_id}/revisions`：`base_version`・`body`。
 - `GET /internal/items?state=go_given`
 - `POST /internal/items/{item_id}/sent`
