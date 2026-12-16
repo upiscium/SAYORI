@@ -33,8 +33,8 @@ PROMPT = """\
 次の手順だけを行ってください。ほかのことはしないでください。
 
 1. Gmail の get_thread を、threadId「{thread_id}」、messageFormat「MINIMAL」で呼ぶ。
-2. スレッドのメッセージのうち、自分が送っただけのもの（labelIds に "SENT" があり、"INBOX" が無いもの）\
-を除いた、最後のメッセージ（最後の受信メール）を選ぶ。
+2. スレッドのメッセージのうち、自分が送っただけのもの\
+（labelIds に "SENT" があり、"INBOX" が無いもの）を除いた、最後のメッセージを選ぶ。
 3. Gmail の create_draft を、1 回だけ、次の引数で呼ぶ：
    - replyToMessageId：選んだメッセージの id
    - to：選んだメッセージの sender のメールアドレス 1 つだけ
