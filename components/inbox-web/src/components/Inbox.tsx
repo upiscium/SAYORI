@@ -2,8 +2,16 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type ItemList } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  isArchivable,
+  type BulkArchiveResult,
+  type ItemList,
+  type ItemSummary,
+} from "@/lib/api";
 import { formatTime, kindLabel, sourceLabel, stateLabel } from "@/lib/labels";
+import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import styles from "./inbox.module.css";
 
@@ -13,21 +21,35 @@ export function Inbox() {
   const router = useRouter();
   const params = useSearchParams();
   const selected = Number(params.get("item")) || null;
+  // 一覧は 2 つ：受信箱（アーカイブしていないもの）と、アーカイブ済み。
+  const showArchived = params.get("view") === "archived";
   const [list, setList] = useState<ItemList | null>(null);
   const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  // 選んで片付ける：選んでいる間だけ、各行にチェックが出る。
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+
+  const handleError = useCallback(
+    (error: unknown): boolean => {
+      if (error instanceof ApiError && error.status === 401) {
+        router.replace("/login");
+        return true;
+      }
+      return false;
+    },
+    [router],
+  );
 
   const load = useCallback(async () => {
     try {
-      setList(await api<ItemList>("/items"));
+      setList(await api<ItemList>(showArchived ? "/items?archived=true" : "/items"));
       setFailed(false);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        router.replace("/login");
-        return;
-      }
-      setFailed(true);
+      if (!handleError(error)) setFailed(true);
     }
-  }, [router]);
+  }, [showArchived, handleError]);
 
   useEffect(() => {
     const first = setTimeout(load, 0);
@@ -38,6 +60,82 @@ export function Inbox() {
     };
   }, [load]);
 
+  const href = (item: number | null, archived = showArchived) => {
+    const query = new URLSearchParams();
+    if (archived) query.set("view", "archived");
+    if (item !== null) query.set("item", String(item));
+    const text = query.toString();
+    return text ? `/?${text}` : "/";
+  };
+
+  const switchView = (archived: boolean) => {
+    setList(null);
+    setPicking(false);
+    setPicked(new Set());
+    setMessage(null);
+    router.push(href(null, archived));
+  };
+
+  /** 片付けの操作を 1 つ実行し、一覧を読み直す。 */
+  const act = async (run: () => Promise<string>) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setMessage(await run());
+    } catch (error) {
+      if (!handleError(error)) setMessage("操作に失敗しました。もう一度試してください。");
+    } finally {
+      setBusy(false);
+      await load();
+    }
+  };
+
+  const archiveOne = (item: ItemSummary) =>
+    act(async () => {
+      await api(`/items/${item.id}/archive`, { method: "POST" });
+      if (item.id === selected) router.push(href(null));
+      return "アーカイブしました。";
+    });
+
+  const restoreOne = (item: ItemSummary) =>
+    act(async () => {
+      await api(`/items/${item.id}/archive`, { method: "DELETE" });
+      if (item.id === selected) router.push(href(null));
+      return "受信箱に戻しました。";
+    });
+
+  const archiveRead = () =>
+    act(async () => {
+      const result = await api<BulkArchiveResult>("/items/archive-read", { method: "POST" });
+      if (selected !== null && result.archived.includes(selected)) router.push(href(null));
+      return result.archived.length === 0
+        ? "片付けるものはありませんでした。"
+        : `${result.archived.length} 件をアーカイブしました。`;
+    });
+
+  const archivePicked = () =>
+    act(async () => {
+      const result = await api<BulkArchiveResult>("/items/archive", {
+        method: "POST",
+        json: { ids: [...picked] },
+      });
+      const skipped = result.skipped?.length ?? 0;
+      if (selected !== null && result.archived.includes(selected)) router.push(href(null));
+      setPicking(false);
+      setPicked(new Set());
+      return skipped === 0
+        ? `${result.archived.length} 件をアーカイブしました。`
+        : `${result.archived.length} 件をアーカイブしました。${skipped} 件は、まだ片付けられない状態です。`;
+    });
+
+  const togglePick = (id: number) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
   const logout = async () => {
     try {
       await api("/session", { method: "DELETE" });
@@ -46,20 +144,86 @@ export function Inbox() {
     }
   };
 
+  const items = list?.items ?? [];
+  const readCount = items.filter(
+    (item) => item.state === "read" || item.state === "sent" || item.state === "closed",
+  ).length;
+
   return (
     <div className={styles.shell} data-selected={selected !== null}>
       <aside className={styles.listPane} aria-label="項目の一覧">
         <header className={styles.listHeader}>
           <h1 className={styles.brand}>SAYORI</h1>
-          <p className={styles.counts} aria-live="polite">
-            {list === null
-              ? "読み込み中"
-              : `GO 待ち ${list.awaiting_go_count} 件・未読 ${list.unread_count} 件`}
-          </p>
           <button type="button" className={styles.linkButton} onClick={logout}>
             ログアウト
           </button>
+          <p className={styles.counts} aria-live="polite">
+            {list === null
+              ? "読み込み中"
+              : showArchived
+                ? `アーカイブ済み ${list.archived_count} 件`
+                : `GO 待ち ${list.awaiting_go_count} 件・未読 ${list.unread_count} 件`}
+          </p>
         </header>
+
+        <div className={styles.toolbar}>
+          {showArchived ? (
+            <button type="button" className={styles.linkButton} onClick={() => switchView(false)}>
+              ← 受信箱へ
+            </button>
+          ) : picking ? (
+            <>
+              <button
+                type="button"
+                className={styles.button}
+                data-tone="primary"
+                data-size="small"
+                disabled={busy || picked.size === 0}
+                onClick={archivePicked}
+              >
+                選んだ {picked.size} 件をアーカイブ
+              </button>
+              <button
+                type="button"
+                className={styles.linkButton}
+                onClick={() => {
+                  setPicking(false);
+                  setPicked(new Set());
+                }}
+              >
+                選ぶのをやめる
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={styles.linkButton}
+                disabled={items.length === 0}
+                onClick={() => setPicking(true)}
+              >
+                選んで片付ける
+              </button>
+              <ConfirmButton
+                label="既読をすべてアーカイブ"
+                confirmLabel={`既読の ${readCount} 件をアーカイブする`}
+                tone="plain"
+                size="small"
+                disabled={busy || readCount === 0}
+                onConfirm={archiveRead}
+              />
+              <button type="button" className={styles.linkButton} onClick={() => switchView(true)}>
+                アーカイブ済み{list ? `（${list.archived_count}）` : ""}
+              </button>
+            </>
+          )}
+        </div>
+
+        {message && (
+          <p className={styles.info} role="status">
+            {message}
+          </p>
+        )}
         {failed && (
           <p className={styles.error} role="alert">
             一覧を読み込めませんでした。
@@ -68,18 +232,32 @@ export function Inbox() {
             </button>
           </p>
         )}
-        {list !== null && list.items.length === 0 && (
-          <p className={styles.empty}>項目はありません。</p>
+        {list !== null && items.length === 0 && (
+          <p className={styles.empty}>
+            {showArchived ? "アーカイブした項目はありません。" : "項目はありません。"}
+          </p>
         )}
+
         <ul className={styles.list}>
-          {list?.items.map((item) => (
-            <li key={item.id}>
+          {items.map((item) => (
+            <li key={item.id} className={styles.rowLine}>
+              {picking && (
+                <input
+                  type="checkbox"
+                  className={styles.pick}
+                  aria-label={`選ぶ：${item.title}`}
+                  checked={picked.has(item.id)}
+                  disabled={!isArchivable(item)}
+                  title={isArchivable(item) ? undefined : "GO か、閉じるの後に片付けられます"}
+                  onChange={() => togglePick(item.id)}
+                />
+              )}
               <button
                 type="button"
                 className={styles.row}
                 aria-current={item.id === selected ? "true" : undefined}
                 data-attention={item.state === "awaiting_go" || item.state === "unread"}
-                onClick={() => router.push(`/?item=${item.id}`)}
+                onClick={() => router.push(href(item.id))}
               >
                 <span className={styles.rowTitle}>{item.title}</span>
                 <span className={styles.rowMeta}>
@@ -89,6 +267,28 @@ export function Inbox() {
                   {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
                 </span>
               </button>
+              {!picking && showArchived && (
+                <button
+                  type="button"
+                  className={styles.rowAction}
+                  aria-label={`受信箱に戻す：${item.title}`}
+                  disabled={busy}
+                  onClick={() => restoreOne(item)}
+                >
+                  戻す
+                </button>
+              )}
+              {!picking && !showArchived && isArchivable(item) && (
+                <button
+                  type="button"
+                  className={styles.rowAction}
+                  aria-label={`アーカイブ：${item.title}`}
+                  disabled={busy}
+                  onClick={() => archiveOne(item)}
+                >
+                  片付ける
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -101,7 +301,7 @@ export function Inbox() {
             key={selected}
             id={selected}
             onChanged={load}
-            onBack={() => router.push("/")}
+            onBack={() => router.push(href(null))}
           />
         )}
       </main>

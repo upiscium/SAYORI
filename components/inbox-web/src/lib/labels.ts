@@ -37,6 +37,8 @@ const eventLabel: Record<EventType, string> = {
   send_failed: "送信に失敗した",
   comment: "メモ",
   notified: "通知を送った",
+  archived: "アーカイブした",
+  unarchived: "受信箱に戻した",
 };
 
 export function describeEvent(event: ItemEvent): string {

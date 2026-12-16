@@ -71,8 +71,14 @@ export async function editElsewhere(page: Page, id: number, baseVersion: number,
 }
 
 /** 一覧から題で項目を開く（PC は 2 列、スマホは一覧から項目へ切り替わる）。 */
+/** 一覧の行（題で始まるボタン）。行の「片付ける」「戻す」のボタンは、名前が題で始まらない。 */
+export function row(page: Page, title: string) {
+  const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("button", { name: new RegExp(`^${escaped}`) });
+}
+
 export async function openItem(page: Page, title: string) {
   await page.goto("/");
-  await page.getByRole("button", { name: new RegExp(title) }).click();
+  await row(page, title).click();
   await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
 }

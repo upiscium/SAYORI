@@ -22,7 +22,9 @@ export type EventType =
   | "sent"
   | "send_failed"
   | "comment"
-  | "notified";
+  | "notified"
+  | "archived"
+  | "unarchived";
 
 export interface ItemSummary {
   id: number;
@@ -35,6 +37,7 @@ export interface ItemSummary {
   draft_version: number | null;
   created_at: string;
   updated_at: string;
+  archived_at: string | null;
 }
 
 export interface Draft {
@@ -61,6 +64,17 @@ export interface ItemList {
   items: ItemSummary[];
   awaiting_go_count: number;
   unread_count: number;
+  archived_count: number;
+}
+
+export interface BulkArchiveResult {
+  archived: number[];
+  skipped?: { id: number; reason: "not_found" | "not_archivable" }[];
+}
+
+/** アーカイブできるのは、知らせ（どの状態でも）と、送信済み・閉じた GO 待ちだけ。 */
+export function isArchivable(item: Pick<ItemSummary, "kind" | "state">): boolean {
+  return item.kind === "notice" || item.state === "sent" || item.state === "closed";
 }
 
 export class ApiError extends Error {
