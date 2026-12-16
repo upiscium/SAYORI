@@ -118,7 +118,16 @@ jobs:
           export SAYORI_GITHUB_OWNER=ci-owner
           mkdir -p "$RUNNER_TEMP/fakebin"
           printf '#!/bin/sh\necho "[]"\n' > "$RUNNER_TEMP/fakebin/gh"
-          printf '#!/bin/sh\necho %s\n' "'{\"is_error\": false, \"structured_output\": {\"threads\": [], \"truncated\": false}}'" > "$RUNNER_TEMP/fakebin/claude"
+          cat > "$RUNNER_TEMP/fakebin/claude" <<'FAKE'
+          #!/bin/sh
+          # Claude の CLI の偽物：Gmail のツールがあり、検索を呼んで成功し、未読は無かった、という出力。
+          cat <<'STREAM'
+          {"type":"system","subtype":"init","tools":["mcp__claude_ai_Gmail__search_threads","mcp__claude_ai_Gmail__get_thread"]}
+          {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__claude_ai_Gmail__search_threads"}]}}
+          {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}
+          {"type":"result","is_error":false,"structured_output":{"threads":[],"truncated":false}}
+          STREAM
+          FAKE
           chmod +x "$RUNNER_TEMP/fakebin/gh" "$RUNNER_TEMP/fakebin/claude"
           export PATH="$RUNNER_TEMP/fakebin:$PATH"
           cd components/runner
