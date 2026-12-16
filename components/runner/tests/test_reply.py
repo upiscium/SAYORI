@@ -275,6 +275,17 @@ class GmailDraftCheckTest(unittest.TestCase):
             self.assertEqual(caught.exception.kind, "thread was not read")
             self.assertTrue(caught.exception.created)
 
+    def test_mail_sent_to_oneself_counts_as_received(self) -> None:
+        own = {
+            "id": "s1",
+            "sender": "me@example.com",
+            "subject": "試験",
+            "labelIds": ["SENT", "INBOX"],
+        }
+        events = read_thread(data={"id": THREAD, "messages": [own]})
+        given = draft_call(replyToMessageId="s1", to=["me@example.com"], subject="Re: 試験")
+        self.check(*events, *created(given))
+
     def test_reply_subject(self) -> None:
         self.assertEqual(gmail_draft.reply_subject("日程の確認"), "Re: 日程の確認")
         self.assertEqual(gmail_draft.reply_subject("RE: x"), "RE: x")

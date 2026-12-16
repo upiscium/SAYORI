@@ -33,7 +33,8 @@ PROMPT = """\
 次の手順だけを行ってください。ほかのことはしないでください。
 
 1. Gmail の get_thread を、threadId「{thread_id}」、messageFormat「MINIMAL」で呼ぶ。
-2. スレッドのメッセージのうち、labelIds に "SENT" が無い最後のメッセージ（最後の受信メール）を選ぶ。
+2. スレッドのメッセージのうち、自分が送っただけのもの（labelIds に "SENT" があり、"INBOX" が無いもの）\
+を除いた、最後のメッセージ（最後の受信メール）を選ぶ。
 3. Gmail の create_draft を、1 回だけ、次の引数で呼ぶ：
    - replyToMessageId：選んだメッセージの id
    - to：選んだメッセージの sender のメールアドレス 1 つだけ
@@ -127,7 +128,9 @@ def _last_received(session: claude_cli.Session, thread_id: str) -> dict[str, str
             if not isinstance(message, dict):
                 continue
             labels = message.get("labelIds")
-            if isinstance(labels, list) and "SENT" in labels:
+            # The owner's own reply is SENT only. Mail the owner sent to themself is SENT
+            # and INBOX: that one was received too, and can be replied to.
+            if isinstance(labels, list) and "SENT" in labels and "INBOX" not in labels:
                 continue
             found = {key: message.get(key) for key in ("id", "sender", "subject")}
             if all(isinstance(value, str) and value for value in found.values()):
