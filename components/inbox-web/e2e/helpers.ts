@@ -50,7 +50,8 @@ export async function login(page: Page) {
   await page.goto("/login");
   await page.getByLabel("合言葉").fill(PASSPHRASE);
   await page.getByRole("button", { name: "ログイン" }).click();
-  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible();
+  // ほかの試験と並んで動くので、最初の読み込みには余裕を持たせる。
+  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible({ timeout: 15_000 });
 }
 
 /** ログイン済みのブラウザと同じ Cookie で、項目の今の状態を読む。 */

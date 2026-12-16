@@ -10,9 +10,9 @@ export const stateLabel: Record<State, string> = {
   read: "既読",
   awaiting_go: "GO 待ち",
   revising: "直し待ち",
-  go_given: "GO 済み・送信待ち",
-  sent: "送信済み",
-  send_failed: "送信に失敗",
+  go_given: "GO 済み・処理待ち",
+  sent: "Gmail の下書きに置いた",
+  send_failed: "出せなかった",
   closed: "閉じた",
 };
 
@@ -33,8 +33,8 @@ const eventLabel: Record<EventType, string> = {
   revised: "直した版が届いた",
   go: "GO を出した",
   closed: "閉じた",
-  sent: "送信した",
-  send_failed: "送信に失敗した",
+  sent: "Gmail の下書きに置いた",
+  send_failed: "出せなかった",
   comment: "メモ",
   notified: "通知を送った",
   archived: "アーカイブした",
@@ -52,9 +52,9 @@ export function describeEvent(event: ItemEvent): string {
   return eventLabel[event.type] ?? event.type;
 }
 
-/** runner が項目に残す、機械が読むための記録（どこまで集めたか・利用量）。画面には出さない。 */
+/** runner が項目に残す、機械が読むための記録（`sayori-` で始まる）。画面には出さない。 */
 export function isInternalEvent(event: ItemEvent): boolean {
-  return event.type === "comment" && (event.body ?? "").startsWith("sayori-digest-state:");
+  return event.type === "comment" && (event.body ?? "").startsWith("sayori-");
 }
 
 /** 記録の本文として画面に出してよいもの（固定の英語の目印は出さない）。 */

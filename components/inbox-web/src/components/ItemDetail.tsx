@@ -24,6 +24,8 @@ interface Props {
   onBack: () => void;
 }
 
+const WAIT_REFRESH_MS = 10_000;
+
 type Notice = { kind: "info" | "error"; text: string } | null;
 
 export function ItemDetail({ id, onChanged, onBack }: Props) {
@@ -71,6 +73,18 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     const timer = setTimeout(load, 0);
     return () => clearTimeout(timer);
   }, [load]);
+
+  // 直し待ち・処理待ちの間は、届いたらすぐ見えるように 10 秒おきに読み直す（編集中は読み直さない）。
+  const waiting = item?.state === "revising" || item?.state === "go_given";
+  useEffect(() => {
+    if (!waiting || editing) return;
+    const timer = setInterval(async () => {
+      const before = item?.state;
+      const loaded = await load();
+      if (loaded && loaded.state !== before) onChanged();
+    }, WAIT_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [waiting, editing, item?.state, load, onChanged]);
 
   /** 操作を 1 つ実行する。版が食い違ったら読み直して知らせる。 */
   const act = async (run: () => Promise<Item>, done: string): Promise<boolean> => {
@@ -250,9 +264,8 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
             </>
           ) : (
             <>
-              <div className={styles.prose}>
-                <Markdown components={proseComponents}>{item.draft.body}</Markdown>
-              </div>
+              {/* 下書きはメールの本文（プレーンテキスト）。改行をそのまま見せ、Markdown として解釈しない。 */}
+              <p className={styles.draftText}>{item.draft.body}</p>
               {canAct && (
                 <div className={styles.actions}>
                   <button
@@ -277,7 +290,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         <section className={styles.decide} aria-label="操作">
           {item.state === "revising" && (
             <div className={styles.actions}>
-              <p className={styles.waiting}>差し戻し中です。直した版が届くのを待っています。</p>
+              <p className={styles.waiting}>
+                差し戻し中です。直した版が届くのを待っています（1〜2 分）。
+              </p>
               <button
                 type="button"
                 className={styles.button}
@@ -295,10 +310,14 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
             </div>
           )}
           {item.state === "go_given" && (
-            <p className={styles.waiting}>GO を出しました（第 {version} 版）。送信を待っています。</p>
+            <p className={styles.waiting}>
+              GO を出しました（第 {version} 版）。Gmail の下書きに置くのを待っています（1〜2 分）。
+            </p>
           )}
           {item.state === "send_failed" && (
-            <p className={styles.error}>送信に失敗しました。もう一度 GO を出すか、閉じてください。</p>
+            <p className={styles.error}>
+              出せませんでした。下の記録を確かめて、もう一度 GO を出すか、閉じてください。
+            </p>
           )}
 
           <div className={styles.actions}>

@@ -25,8 +25,10 @@ let
     wants = [ "network-online.target" ];
     # 設定のファイルが無いうちは、動かさない。
     unitConfig.ConditionPathExists = cfg.envFile;
-    environment.PYTHONPATH = "${src}/components/runner";
-    environment.PYTHONDONTWRITEBYTECODE = "1";
+    environment = {
+      PYTHONPATH = "${src}/components/runner";
+      PYTHONDONTWRITEBYTECODE = "1";
+    } // lib.optionalAttrs (cfg.selfDir != null) { SAYORI_SELF_DIR = cfg.selfDir; };
     path = cfg.runnerPath;
     serviceConfig = {
       Type = "oneshot";
@@ -101,6 +103,18 @@ in
       eveningWatchdog = lib.mkOption { type = lib.types.str; default = "19:00"; description = "夕の見張りの時刻。"; };
     };
 
+    selfDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "返信の文体の資料のディレクトリ（style/voice.md・principles.md・never.md・people/）。無ければ資料なし。";
+    };
+
+    workInterval = lib.mkOption {
+      type = lib.types.str;
+      default = "1min";
+      description = "差し戻しへの直しと、GO の後の処理を確かめる間隔。";
+    };
+
     runnerPath = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -132,9 +146,44 @@ in
           TimeoutStartSec = "15min";
         };
       };
+      # 差し戻しへの直しと、GO の後の処理。待ちが無ければ、モデルを使わずにすぐ終わる。
+      sayori-work = {
+        description = "SAYORI work (returned drafts, GO)";
+        after = [ "sayori.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment = {
+          PYTHONPATH = "${src}/components/runner";
+          PYTHONDONTWRITEBYTECODE = "1";
+        } // lib.optionalAttrs (cfg.selfDir != null) { SAYORI_SELF_DIR = cfg.selfDir; };
+        path = cfg.runnerPath;
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          EnvironmentFile = cfg.envFile;
+          ExecStart = "${pkgs.python313}/bin/python3 -m sayori_runner work";
+          TimeoutStartSec = "20min";
+          # 毎分の「始まった・終わった」（systemd の記録）は残さない。runner が出す行は、
+          # notice の扱いにして残す（何かした回と、失敗した回だけ、行が出る）。
+          LogLevelMax = "notice";
+          SyslogLevel = "notice";
+        };
+      };
     } // perSlot (command: slot: _time: runnerService command slot);
 
-    systemd.timers = perSlot runnerTimer;
+    systemd.timers = perSlot runnerTimer // {
+      sayori-work = {
+        description = "SAYORI work";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "2min";
+          # 前の回が終わってから数える。処理が長引いても、重ねて起動しない。
+          OnUnitInactiveSec = cfg.workInterval;
+          AccuracySec = "5s";
+          Unit = "sayori-work.service";
+        };
+      };
+    };
 
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.webPort cfg.ntfyPort ];
   };
