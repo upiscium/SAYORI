@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // 通し試験：本物の inbox-api（一時のデータベース）と、開発用に起動した画面を使う。
-const API_PORT = 8401;
-const WEB_PORT = 3401;
+// 本番（受信箱 3400・ntfy 3401・API 8400）や、手元の確認用（3410 番台）と重ならない番号にする。
+const API_PORT = 8491;
+const WEB_PORT = 3491;
 const db = join(mkdtempSync(join(tmpdir(), "sayori-e2e-")), "inbox.sqlite3");
 
 export const API_URL = `http://127.0.0.1:${API_PORT}`;
