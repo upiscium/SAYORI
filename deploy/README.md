@@ -85,6 +85,7 @@ services.sayori = {
 
 module が作るもの：compose を起動する `sayori.service`、まとめの timer（8:30・18:30）、見張りの timer（9:00・19:00）、
 差し戻しと GO を処理する timer（1 分おき。待ちが無ければ何もしない）、
+急ぎのメールを確かめる timer（平日 9〜19 時、30 分おき。`urgentCalendar` で変えられる）、
 ファイアウォールの設定。秘密の値は `/etc/sayori/sayori.env`（root だけが読める。形は `sayori.env.example`）に人が入れる。
 このファイルが無いうちは、どの service も動かない。
 

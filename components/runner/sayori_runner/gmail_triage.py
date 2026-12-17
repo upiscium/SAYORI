@@ -46,6 +46,7 @@ SCHEMA: dict[str, Any] = {
                     "category",
                     "summary",
                     "needs_reply",
+                    "urgent",
                 ],
                 "properties": {
                     "thread_id": {"type": "string"},
@@ -54,6 +55,7 @@ SCHEMA: dict[str, Any] = {
                     "category": {"type": "string", "enum": list(CATEGORIES)},
                     "summary": {"type": "string"},
                     "needs_reply": {"type": "boolean"},
+                    "urgent": {"type": "boolean"},
                 },
             },
         },
@@ -70,6 +72,7 @@ PROMPT = """\
 from は、差出人の表示名（表示名が無いときだけ、メールアドレス）。\
 summary は日本語で 1〜2 文、80 字以内。drop の summary は空でよい。\
 needs_reply は、受取人が返信を書く必要があるときだけ true。\
+urgent は、基準の「すぐ知らせるもの」に当たるときだけ true（迷ったら false）。\
 検索の結果が {limit} 件を超えていたら、truncated を true にする。
 
 基準：
@@ -93,6 +96,8 @@ class Thread:
     category: str
     summary: str
     needs_reply: bool
+    # To be told at once, not with the next digest (docs/urgent/DESIGN.md).
+    urgent: bool = False
 
     @property
     def url(self) -> str:
@@ -170,12 +175,14 @@ def _thread(entry: Any) -> Thread:
     thread_id = entry.get("thread_id")
     category = entry.get("category")
     needs_reply = entry.get("needs_reply")
+    urgent = entry.get("urgent", False)
     texts = [entry.get("from"), entry.get("subject"), entry.get("summary")]
     if (
         not isinstance(thread_id, str)
         or THREAD_ID.fullmatch(thread_id) is None
         or category not in CATEGORIES
         or not isinstance(needs_reply, bool)
+        or not isinstance(urgent, bool)
         or not all(isinstance(text, str) for text in texts)
     ):
         raise TriageError("bad thread")
@@ -187,6 +194,7 @@ def _thread(entry: Any) -> Thread:
         category=category,
         summary=summary[:MAX_SUMMARY],
         needs_reply=needs_reply,
+        urgent=urgent,
     )
 
 
