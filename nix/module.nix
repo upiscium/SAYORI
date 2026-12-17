@@ -115,6 +115,12 @@ in
       description = "差し戻しへの直しと、GO の後の処理を確かめる間隔。";
     };
 
+    urgentCalendar = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "Mon..Fri *-*-* 09..18:00/30:00";
+      description = "急ぎのメールを確かめる時刻（systemd の OnCalendar。時刻帯は timeZone）。null で止める。";
+    };
+
     runnerPath = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -169,9 +175,40 @@ in
           SyslogLevel = "notice";
         };
       };
+    } // lib.optionalAttrs (cfg.urgentCalendar != null) {
+      # 急ぎのメール：朝夕のまとめを待たずに、項目にして通知する。
+      sayori-urgent = {
+        description = "SAYORI urgent mail";
+        after = [ "sayori.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment = {
+          PYTHONPATH = "${src}/components/runner";
+          PYTHONDONTWRITEBYTECODE = "1";
+        } // lib.optionalAttrs (cfg.selfDir != null) { SAYORI_SELF_DIR = cfg.selfDir; };
+        path = cfg.runnerPath;
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          EnvironmentFile = cfg.envFile;
+          ExecStart = "${pkgs.python313}/bin/python3 -m sayori_runner urgent";
+          TimeoutStartSec = "20min";
+        };
+      };
     } // perSlot (command: slot: _time: runnerService command slot);
 
-    systemd.timers = perSlot runnerTimer // {
+    systemd.timers = perSlot runnerTimer // lib.optionalAttrs (cfg.urgentCalendar != null) {
+      sayori-urgent = {
+        description = "SAYORI urgent mail";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "${cfg.urgentCalendar} ${cfg.timeZone}";
+          # 止まっていた間の分は取り戻さない（次の回が、直近の 70 分を見る）。
+          Persistent = false;
+          Unit = "sayori-urgent.service";
+        };
+      };
+    } // {
       sayori-work = {
         description = "SAYORI work";
         wantedBy = [ "timers.target" ];

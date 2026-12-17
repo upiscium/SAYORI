@@ -174,3 +174,11 @@ watchdog: sent inbox-unreachable alert
 | `SAYORI_SELF_DIR` | 文体の資料のディレクトリ |
 | `SAYORI_DRAFT_LIMIT` | 1 回のまとめで作る下書きの上限（既定 5） |
 | `SAYORI_CACHE_DIR` | ツールの名前を覚えておく場所（既定 `~/.cache/sayori`） |
+
+## 急ぎのメール（`urgent`）
+
+設計は [`docs/urgent/DESIGN.md`](../../docs/urgent/DESIGN.md)。
+
+- **`python3 -m sayori_runner urgent`**（平日の 9〜19 時に、30 分おきに起動する）：直近 70 分の未読のメールを仕分け、「急ぎ」と判定されて、まだ受信箱に項目が無いものを、その場で項目にして通知する。返信が要るものには、下書きを付ける。題の先頭に【急ぎ】が付く。
+- 急ぎの基準は、`triage_default.md` の「すぐ知らせるもの」と、本人の基準のファイル。特定の相手を急ぎにしたいときは、基準のファイルに「すぐ知らせる相手：…」と書く。
+- 毎回、`urgent: 5 unread, 1 urgent, 1 new | <利用量>` の 1 行を出す。
