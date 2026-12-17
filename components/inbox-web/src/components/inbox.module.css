@@ -270,6 +270,12 @@
   margin-top: 12px;
 }
 
+.draftText {
+  margin: 0 0 0.8em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .decide {
   margin-top: 24px;
   display: grid;

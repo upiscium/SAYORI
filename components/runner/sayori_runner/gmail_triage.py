@@ -5,10 +5,7 @@ the model gets only the two read-only Gmail tools and no built-in tools; and its
 checked field by field here and later written out as plain text only (never as markup or links).
 """
 
-import json
 import re
-import subprocess
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -16,13 +13,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import claude_cli, reply
+from .claude_cli import ClaudeError
 from .collect import Collector, Entry, Result, failed
 
 MODEL = "haiku"
 TOOLS = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread")
 MAX_THREADS = 50
 TIMEOUT_SECONDS = 600
-TOOLS_UNAVAILABLE = "gmail tools unavailable"
+TOOLS_UNAVAILABLE = claude_cli.TOOLS_UNAVAILABLE
 CATEGORIES = ("action", "info", "drop")
 THREAD_ID = re.compile(r"[0-9a-f]{8,32}")
 # Longer strings are cut, not refused: a long subject is normal mail, not an attack.
@@ -82,12 +81,8 @@ needs_reply は、受取人が返信を書く必要があるときだけ true。
 """
 
 
-class TriageError(Exception):
-    """The run failed. `kind` is a short fixed word; it never holds mail text."""
-
-    def __init__(self, kind: str) -> None:
-        super().__init__(kind)
-        self.kind = kind
+# One kind of failure for every Claude start; the kinds are short fixed words.
+TriageError = ClaudeError
 
 
 @dataclass(frozen=True)
@@ -126,93 +121,37 @@ def build_prompt(since_epoch: int, criteria: str) -> str:
     return PROMPT.format(query=query, limit=MAX_THREADS, criteria=criteria)
 
 
-def command(claude_bin: str, prompt: str) -> list[str]:
-    return [
-        claude_bin,
-        "-p",
-        prompt,
-        "--model",
-        MODEL,
-        # No built-in tools (no shell, no files, no web): only the two Gmail tools below.
-        "--tools",
-        "",
-        "--allowedTools",
-        ",".join(TOOLS),
-        "--json-schema",
-        json.dumps(SCHEMA, ensure_ascii=False),
-        # The event stream (not only the final answer): it shows which tools the session
-        # had and which ones were really called. `parse` needs that evidence.
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--no-session-persistence",
-    ]
-
-
-def child_env(env: Mapping[str, str]) -> dict[str, str]:
-    """Only what the CLI needs to find its login. Nothing else from the runner (no secrets)."""
-    return {
-        "HOME": env.get("HOME", ""),
-        "PATH": env.get("PATH", ""),
-        "LANG": env.get("LANG", "C.UTF-8"),
-    }
-
-
 def run(
     since_epoch: int,
     *,
-    claude_bin: str,
     env: Mapping[str, str],
     extra_criteria: Path | None = None,
     timeout: float = TIMEOUT_SECONDS,
 ) -> Triage:
     prompt = build_prompt(since_epoch, load_criteria(extra_criteria))
-    # An empty working directory: no project files or instructions are picked up.
-    with tempfile.TemporaryDirectory(prefix="sayori-triage-") as workdir:
-        try:
-            done = subprocess.run(  # noqa: S603 - fixed argument list, no shell
-                command(claude_bin, prompt),
-                cwd=workdir,
-                env=child_env(env),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout,
-                check=False,
-            )
-        except FileNotFoundError as error:
-            raise TriageError("claude not found") from error
-        except subprocess.TimeoutExpired as error:
-            raise TriageError("timeout") from error
-        except OSError as error:
-            raise TriageError("claude could not start") from error
-    if done.returncode != 0:
-        raise TriageError("claude failed")
-    return parse(done.stdout)
+    session = claude_cli.run(
+        prompt, model=MODEL, tools=TOOLS, schema=SCHEMA, env=env, timeout=timeout
+    )
+    return check(session)
 
 
 def parse(stdout: bytes) -> Triage:
-    """Check the event stream of one run, then the answer.
+    """Read the event stream of one run and check it (see `check`)."""
+    return check(claude_cli.parse(stdout))
+
+
+def check(session: claude_cli.Session) -> Triage:
+    """Check what really happened in the run, then the answer.
 
     Without the Gmail tools the model does not fail: it answers "no threads" at once. So an
-    answer counts only when the stream proves that the session had both tools and that the
-    search was called and did not fail. (2026-12-16: a run started without the Gmail
-    connection reported no mail, and the digest silently missed the unread mail.)
+    answer counts only when the session had both tools and the search was called and did not
+    fail. (2026-12-16: a run started without the Gmail connection reported no mail, and the
+    digest silently missed the unread mail.)
     """
-    events = _events(stdout)
-    init = next(
-        (e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None
-    )
-    tools = init.get("tools") if init else None
-    if not isinstance(tools, list) or not all(tool in tools for tool in TOOLS):
-        raise TriageError(TOOLS_UNAVAILABLE)
-    if not _search_succeeded(events):
+    session.require_tools(TOOLS)
+    if not session.succeeded(TOOLS[0]):
         raise TriageError("gmail search was not done")
-    output = next((e for e in reversed(events) if e.get("type") == "result"), None)
-    if output is None or output.get("is_error") is not False:
-        raise TriageError("claude reported an error")
-    answer = output.get("structured_output")
-    if not isinstance(answer, dict):
-        raise TriageError("no structured output")
+    answer = session.answer
     threads = answer.get("threads")
     truncated = answer.get("truncated")
     if not isinstance(threads, list) or not isinstance(truncated, bool):
@@ -222,44 +161,7 @@ def parse(stdout: bytes) -> Triage:
     checked = tuple(_thread(entry) for entry in threads)
     if len({thread.thread_id for thread in checked}) != len(checked):
         raise TriageError("duplicate thread")
-    return Triage(threads=checked, truncated=truncated, usage=_usage(output))
-
-
-def _events(stdout: bytes) -> list[dict[str, Any]]:
-    """The JSON objects of the stream, one per line."""
-    try:
-        lines = stdout.decode("utf-8").splitlines()
-        events = [json.loads(line) for line in lines if line.strip()]
-    except (UnicodeDecodeError, ValueError) as error:
-        raise TriageError("output is not json") from error
-    if not events or not all(isinstance(event, dict) for event in events):
-        raise TriageError("output is not json")
-    return events
-
-
-def _content(event: dict[str, Any], kind: str) -> list[dict[str, Any]]:
-    message = event.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, list):
-        return []
-    return [part for part in content if isinstance(part, dict) and part.get("type") == kind]
-
-
-def _search_succeeded(events: list[dict[str, Any]]) -> bool:
-    """True when a `search_threads` call got a result that is not an error."""
-    calls = {
-        part.get("id")
-        for event in events
-        if event.get("type") == "assistant"
-        for part in _content(event, "tool_use")
-        if part.get("name") == TOOLS[0]
-    }
-    return any(
-        part.get("tool_use_id") in calls and not part.get("is_error")
-        for event in events
-        if event.get("type") == "user"
-        for part in _content(event, "tool_result")
-    )
+    return Triage(threads=checked, truncated=truncated, usage=session.usage)
 
 
 def _thread(entry: Any) -> Thread:
@@ -288,29 +190,6 @@ def _thread(entry: Any) -> Thread:
     )
 
 
-def _usage(output: dict[str, Any]) -> dict[str, Any]:
-    """Token counts per model and the cost the CLI reports, as plain numbers."""
-    models: dict[str, dict[str, int]] = {}
-    reported = output.get("modelUsage")
-    for name, values in reported.items() if isinstance(reported, dict) else ():
-        if isinstance(name, str) and isinstance(values, dict):
-            models[name] = {
-                "input": _count(values.get("inputTokens")),
-                "cache_read": _count(values.get("cacheReadInputTokens")),
-                "cache_write": _count(values.get("cacheCreationInputTokens")),
-                "output": _count(values.get("outputTokens")),
-            }
-    cost = output.get("total_cost_usd")
-    return {
-        "models": models,
-        "cost_usd": round(cost, 4) if isinstance(cost, int | float) else 0.0,
-    }
-
-
-def _count(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
 def default_extra_criteria(env: Mapping[str, str]) -> Path | None:
     """`SAYORI_TRIAGE_FILE`, else `~/.config/sayori/triage.md` (the runner's own user)."""
     given = env.get("SAYORI_TRIAGE_FILE", "").strip()
@@ -319,15 +198,6 @@ def default_extra_criteria(env: Mapping[str, str]) -> Path | None:
     home = env.get("HOME", "").strip()
     return Path(home) / ".config" / "sayori" / "triage.md" if home else None
 
-
-def claude_bin(env: Mapping[str, str]) -> str:
-    return env.get("SAYORI_CLAUDE_BIN", "").strip() or "claude"
-
-
-# The connection to Gmail is made while the CLI starts; when it is not ready in time, the
-# session has no Gmail tools. Waiting a little and starting again usually gets them.
-RETRIES_WHEN_UNAVAILABLE = 2
-RETRY_WAIT_SECONDS = 20.0
 
 TRUNCATED_NOTE = f"Gmail：未読は {MAX_THREADS} 件までを載せています。ほかにも未読があります。"
 
@@ -340,48 +210,97 @@ def collector(env: Mapping[str, str], sleep: Callable[[float], None] = time.slee
     """
 
     def collect(since: datetime) -> Result:
-        for attempt in range(RETRIES_WHEN_UNAVAILABLE + 1):
-            try:
-                triage = run(
-                    int(since.timestamp()),
-                    claude_bin=claude_bin(env),
-                    env=env,
-                    extra_criteria=default_extra_criteria(env),
-                )
-            except TriageError as error:
-                if error.kind == TOOLS_UNAVAILABLE and attempt < RETRIES_WHEN_UNAVAILABLE:
-                    sleep(RETRY_WAIT_SECONDS)
-                    continue
-                return failed(error.kind)
-            return to_result(triage)
-        return failed(TOOLS_UNAVAILABLE)  # not reached: the loop always returns
+        try:
+            triage = claude_cli.with_retry(
+                lambda: run(
+                    int(since.timestamp()), env=env, extra_criteria=default_extra_criteria(env)
+                ),
+                sleep,
+            )
+        except TriageError as error:
+            return failed(error.kind)
+        return to_result(triage, write_drafts(triage, env, sleep))
 
     return collect
 
 
-def to_result(triage: Triage) -> Result:
+DEFAULT_DRAFT_LIMIT = 5
+NO_DRAFT = "下書きは作っていません。"
+
+
+@dataclass(frozen=True)
+class Drafts:
+    """Reply drafts by thread id, with what they cost. A thread that should have had a draft
+    but has none is in `missing` (too many, or the writing failed)."""
+
+    by_thread: dict[str, reply.Draft]
+    missing: frozenset[str]
+    usage: dict[str, Any]
+
+
+def draft_limit(env: Mapping[str, str]) -> int:
+    given = env.get("SAYORI_DRAFT_LIMIT", "").strip()
+    return int(given) if given.isdecimal() else DEFAULT_DRAFT_LIMIT
+
+
+def write_drafts(
+    triage: Triage, env: Mapping[str, str], sleep: Callable[[float], None] = time.sleep
+) -> Drafts:
+    """A reply draft (Sonnet) for each thread that needs a reply, up to the limit.
+
+    One start per thread, so a failure costs only that draft: the thread then becomes a
+    plain notice that says so.
+    """
+    wanted = [t for t in triage.threads if t.category == "action" and t.needs_reply]
+    limit = draft_limit(env)
+    written: dict[str, reply.Draft] = {}
+    usage: dict[str, Any] = {"models": {}, "cost_usd": 0.0}
+    if wanted[:limit]:
+        style = reply.load_style(reply.self_dir(env))
+        for thread in wanted[:limit]:
+            try:
+                draft = claude_cli.with_retry(
+                    lambda thread=thread: reply.write(thread.thread_id, style=style, env=env),
+                    sleep,
+                )
+            except ClaudeError:
+                continue
+            written[thread.thread_id] = draft
+            usage = claude_cli.add_usage(usage, draft.usage)
+    missing = frozenset(t.thread_id for t in wanted if t.thread_id not in written)
+    return Drafts(by_thread=written, missing=missing, usage=usage)
+
+
+def to_result(triage: Triage, drafts: Drafts | None = None) -> Result:
     """`drop` is left out. The digest writes every text here as plain text (render.py)."""
 
-    def entries(category: str) -> tuple[Entry, ...]:
-        return tuple(
-            Entry(
-                kind="mail",
-                headline=thread.sender,
-                title=thread.subject,
-                url=thread.url,
-                dedupe_key=f"gmail:{thread.thread_id}",
-                summary=thread.summary or None,
-            )
-            for thread in triage.threads
-            if thread.category == category
+    def entry(thread: Thread) -> Entry:
+        draft = drafts.by_thread.get(thread.thread_id) if drafts else None
+        caution = draft.caution if draft else None
+        if drafts and thread.thread_id in drafts.missing:
+            caution = NO_DRAFT
+        return Entry(
+            kind="mail",
+            headline=thread.sender,
+            title=thread.subject,
+            url=thread.url,
+            dedupe_key=f"gmail:{thread.thread_id}",
+            summary=thread.summary or None,
+            draft=draft.body if draft else None,
+            caution=caution,
         )
+
+    def entries(category: str) -> tuple[Entry, ...]:
+        return tuple(entry(thread) for thread in triage.threads if thread.category == category)
+
+    usage = claude_cli.add_usage(triage.usage, drafts.usage) if drafts else triage.usage
 
     notes = [dropped_line(triage), TRUNCATED_NOTE if triage.truncated else None]
     return Result(
         ok=True,
         action=entries("action"),
         info=entries("info"),
-        usage=usage_line(triage.usage),
+        usage=claude_cli.usage_line(usage),
         note="　".join(note for note in notes if note) or None,
     )
 
@@ -409,19 +328,3 @@ def dropped_line(triage: Triage) -> str | None:
     if len(names) > MAX_DROPPED_NAMES:
         shown += f" ほか {len(names) - MAX_DROPPED_NAMES} 件の差出人"
     return f"載せなかった未読 {len(dropped)} 件：{shown}"
-
-
-def usage_line(usage: Mapping[str, Any]) -> str | None:
-    """One line for the foot of the digest: per model, the input tokens (with how many of
-    them were cached) and the output tokens, then the cost the CLI reports."""
-    parts = []
-    for name, counts in usage.get("models", {}).items():
-        cached = counts["cache_read"] + counts["cache_write"]
-        total = counts["input"] + cached
-        parts.append(
-            f"{name} 入力 {total:,}（うちキャッシュ {cached:,}）"
-            f"／出力 {counts['output']:,} トークン"
-        )
-    if not parts:
-        return None
-    return "、".join(parts) + f"・約 {usage.get('cost_usd', 0.0):.3f} ドル相当"

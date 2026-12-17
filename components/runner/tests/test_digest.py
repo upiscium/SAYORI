@@ -649,6 +649,45 @@ class DigestCommandTest(DigestCommandTestCase):
         self.assertEqual(item["body"], "新しいものはありません。\n")
         self.assertEqual(len(self.ntfy.messages), 1)
 
+    def test_mail_with_a_draft_becomes_an_item_that_waits_for_go(self) -> None:
+        with_draft = Entry(
+            kind="mail",
+            headline="田中",
+            title="日程の確認",
+            url="https://mail.google.com/mail/u/0/#all/1a27996ee215f0ec",
+            dedupe_key="gmail:1a27996ee215f0ec",
+            summary="候補日の返事が要る。",
+            draft="火曜の午後で参加できます。",
+            caution="日程は本人が確かめる。",
+        )
+        without = Entry(
+            kind="mail",
+            headline="佐藤",
+            title="資料の共有",
+            url="https://mail.google.com/mail/u/0/#all/2b00000000000002",
+            dedupe_key="gmail:2b00000000000002",
+        )
+        self.results = {
+            "github": Result(ok=True),
+            "gmail": Result(ok=True, action=(with_draft, without)),
+        }
+        code, _, _ = self.digest()
+        self.assertEqual(code, 0)
+        made = {
+            r["json"]["dedupe_key"]: r["json"]
+            for r in self.inbox.requests
+            if r["method"] == "POST" and r["path"] == "/internal/items"
+        }
+        approval = made["gmail:1a27996ee215f0ec"]
+        self.assertEqual(approval["kind"], "approval")
+        self.assertEqual(approval["draft"], "火曜の午後で参加できます。")
+        self.assertEqual(approval["source"], "gmail")
+        self.assertIn("**注意**：日程は本人が確かめる。", approval["body"])
+        notice = made["gmail:2b00000000000002"]
+        self.assertEqual(notice["kind"], "notice")
+        self.assertNotIn("draft", notice)
+        self.assertEqual(len(self.ntfy.messages), 1)  # only the digest is notified
+
     def test_usage_goes_to_the_end_of_the_body_and_into_the_record(self) -> None:
         self.results["gmail"] = Result(ok=True, usage="Haiku 入力 182,000／出力 2,200 トークン")
         self.digest()

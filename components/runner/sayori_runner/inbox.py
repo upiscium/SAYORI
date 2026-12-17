@@ -70,6 +70,71 @@ class InboxClient:
             raise InboxError(f"status {res.status}")
         return self._item(self._json(res)), res.status == 201
 
+    def create_approval(
+        self,
+        title: str,
+        body: str,
+        draft: str,
+        dedupe_key: str,
+        *,
+        source: str,
+        source_ref: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Create an item that waits for GO, with its first draft. Returns (item, created)."""
+        payload = {
+            "kind": "approval",
+            "source": source,
+            "title": title,
+            "body": body,
+            "draft": draft,
+            "dedupe_key": dedupe_key,
+        }
+        if source_ref is not None:
+            payload["source_ref"] = source_ref
+        res = self._call("POST", "/internal/items", payload)
+        if res.status not in (200, 201):
+            raise InboxError(f"status {res.status}")
+        return self._item(self._json(res)), res.status == 201
+
+    def _list(self, path: str) -> list[dict[str, Any]]:
+        res = self._call("GET", path)
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        try:
+            data = res.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+            raise InboxError("response is not a JSON list")
+        return data
+
+    def open_returns(self) -> list[dict[str, Any]]:
+        """Items the owner returned and that still wait for a rewritten draft."""
+        return self._list("/internal/returns?state=open")
+
+    def go_given(self) -> list[dict[str, Any]]:
+        """Items the owner gave GO to and that are not yet put out."""
+        return self._list("/internal/items?state=go_given")
+
+    def deliver_revision(self, item_id: int, base_version: int, body: str) -> bool:
+        """Deliver a rewritten draft. True when it became the current draft."""
+        payload = {"base_version": base_version, "body": body}
+        res = self._call("POST", f"/internal/items/{item_id}/revisions", payload)
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        return bool(self._json(res).get("current"))
+
+    def mark_sent(self, item_id: int, detail: str) -> None:
+        self._outcome(item_id, "sent", detail)
+
+    def mark_send_failed(self, item_id: int, detail: str) -> None:
+        self._outcome(item_id, "send-failed", detail)
+
+    def _outcome(self, item_id: int, what: str, detail: str) -> None:
+        res = self._call("POST", f"/internal/items/{item_id}/{what}", {"detail": detail})
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+
     def get_by_key(self, dedupe_key: str) -> dict[str, Any] | None:
         """The item with this `dedupe_key`, or None when there is none (404)."""
         res = self._call("GET", "/internal/items/by-key/" + quote(dedupe_key, safe=""))

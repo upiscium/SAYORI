@@ -19,6 +19,9 @@ class Entry:
     url: str  # the original matter
     dedupe_key: str
     summary: str | None = None
+    # A reply draft (plain text). With one, the single item waits for GO instead of being a notice.
+    draft: str | None = None
+    caution: str | None = None  # what the owner should check before GO
 
 
 @dataclass(frozen=True)

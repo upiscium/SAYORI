@@ -61,8 +61,10 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
   await expect(page.getByRole("region", { name: "記録" }).getByText("もっと短く。")).toBeVisible();
 
   await deliverRevision(request, id, 1, "短い文面です。");
-  await page.reload();
-  await expect(page.getByRole("heading", { name: /第 2 版・SAYORI が書いた/ })).toBeVisible();
+  // 待っている間は画面が自分で読み直すので、開いたままで新しい版が出る。
+  await expect(page.getByRole("heading", { name: /第 2 版・SAYORI が書いた/ })).toBeVisible({
+    timeout: 20_000,
+  });
 
   await page.getByRole("button", { name: "差し戻す", exact: true }).click();
   await page.getByLabel("直してほしい点").fill("やはり敬語を増やす。");
@@ -70,6 +72,18 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
   await page.getByRole("button", { name: "差し戻しを取り消す" }).click();
   await expect(page.getByText("差し戻しを取り消しました。")).toBeVisible();
   await expect(page.getByRole("button", { name: "GO", exact: true })).toBeVisible();
+});
+
+test("下書きは、改行をそのまま見せ、記号を書式として解釈しない", async ({ page, request }) => {
+  const title = uniqueTitle("改行のある下書き");
+  await seedApproval(request, title, "田中さん\n\n# 見出しではない\n1 行目\n2 行目");
+  await openItem(page, title);
+
+  const draft = page.getByRole("region", { name: "下書き" });
+  await expect(draft.getByText("# 見出しではない")).toBeVisible();
+  await expect(draft.getByRole("heading", { name: "見出しではない" })).toBeHidden();
+  const text = await draft.locator("p").first().innerText();
+  expect(text).toBe("田中さん\n\n# 見出しではない\n1 行目\n2 行目");
 });
 
 test("GO は確かめの 1 段を挟み、やめると何も起きない", async ({ page, request }) => {

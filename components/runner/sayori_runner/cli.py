@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TextIO
 
-from . import commands, github, gmail_triage
+from . import commands, github, gmail_triage, work
 from .collect import Collectors
 from .config import Config, ConfigError, load
 from .inbox import InboxClient
@@ -28,6 +28,7 @@ def _parser() -> argparse.ArgumentParser:
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--slot", required=True, choices=SLOTS)
+    sub.add_parser("work", help="answer returned drafts and put GO-given items out (every minute)")
     p = sub.add_parser("notify", help="send the notification for one item (manual check)")
     p.add_argument("--item", required=True, type=int, metavar="ID")
     return parser
@@ -69,4 +70,6 @@ def main(
         return commands.digest(run_for(args.slot, started), ctx, collectors, started)
     if args.command == "watchdog":
         return commands.watchdog(run_for(args.slot, now()), ctx)
+    if args.command == "work":
+        return work.work(ctx, env)
     return commands.notify(args.item, ctx)
