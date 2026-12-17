@@ -79,10 +79,12 @@ services.sayori = {
   user = "<runner を動かす利用者>";   # Claude のログインと接続を持つ利用者
   openFirewall = true;                # 受信箱（3400）と ntfy（3401）を開ける
   runnerPath = [ pkgs.claude-code pkgs.gh ];  # まとめが使う道具（Claude の CLI と gh）
+  selfDir = "/home/<利用者>/…/self";         # 返信の文体の資料（任意）
 };
 ```
 
 module が作るもの：compose を起動する `sayori.service`、まとめの timer（8:30・18:30）、見張りの timer（9:00・19:00）、
+差し戻しと GO を処理する timer（1 分おき。待ちが無ければ何もしない）、
 ファイアウォールの設定。秘密の値は `/etc/sayori/sayori.env`（root だけが読める。形は `sayori.env.example`）に人が入れる。
 このファイルが無いうちは、どの service も動かない。
 

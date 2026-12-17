@@ -410,13 +410,27 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                     {event.draft_version !== null && `（第 ${event.draft_version} 版）`}
                   </span>
                 </p>
-                {body && <p className={styles.eventBody}>{body}</p>}
+                {body && <p className={styles.eventBody}>{linkify(body)}</p>}
               </li>
             );
           })}
         </ol>
       </section>
     </article>
+  );
+}
+
+/** 記録の文字の中の Gmail のアドレスだけを、押せるリンクにする（ほかのアドレスは文字のまま）。 */
+function linkify(text: string) {
+  const parts = text.split(/(https:\/\/mail\.google\.com\/[^\s]+)/);
+  return parts.map((part, index) =>
+    part.startsWith("https://mail.google.com/") ? (
+      <a key={index} href={part} target="_blank" rel="noreferrer noopener">
+        Gmail で開く
+      </a>
+    ) : (
+      part
+    ),
   );
 }
 
