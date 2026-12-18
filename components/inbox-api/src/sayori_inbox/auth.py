@@ -1,4 +1,4 @@
-"""Access control: the gate in front of `/api/*` and `/internal/*`, and login / logout."""
+"""Access control: the gate in front of `/api/*`, `/internal/*` and `/muse/*`; login / logout."""
 
 import logging
 from collections.abc import Awaitable, Callable
@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOGIN_PATH = "/api/session"
+MUSE_MAX_BODY = 256 * 1024
 
 router = APIRouter(prefix="/api")
 
@@ -43,6 +44,10 @@ def install_gate(app: FastAPI) -> None:
                 return _deny(503, "internal token is not configured")
             if not check_bearer(request.headers.get("authorization"), settings.internal_token):
                 return _deny(401, "unauthorized")
+        elif _under(path, "/muse"):
+            refused = _muse_gate(request, settings)
+            if refused is not None:
+                return refused
         elif _under(path, "/api"):
             if request.method not in SAFE_METHODS:
                 origin = request.headers.get("origin")
@@ -58,6 +63,31 @@ def install_gate(app: FastAPI) -> None:
                 if not valid:
                     return _deny(401, "unauthorized")
         return await call_next(request)
+
+
+def _muse_gate(request: Request, settings: Settings) -> JSONResponse | None:
+    """`/muse/*`: 澪's own token (never the internal one), a limit on wrong tokens per source
+    address, and a limit on the size of what she sends."""
+    if not settings.muse_token:
+        return _deny(503, "muse token is not configured")
+    source = request.client.host if request.client else "unknown"
+    limiter: LoginLimiter = request.app.state.muse_limiter
+    given = request.headers.get("authorization")
+    try:
+        ok = limiter.attempt(source, lambda: check_bearer(given, settings.muse_token))
+    except Blocked:
+        logger.warning("muse refused (too many wrong tokens) from %s", source)
+        return _deny(429, "too many wrong tokens")
+    if not ok:
+        logger.warning("muse token wrong from %s", source)
+        return _deny(401, "unauthorized")
+    if request.method not in SAFE_METHODS:
+        length = request.headers.get("content-length", "")
+        if not length.isdigit():
+            return _deny(411, "content-length is required")
+        if int(length) > MUSE_MAX_BODY:
+            return _deny(413, "too large")
+    return None
 
 
 # The body is taken as raw JSON, not as a model: a validation error would echo the input

@@ -49,6 +49,19 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    request TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'taken', 'answered')),
+    answer TEXT,
+    item_id INTEGER REFERENCES items(id),
+    created_at REAL NOT NULL,
+    taken_at REAL,
+    answered_at REAL,
+    expires_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts
 BEGIN SELECT RAISE(ABORT, 'drafts is append-only'); END;

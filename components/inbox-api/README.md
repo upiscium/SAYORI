@@ -19,6 +19,7 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 | `SAYORI_INBOX_ALLOWED_ORIGINS` | 変更を伴う `/api/*` の要求に許す `Origin`。カンマ区切り（例 `http://sayori.lan:3000,https://sayori.example.ts.net`）。完全に一致するものだけ通す。 | 変更を伴う要求（ログインを含む）はすべて 403。 |
 | `SAYORI_INBOX_COOKIE_SECURE` | `true` のとき、セッションの Cookie に `Secure` を付ける（HTTPS で届けるとき）。 | 付けない。 |
 | `SAYORI_INBOX_INTERNAL_TOKEN` | `/internal/*` の共有の鍵。 | `/internal/*` はすべて 503（開かない）。 |
+| `SAYORI_MUSE_TOKEN` | `/muse/*` で 澪（Muse）が示す鍵。`/internal/*` の鍵と同じ値にはできない。 | `/muse/*` はすべて 503（開かない）。同じ値のときも 503。 |
 
 ### 合言葉のハッシュの作り方
 
@@ -70,5 +71,16 @@ uv run python -m sayori_inbox.passphrase
 - `GET /internal/items?state=go_given`
 - `POST /internal/items/{item_id}/sent`
 - `POST /internal/items/{item_id}/send-failed`
+
+### 澪（Muse）への依頼と返事（設計：`docs/muse/DESIGN.md`）
+
+時刻はエポック秒。期限までに返事が無い依頼は、状態が `expired` と読め、返事を受け付けない。依頼と返事は 30 日で消える。
+
+- `POST /internal/muse/jobs`：依頼を置く（201）。`kind`（英小文字で始まる 40 字以内の英小文字・数字・`_`）、`request`（JSON のオブジェクト、64 KiB まで。超えると 413）、`ttl_seconds`（任意。60〜3600、既定 900）。応答は依頼（`ref`・`kind`・`state`・`answer`・`created_at`・`taken_at`・`answered_at`・`expires_at`）。`ref` は依頼ごとの乱数。
+- `GET /internal/muse/jobs/{ref}`：依頼の状態（`pending`・`taken`・`answered`・`expired`）と返事。無ければ 404。
+- `POST /muse/jobs/take`：待っている依頼を古い順に最大 10 件返し、`taken` にする（同じ依頼は 1 回だけ渡す）。各行は `ref`・`kind`・`request`・`expires_at`。
+- `POST /muse/jobs/{ref}/answer`：`answer`（JSON のオブジェクト）。204。返事は 1 回だけ（2 回目は 409）。期限切れは 409。無い `ref` は 404。
+
+`/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身はログに書かない。
 
 状態コード：セッションが無ければ 401、`Origin` が合わなければ 403、無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。

@@ -38,6 +38,18 @@ expect "合言葉でログインできる" 204 "$(status -c "$jar" -X POST "$web
 expect "ログイン後は一覧が読める" 200 "$(status -b "$jar" "$web/api/items")"
 expect "画面からは、項目を作る側の API に届かない" 404 "$(status -b "$jar" "$web/internal/items")"
 
+# 澪（Muse）の入口は、画面と同じポートで中継される。開くのは、澪 用の鍵があるときだけ。
+muse_token=$(value SAYORI_MUSE_TOKEN)
+take() { status -X POST -H 'Content-Length: 0' "$@" "$web/muse/jobs/take"; }
+if [ -n "$muse_token" ]; then
+  expect "澪 の入口は、鍵なしでは 401" 401 "$(take)"
+  expect "澪 の入口は、ログインの Cookie では入れない" 401 "$(take -b "$jar")"
+  expect "澪 の入口は、項目を作る側の鍵では入れない" 401 "$(take -H "Authorization: Bearer $token")"
+  expect "澪 用の鍵で、依頼を取りに来られる" 200 "$(take -H "Authorization: Bearer $muse_token")"
+else
+  expect "澪 用の鍵が無ければ、澪 の入口は開かない" 503 "$(take)"
+fi
+
 # 項目を作る側は、compose の中から鍵つきで呼ぶ。
 created=$(compose exec -T -e TOKEN="$token" inbox-api python -c '
 import json, os, urllib.request

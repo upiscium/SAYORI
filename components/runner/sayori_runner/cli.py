@@ -44,7 +44,7 @@ def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
     }
     way = muse.from_env(env)
     if way is not None:
-        collectors["slack"] = slack.collector(way, env)
+        collectors["slack"] = slack.collector(way, env, inbox=InboxClient(config))
     return collectors
 
 
