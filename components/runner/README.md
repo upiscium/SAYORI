@@ -182,3 +182,16 @@ watchdog: sent inbox-unreachable alert
 - **`python3 -m sayori_runner urgent`**（平日の 9〜19 時に、30 分おきに起動する）：直近 70 分の未読のメールを仕分け、「急ぎ」と判定されて、まだ受信箱に項目が無いものを、その場で項目にして通知する。返信が要るものには、下書きを付ける。題の先頭に【急ぎ】が付く。
 - 急ぎの基準は、`triage_default.md` の「すぐ知らせるもの」と、本人の基準のファイル。特定の相手を急ぎにしたいときは、基準のファイルに「すぐ知らせる相手：…」と書く。
 - 毎回、`urgent: 5 unread, 1 urgent, 1 new | <利用量>` の 1 行を出す。
+
+## Slack（澪 経由）
+
+`SAYORI_MUSE_NTFY_URL` と `SAYORI_MUSE_NTFY_TOKEN` の両方があるときだけ、`digest` は Slack の分を集める。読むのと仕分けるのは 澪（Muse）で、runner は依頼を 1 通送り、返事を最長 7 分待って、形を確かめてからまとめに入れる。Claude は使わない。設計と、ntfy の側で一度だけ行う設定は `docs/slack/DESIGN.md`。
+
+| 変数 | 内容 |
+|---|---|
+| `SAYORI_MUSE_NTFY_URL` | 澪 が見ている ntfy の URL |
+| `SAYORI_MUSE_NTFY_TOKEN` | 依頼用トピックに書け、返事用トピックを読めるトークン（秘密） |
+| `SAYORI_MUSE_REQUEST_TOPIC`・`SAYORI_MUSE_REPLY_TOPIC` | トピックの名前（既定 `to-mio`・`from-mio-sayori`） |
+| `SAYORI_SLACK_TRIAGE_FILE` | 個人に合わせた基準のファイル（無ければ `~/.config/sayori/slack.md`。先頭 600 字まで） |
+
+失敗は、標準エラーに決まった語で出る：`send_failed`（依頼を送れない）、`no_reply`（7 分待っても返事が無い）、`reply_malformed`・`reply_invalid`（返事が頼んだ形でない）、`muse_could_not_read`（澪 が読めなかった）。どの場合も、まとめには「Slack を読めませんでした」と出て、ほかの分は届く。

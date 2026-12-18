@@ -14,9 +14,10 @@ KIND_MARKS = {
     "pr": "**[PR]**",
     "kagari": "**[KAGARI]**",
     "notification": "**[通知]**",
+    "slack": "**[Slack]**",
 }
 # What a missing source's part is called in the line at the top.
-MISSING_PARTS = {"gmail": "メール", "github": "GitHub "}
+MISSING_PARTS = {"gmail": "メール", "github": "GitHub ", "slack": "Slack "}
 NOTHING_NEW = "新しいものはありません。"
 
 _SPECIAL = re.compile(r"([\\`*_\[\]<>#|!])")

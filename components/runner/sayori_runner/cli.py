@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TextIO
 
-from . import commands, github, gmail_triage, urgent, work
+from . import commands, github, gmail_triage, muse, slack, urgent, work
 from .collect import Collectors
 from .config import Config, ConfigError, load
 from .inbox import InboxClient
@@ -36,11 +36,16 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
-    """What `digest` collects from: GitHub with `gh` (no model), Gmail through the Claude CLI."""
-    return {
+    """What `digest` collects from: GitHub with `gh` (no model), Gmail through the Claude CLI,
+    and Slack through 澪 when the way to her is set."""
+    collectors = {
         "github": github.collector(config.github_owner),
         "gmail": gmail_triage.collector(env),
     }
+    way = muse.from_env(env)
+    if way is not None:
+        collectors["slack"] = slack.collector(way, env)
+    return collectors
 
 
 def main(

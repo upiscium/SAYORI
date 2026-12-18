@@ -2,7 +2,7 @@
 `sayori-digest-state: <JSON>`, and read back from the newest digest item."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -44,8 +44,10 @@ def _time(value: Any) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def cursors(item: Mapping[str, Any] | None, now: datetime) -> dict[str, datetime]:
-    """The previous time of each source, from the newest digest item (None: there is none).
+def cursors(
+    item: Mapping[str, Any] | None, now: datetime, sources: Iterable[str] = SOURCES
+) -> dict[str, datetime]:
+    """The previous time of each of `sources`, from the newest digest item (None: there is none).
 
     24 hours before `now` when the item, the line or the value is missing or unreadable, or
     when the value is more than 7 days old (or later than `now`).
@@ -53,7 +55,7 @@ def cursors(item: Mapping[str, Any] | None, now: datetime) -> dict[str, datetime
     data = _recorded(item)
     recorded = data.get("cursors") if isinstance(data, dict) else None
     result = {}
-    for source in SOURCES:
+    for source in sources:
         value = _time(recorded.get(source)) if isinstance(recorded, dict) else None
         if value is None or value < now - MAX_BACK or value > now:
             value = now - DEFAULT_BACK

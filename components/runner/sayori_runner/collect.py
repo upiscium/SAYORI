@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 # Where the digest collects from. This is also the order of the lines inside a section.
-SOURCES = ("gmail", "github")
-SOURCE_LABELS = {"gmail": "Gmail", "github": "GitHub"}
+SOURCES = ("gmail", "github", "slack")
+SOURCE_LABELS = {"gmail": "Gmail", "github": "GitHub", "slack": "Slack"}
 
-KINDS = ("mail", "pr", "kagari", "notification")
+KINDS = ("mail", "pr", "kagari", "notification", "slack")
 
 
 @dataclass(frozen=True)

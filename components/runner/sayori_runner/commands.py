@@ -32,7 +32,7 @@ def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) ->
     `started` is when this run began collecting: a source that succeeds is collected up to it.
     """
     try:
-        previous = state.cursors(ctx.inbox.latest(DIGEST_PREFIX), started)
+        previous = state.cursors(ctx.inbox.latest(DIGEST_PREFIX), started, collectors)
     except InboxError as exc:
         print(f"digest: inbox failed ({exc})", file=ctx.err)
         return 1
