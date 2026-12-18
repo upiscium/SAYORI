@@ -402,7 +402,7 @@ class StateTest(unittest.TestCase):
     def test_each_source_has_its_own_time(self) -> None:
         item = self.item(self.line("2026-12-14T09:30:00Z", "2026-12-13T23:30:00+00:00"))
         self.assertEqual(
-            state.cursors(item, NOW),
+            state.cursors(item, NOW, ("github", "gmail")),
             {
                 "github": datetime(2026, 12, 14, 9, 30, tzinfo=UTC),
                 "gmail": datetime(2026, 12, 13, 23, 30, tzinfo=UTC),
@@ -420,7 +420,8 @@ class StateTest(unittest.TestCase):
             {"type": "read", "actor": "human", "body": self.line("2026-12-13T00:00:00Z", None)}
         )
         self.assertEqual(
-            state.cursors(item, NOW)["github"], datetime(2026, 12, 14, 9, 30, tzinfo=UTC)
+            state.cursors(item, NOW, ("github", "gmail"))["github"],
+            datetime(2026, 12, 14, 9, 30, tzinfo=UTC),
         )
 
     def test_missing_unreadable_or_old_gives_24_hours_before(self) -> None:
@@ -441,17 +442,19 @@ class StateTest(unittest.TestCase):
         }
         for name, item in cases.items():
             with self.subTest(name):
-                self.assertEqual(state.cursors(item, NOW), default)
+                self.assertEqual(state.cursors(item, NOW, ("github", "gmail")), default)
 
     def test_exactly_7_days_is_kept_and_sources_fall_back_separately(self) -> None:
         item = self.item(self.line("2026-12-07T23:30:00Z", "2026-12-01T00:00:00Z"))
         self.assertEqual(
-            state.cursors(item, NOW),
+            state.cursors(item, NOW, ("github", "gmail")),
             {"github": NOW - timedelta(days=7), "gmail": self.DEFAULT},
         )
         # The same record read at another time: what was fresh becomes too old.
         later = NOW + timedelta(seconds=1)
-        self.assertEqual(state.cursors(item, later)["github"], later - timedelta(hours=24))
+        self.assertEqual(
+            state.cursors(item, later, ("github", "gmail"))["github"], later - timedelta(hours=24)
+        )
 
     def test_line_round_trips(self) -> None:
         times = {"github": NOW, "gmail": SINCE}
@@ -461,7 +464,7 @@ class StateTest(unittest.TestCase):
             'sayori-digest-state: {"cursors": {"github": "2026-12-14T23:30:00Z",'
             ' "gmail": "2026-12-14T09:30:00Z"}}',
         )
-        self.assertEqual(state.cursors(self.item(text), NOW), times)
+        self.assertEqual(state.cursors(self.item(text), NOW, ("github", "gmail")), times)
         with_usage = state.line(times, {"gmail": "Haiku 入力 10"})
         self.assertEqual(
             json.loads(with_usage.removeprefix(state.PREFIX))["usage"], {"gmail": "Haiku 入力 10"}
