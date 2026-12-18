@@ -165,3 +165,23 @@ class InboxClient:
         if res.status != 200:
             raise InboxError(f"status {res.status}")
         return bool(self._json(res).get("first"))
+
+    def create_job(self, kind: str, request: dict[str, Any]) -> dict[str, Any]:
+        """Put one job for 澪 (docs/muse/DESIGN.md). Returns the job; its `ref` names it."""
+        res = self._call("POST", "/internal/muse/jobs", {"kind": kind, "request": request})
+        if res.status != 201:
+            raise InboxError(f"status {res.status}")
+        return self._job(res)
+
+    def get_job(self, ref: str) -> dict[str, Any]:
+        res = self._call("GET", f"/internal/muse/jobs/{quote(ref, safe='')}")
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        return self._job(res)
+
+    @classmethod
+    def _job(cls, res: transport.Response) -> dict[str, Any]:
+        data = cls._json(res)
+        if not isinstance(data.get("ref"), str) or not isinstance(data.get("state"), str):
+            raise InboxError("response has no job")
+        return data

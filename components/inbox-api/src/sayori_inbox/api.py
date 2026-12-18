@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from . import queries, service
+from . import jobs, queries, service
 
 Kind = Literal["notice", "approval"]
 State = Literal[
@@ -63,12 +63,23 @@ class ArchiveIn(_In):
     ids: list[StrictInt] = Field(min_length=1, max_length=200)
 
 
+class JobIn(_In):
+    kind: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
+    request: dict[str, Any]
+    ttl_seconds: int = Field(default=jobs.DEFAULT_TTL, ge=60, le=3600)
+
+
+class AnswerIn(_In):
+    answer: dict[str, Any]
+
+
 def _path(request: Request) -> str:
     return request.app.state.db_path
 
 
 browser = APIRouter(prefix="/api")
 internal = APIRouter(prefix="/internal")
+muse = APIRouter(prefix="/muse")
 
 
 @browser.get("/items")
@@ -206,3 +217,32 @@ def sent(request: Request, item_id: int, body: DetailIn | None = None) -> dict[s
 def send_failed(request: Request, item_id: int, body: DetailIn | None = None) -> dict[str, Any]:
     service.record_sent(_path(request), item_id, False, body.detail if body else None)
     return queries.get_item(_path(request), item_id)
+
+
+# --- 澪 (Muse): what SAYORI asks of her, and her answers (docs/muse/DESIGN.md)
+
+
+@internal.post("/muse/jobs", status_code=201)
+def create_job(request: Request, body: JobIn) -> dict[str, Any]:
+    try:
+        return jobs.create(
+            _path(request), request.app.state.clock(), body.kind, body.request, body.ttl_seconds
+        )
+    except jobs.TooLarge:
+        raise HTTPException(413, "request too large") from None
+
+
+@internal.get("/muse/jobs/{ref}")
+def get_job(request: Request, ref: str) -> dict[str, Any]:
+    return jobs.get(_path(request), request.app.state.clock(), ref)
+
+
+@muse.post("/jobs/take")
+def take_jobs(request: Request) -> list[dict[str, Any]]:
+    return jobs.take(_path(request), request.app.state.clock())
+
+
+@muse.post("/jobs/{ref}/answer", status_code=204)
+def answer_job(request: Request, ref: str, body: AnswerIn) -> Response:
+    jobs.answer(_path(request), request.app.state.clock(), ref, body.answer)
+    return Response(status_code=204)

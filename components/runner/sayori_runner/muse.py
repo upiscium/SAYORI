@@ -1,10 +1,15 @@
 """Asking 澪 (Muse) to do something, and waiting for the answer.
 
-The way there is an ntfy server that 澪 watches: a request is one message on the request
-topic, the answer is one message on the reply topic that carries the request's `ref`.
-The reply topic can be written by anyone who reaches that server, so an answer is untrusted:
-the caller checks it field by field. The `ref` is random, so an answer cannot be prepared
-before the request was sent.
+Two ways (docs/muse/DESIGN.md):
+
+- `ask_job` (the Muse Connector): the request is kept by inbox-api as a job; 澪 is woken by one
+  short ntfy message that carries no content, takes the job over HTTPS with her own token and
+  answers it there. No length limit of ntfy, and only she can answer.
+- `ask` (ntfy only): the request is one message on the request topic, the answer is one message
+  on the reply topic that carries the request's `ref`. The reply topic can be written by anyone
+  who reaches that server, and the `ref` is random so an answer cannot be prepared beforehand.
+
+Either way the answer is untrusted: the caller checks it field by field.
 """
 
 import json
@@ -16,6 +21,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import transport
+from .inbox import InboxClient, InboxError
 
 DEFAULT_REQUEST_TOPIC = "to-mio"
 DEFAULT_REPLY_TOPIC = "from-mio-sayori"
@@ -41,6 +47,8 @@ class Muse:
     token: str = field(repr=False)
     request_topic: str = DEFAULT_REQUEST_TOPIC
     reply_topic: str = DEFAULT_REPLY_TOPIC
+    # True: 澪 has the connector `custom.sayori`, so requests go as jobs (`ask_job`).
+    connector: bool = False
 
 
 def from_env(env: Mapping[str, str]) -> Muse | None:
@@ -57,6 +65,7 @@ def from_env(env: Mapping[str, str]) -> Muse | None:
         token,
         get("SAYORI_MUSE_REQUEST_TOPIC", DEFAULT_REQUEST_TOPIC),
         get("SAYORI_MUSE_REPLY_TOPIC", DEFAULT_REPLY_TOPIC),
+        get("SAYORI_MUSE_CONNECTOR").lower() == "true",
     )
 
 
@@ -111,6 +120,64 @@ def ask(
             if answer is not None:
                 return answer
         if clock() >= deadline:
+            raise MuseError("no_reply")
+
+
+WAKE_TITLE = "SAYORI に依頼があります"
+WAKE_TEXT = (
+    "custom.sayori の take で依頼を受け取り、各依頼の request に従って、"
+    "answer で返事を届けてください。"
+)
+
+
+def ask_job(
+    inbox: InboxClient,
+    muse: Muse,
+    kind: str,
+    job_request: dict[str, Any],
+    *,
+    request: Request = transport.request,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    wall: Callable[[], float] = time.time,
+    timeout: float = TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Put one job, wake 澪, and return her answer (a JSON object).
+
+    Raises MuseError: `inbox_failed` (the job could not be put), `send_failed` (she could not
+    be woken), `no_reply` (no answer within `timeout`, or the job expired).
+    """
+    try:
+        ref = inbox.create_job(kind, job_request)["ref"]
+    except InboxError:
+        raise MuseError("inbox_failed") from None
+    sent_at = datetime.fromtimestamp(wall(), UTC).isoformat(timespec="seconds")
+    # The wake-up says only that something waits: what is asked stays inside SAYORI.
+    body = {
+        "from": "sayori",
+        "via": "connector",
+        "ref": ref,
+        "title": WAKE_TITLE,
+        "text": WAKE_TEXT,
+        "sent_at": sent_at.replace("+00:00", "Z"),
+    }
+    try:
+        res = request("POST", f"{muse.url}/{muse.request_topic}", muse.token, body)
+    except transport.TransportError:
+        raise MuseError("send_failed") from None
+    if res.status != 200:
+        raise MuseError("send_failed")
+    deadline = clock() + timeout
+    while True:
+        sleep(INTERVAL_SECONDS)
+        try:
+            job = inbox.get_job(ref)
+        except InboxError:
+            job = {}  # inbox-api may be back before the deadline
+        answer = job.get("answer")
+        if job.get("state") == "answered" and isinstance(answer, dict):
+            return answer
+        if job.get("state") == "expired" or clock() >= deadline:
             raise MuseError("no_reply")
 
 

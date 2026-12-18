@@ -102,6 +102,25 @@ systemctl list-timers 'sayori-*'
 
 更新は、ホストの設定で `nix flake lock --update-input sayori` をして rebuild する。
 
+## 澪（Muse）と繋ぐ（Muse Connector）
+
+澪 が SAYORI と直接やりとりするための経路（設計：`docs/muse/DESIGN.md`）。繋ぐ前でも、Slack は ntfy だけの経路（`docs/slack/DESIGN.md`）で動く。次を 1 回ずつ行う。
+
+1. **SAYORI に 澪 用のトークンを入れる。** `openssl rand -base64 32` で作り、環境ファイルに `SAYORI_MUSE_TOKEN=<値>` を足して、起動し直す（`/internal/*` の鍵と同じ値にはしない）。確かめる：
+
+   ```sh
+   # 401 が返る（鍵なし）。503 なら、トークンが読まれていない。
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Length: 0' http://127.0.0.1:3400/muse/jobs/take
+   ```
+
+2. **TLS の前段に、SAYORI 用のホスト名を足す。** そのホスト名の `/muse/` だけを、SAYORI のホストの受信箱のポート（既定 3400）に転送する。ほかのパスは転送しない（受信箱の画面を、この名前では出さない）。証明書は前段のものを使う。
+3. **Tailnet で、澪 から前段に届くことを確かめる。** RITSU 用に許可した経路と同じ前段なら、追加は要らない。
+4. **澪 の側に Connector を置く。** `connectors/custom.sayori/` を `~/workspace/custom-connectors/` に写し、`bin/client.py` の `BASE` に手順 2 のホスト名（`https://<名前>`）を書き、`platform_bearer()` を資格情報の仕組みに繋ぐ（`custom.ritsu` と同じ）。手順 1 のトークンを、そのホスト名の資格情報として登録する。
+5. **澪 に確かめてもらう。** `client.py take` が `[]` を返すこと。トークンを変えると 401 になり、登録し直すと戻ること。
+6. **runner を Connector の経路に切り替える。** 環境ファイルに `SAYORI_MUSE_CONNECTOR=true` を足す。次のまとめから、Slack の依頼は SAYORI が持ち、ntfy には「依頼があります」の合図だけが流れる。戻すときは、この行を消す。
+
+トークンを入れ替えるとき：環境ファイルの値を変えて起動し直し、澪 の側で資格情報を登録し直す。
+
 ## 注意
 
 - 届く範囲は LAN と Tailnet だけにする。インターネットには公開しない。

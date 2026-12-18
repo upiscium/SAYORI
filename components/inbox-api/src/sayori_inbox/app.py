@@ -6,7 +6,7 @@ from collections.abc import Callable
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import api, auth, service
+from . import api, auth, jobs, service
 from .config import load_settings
 from .db import init_db, resolve_db_path
 from .ratelimit import LoginLimiter
@@ -19,6 +19,7 @@ def create_app(db_path: str | None = None, clock: Callable[[], float] = time.tim
     app.state.settings = load_settings()
     app.state.clock = clock
     app.state.login_limiter = LoginLimiter(clock)
+    app.state.muse_limiter = LoginLimiter(clock)
     init_db(app.state.db_path)
     auth.install_gate(app)
 
@@ -30,6 +31,14 @@ def create_app(db_path: str | None = None, clock: Callable[[], float] = time.tim
     def _conflict(_: Request, exc: service.Conflict) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
+    @app.exception_handler(jobs.NotFound)
+    def _job_not_found(_: Request, exc: jobs.NotFound) -> JSONResponse:
+        return JSONResponse({"detail": "not found"}, status_code=404)
+
+    @app.exception_handler(jobs.Conflict)
+    def _job_conflict(_: Request, exc: jobs.Conflict) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
@@ -37,4 +46,5 @@ def create_app(db_path: str | None = None, clock: Callable[[], float] = time.tim
     app.include_router(auth.router)
     app.include_router(api.browser)
     app.include_router(api.internal)
+    app.include_router(api.muse)
     return app

@@ -10,6 +10,7 @@ from typing import Any
 from sayori_runner import muse, render, slack, transport
 from sayori_runner.cli import default_collectors
 from sayori_runner.config import load
+from sayori_runner.inbox import InboxError
 from sayori_runner.muse import Muse, MuseError
 
 TOKEN = "muse-token-SECRET-9"
@@ -265,6 +266,127 @@ class WiringTest(unittest.TestCase):
         self.assertEqual(
             list(default_collectors(load(env, digest=True), env)), ["github", "gmail", "slack"]
         )
+
+
+class FakeJobs:
+    """Plays inbox-api's job routes: `states` is what each look at the job returns."""
+
+    def __init__(self, states: list[Any], create_fails: bool = False) -> None:
+        self.states = list(states)
+        self.create_fails = create_fails
+        self.created: list[tuple[str, dict[str, Any]]] = []
+        self.looked: list[str] = []
+
+    def create_job(self, kind: str, request: dict[str, Any]) -> dict[str, Any]:
+        if self.create_fails:
+            raise InboxError("status 503")
+        self.created.append((kind, request))
+        return {"ref": REF, "state": "pending"}
+
+    def get_job(self, ref: str) -> dict[str, Any]:
+        self.looked.append(ref)
+        state = self.states.pop(0) if self.states else {"state": "taken"}
+        if isinstance(state, Exception):
+            raise state
+        return {"ref": ref, "answer": None} | state
+
+
+class AskJobTest(unittest.TestCase):
+    def ask(self, jobs: FakeJobs, way: FakeWay) -> dict[str, Any]:
+        return muse.ask_job(
+            jobs,  # type: ignore[arg-type]
+            WAY,
+            "slack_digest",
+            {"text": "依頼の中身 SECRET"},
+            request=way.request,
+            sleep=way.sleep,
+            clock=lambda: way.now,
+            wall=lambda: 1_800_000_000.0,
+        )
+
+    def test_the_job_is_put_the_wake_up_carries_no_content_and_the_answer_comes_back(self) -> None:
+        done = {"state": "answered", "answer": {"ok": True, "dropped": 3}}
+        jobs = FakeJobs([{"state": "pending"}, InboxError("status 503"), {"state": "taken"}, done])
+        way = FakeWay([])
+        self.assertEqual(self.ask(jobs, way), {"ok": True, "dropped": 3})
+        self.assertEqual(jobs.created, [("slack_digest", {"text": "依頼の中身 SECRET"})])
+        self.assertEqual(jobs.looked, [REF] * 4)
+        (wake,) = way.sent
+        self.assertEqual(wake["url"], "http://ntfy.example.test/to-mio")
+        body = wake["body"]
+        self.assertEqual((body["from"], body["via"], body["ref"]), ("sayori", "connector", REF))
+        self.assertEqual((body["title"], body["text"]), (muse.WAKE_TITLE, muse.WAKE_TEXT))
+        self.assertNotIn("SECRET", json.dumps(body, ensure_ascii=False))
+        self.assertEqual(way.polls, [])  # the reply topic of ntfy is not used
+
+    def test_failures(self) -> None:
+        cases = {
+            "inbox_failed": (FakeJobs([], create_fails=True), FakeWay([])),
+            "send_failed": (FakeJobs([]), FakeWay([], send_status=403)),
+            "no_reply": (FakeJobs([]), FakeWay([])),
+        }
+        for kind, (jobs, way) in cases.items():
+            with self.subTest(kind), self.assertRaises(MuseError) as caught:
+                self.ask(jobs, way)
+            self.assertEqual(caught.exception.kind, kind)
+        self.assertEqual(cases["inbox_failed"][1].sent, [])
+        self.assertGreaterEqual(cases["no_reply"][1].now, muse.TIMEOUT_SECONDS)
+
+    def test_an_expired_job_ends_the_wait_at_once(self) -> None:
+        way = FakeWay([])
+        with self.assertRaises(MuseError) as caught:
+            self.ask(FakeJobs([{"state": "expired"}]), way)
+        self.assertEqual((caught.exception.kind, way.now), ("no_reply", muse.INTERVAL_SECONDS))
+
+    def test_an_answer_that_is_not_an_object_is_not_returned(self) -> None:
+        with self.assertRaises(MuseError):
+            self.ask(FakeJobs([{"state": "answered", "answer": "text"}] * 100), FakeWay([]))
+
+
+class ConnectorCollectorTest(unittest.TestCase):
+    CONNECTED = Muse("http://ntfy.example.test", TOKEN, connector=True)
+
+    def test_with_the_connector_the_request_goes_as_a_job(self) -> None:
+        jobs = FakeJobs([{"state": "answered", "answer": {"ok": True, "info": [POST]}}])
+        way = FakeWay([])
+        collect = slack.collector(
+            self.CONNECTED,
+            {},
+            way.sleep,
+            inbox=jobs,  # type: ignore[arg-type]
+            request=way.request,
+            clock=lambda: way.now,
+        )
+        result = collect(SINCE)
+        self.assertEqual((result.ok, len(result.info)), (True, 1))
+        ((kind, request),) = jobs.created
+        self.assertEqual(kind, "slack_digest")
+        self.assertIn("2026-12-17 18:30（日本時間） 以降", request["text"])
+        self.assertIn("answer で届けてください", request["text"])
+        self.assertIn("投稿・既読化・その他の変更はしないでください", request["text"])
+        self.assertNotIn("3500", request["text"])
+        self.assertNotIn("from-mio-sayori", request["text"])
+
+    def test_without_the_connector_setting_the_request_goes_through_ntfy(self) -> None:
+        jobs = FakeJobs([])
+        way = FakeWay([[answer()]])
+        collect = slack.collector(
+            WAY,
+            {},
+            way.sleep,
+            inbox=jobs,  # type: ignore[arg-type]
+            request=way.request,
+            clock=lambda: way.now,
+            ref=REF,
+        )
+        self.assertTrue(collect(SINCE).ok)
+        self.assertEqual(jobs.created, [])
+
+    def test_the_setting(self) -> None:
+        env = {"SAYORI_MUSE_NTFY_URL": "http://n", "SAYORI_MUSE_NTFY_TOKEN": "t"}
+        self.assertFalse(muse.from_env(env).connector)
+        self.assertTrue(muse.from_env(env | {"SAYORI_MUSE_CONNECTOR": "true"}).connector)
+        self.assertFalse(muse.from_env(env | {"SAYORI_MUSE_CONNECTOR": "yes"}).connector)
 
 
 if __name__ == "__main__":

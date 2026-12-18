@@ -685,9 +685,14 @@ def test_readme_lists_routes(db_path):
     documented = set(re.findall(r"`(GET|POST|PUT|DELETE) (/[^`\s?]+)", readme))
     actual = {
         (m, r.path)
-        for r in (*auth.router.routes, *api.browser.routes, *api.internal.routes)
+        for r in (
+            *auth.router.routes,
+            *api.browser.routes,
+            *api.internal.routes,
+            *api.muse.routes,
+        )
         for m in getattr(r, "methods", ())
-        if r.path.startswith(("/api", "/internal"))
+        if r.path.startswith(("/api", "/internal", "/muse"))
     }
     assert documented == actual
     assert "SAYORI_INBOX_DB" in readme
