@@ -197,3 +197,12 @@ watchdog: sent inbox-unreachable alert
 失敗は、標準エラーに決まった語で出る：`send_failed`（依頼を送れない）、`no_reply`（7 分待っても返事が無い）、`reply_malformed`・`reply_invalid`（返事が頼んだ形でない）、`muse_could_not_read`（澪 が読めなかった）。どの場合も、まとめには「Slack を読めませんでした」と出て、ほかの分は届く。
 
 `SAYORI_MUSE_CONNECTOR=true` のときは、依頼を inbox-api に置き（`/internal/muse/jobs`）、ntfy には中身の無い合図だけを送って、返事を inbox-api から読む（Muse Connector、`docs/muse/DESIGN.md`）。返事の長さの制限が無くなり、返事を届けられるのは 澪 用のトークンを持つ者だけになる。失敗の語に `inbox_failed`（依頼を置けない）が加わる。
+
+### 澪 が入れた項目（Muse Connector）
+
+`SAYORI_MUSE_CONNECTOR=true` のとき、`work` と `digest` は、澪 が受信箱に入れた項目（出どころ `muse`）も扱う。どれもモデルは使わない。
+
+- `work`：GO 待ちの新しい項目を通知する（1 回だけ）。GO が出た項目は、GO を出した版の下書きを `go` の依頼として 澪 に渡し、後の回で返事を読んで「送信済み」か「送れなかった」にする（送れなかったときは通知）。差し戻しは `revise` の依頼として渡し、返事の下書きを次の版にする。`work` は 澪 を待たない。
+- `digest`：前回のまとめより後に 澪 が入れた知らせを、「知っておくこと」に 1 行ずつ載せる。
+- 「送信済み」は 澪 の報告で、SAYORI は実際に出たものを確かめていない（項目の記録にそう書く）。
+- 設定が無いのに 澪 の項目に GO が出たときは、項目を「送れなかった」にして理由を書く。

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""CLI client for SAYORI (custom.sayori): take the waiting requests, deliver answers.
+"""CLI client for SAYORI (custom.sayori): take the waiting requests and deliver answers;
+put an item into the user's inbox; read the inbox.
 
 Made after custom.ritsu (see CONNECTOR.md):
 
@@ -44,7 +45,8 @@ REFUSED = {
     409: "the request was already answered, or it expired.",
     411: "the request had no length.",
     413: "the answer is too large.",
-    429: "too many wrong tokens; closed for 15 minutes.",
+    422: "the item or answer is not in the form SAYORI takes (see CONNECTOR.md).",
+    429: "too many wrong tokens (closed for 15 minutes), or too many items today.",
     503: "SAYORI has no token set for this connector, or it is down.",
 }
 
@@ -136,19 +138,17 @@ def base() -> str:
     return BASE
 
 
-def call(path: str, payload: dict | None):
-    """POST one request under /muse/ and return the decoded JSON (None for an empty answer)."""
-    data = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        base() + "/muse/" + path,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Authorization": bearer(),
-        },
-        method="POST",
-    )
+def call(path: str, payload: dict | None, method: str = "POST"):
+    """One request under /muse/; returns the decoded JSON (None for an empty answer)."""
+    url = (
+        base() + "/muse/" + path
+    )  # the address is checked before the credential is read
+    headers = {"Accept": "application/json", "Authorization": bearer()}
+    data = None
+    if method == "POST":
+        data = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
     proxy = None if DEV_BASE else tunnel_proxy()
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({"https": proxy} if proxy else {}), NoRedirect()
@@ -173,7 +173,31 @@ def main(argv=None) -> int:
     answering = sub.add_parser("answer", help="deliver the answer to one request")
     answering.add_argument("--ref", required=True)
     answering.add_argument("--file", type=Path, required=True)
+    putting = sub.add_parser(
+        "put-item", help="put a notice or an approval item into the inbox"
+    )
+    putting.add_argument("--file", type=Path, required=True)
+    sub.add_parser("list-items", help="print the inbox (titles and states)")
+    getting = sub.add_parser("get-item", help="print one item of the inbox")
+    getting.add_argument("--id", type=int, required=True)
     args = parser.parse_args(argv)
+    if args.command == "list-items":
+        print(json.dumps(call("items", None, "GET"), ensure_ascii=False))
+        return 0
+    if args.command == "get-item":
+        if args.id < 1:
+            parser.error("--id must be an item id from list-items")
+        print(json.dumps(call(f"items/{args.id}", None, "GET"), ensure_ascii=False))
+        return 0
+    if args.command == "put-item":
+        raw = args.file.read_bytes()
+        if len(raw) > MAX_ANSWER_BYTES:
+            parser.error("the item is too large")
+        item = json.loads(raw)
+        if not isinstance(item, dict):
+            parser.error("the item must be a JSON object")
+        print(json.dumps(call("items", item), ensure_ascii=False))
+        return 0
     if args.command == "take":
         jobs = call("jobs/take", None)
         if not isinstance(jobs, list):

@@ -96,22 +96,6 @@ def latest_item_by_key_prefix(path: str, key_prefix: str) -> dict[str, Any]:
     return get_item(path, row["id"])
 
 
-def list_by_state(path: str, state: str) -> list[dict[str, Any]]:
-    with closing(_connect(path)) as conn:
-        rows = conn.execute("SELECT * FROM items WHERE state = ? ORDER BY id", (state,)).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            draft = conn.execute(
-                "SELECT version, body, author, created_at FROM drafts"
-                " WHERE item_id = ? AND version = ?",
-                (d["id"], d["draft_version"]),
-            ).fetchone()
-            d["draft"] = dict(draft) if draft else None
-            out.append(d)
-        return out
-
-
 def open_returns(path: str) -> list[dict[str, Any]]:
     """Items in `revising`, with the latest return instruction and the item's source values."""
     with closing(_connect(path)) as conn:
@@ -126,3 +110,72 @@ def open_returns(path: str) -> list[dict[str, Any]]:
             " WHERE i.state = 'revising' ORDER BY i.id"
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def list_filtered(
+    path: str,
+    state: str | None,
+    source: str | None = None,
+    kind: str | None = None,
+    created_after: str | None = None,
+) -> list[dict[str, Any]]:
+    """Items for their maker (archived or not), oldest first, each with its current draft."""
+    where, args = ["1"], []
+    for column, value in (("state", state), ("source", source), ("kind", kind)):
+        if value is not None:
+            where.append(f"{column} = ?")
+            args.append(value)
+    if created_after is not None:
+        where.append("created_at > ?")
+        args.append(created_after)
+    sql = "SELECT * FROM items WHERE " + " AND ".join(where) + " ORDER BY id"  # noqa: S608
+    with closing(_connect(path)) as conn:
+        out = []
+        for r in conn.execute(sql, args).fetchall():
+            d = dict(r)
+            draft = conn.execute(
+                "SELECT version, body, author, created_at FROM drafts"
+                " WHERE item_id = ? AND version = ?",
+                (d["id"], d["draft_version"]),
+            ).fetchone()
+            d["draft"] = dict(draft) if draft else None
+            out.append(d)
+        return out
+
+
+# --- what 澪 (Muse) may read: the items that are not archived
+
+MUSE_LIST_FIELDS = ("id", "kind", "state", "title", "source", "created_at", "updated_at")
+
+
+def muse_list(path: str) -> dict[str, Any]:
+    data = list_items(path, None, None)
+    return {
+        "items": [{k: item[k] for k in MUSE_LIST_FIELDS} for item in data["items"]],
+        "awaiting_go_count": data["awaiting_go_count"],
+        "unread_count": data["unread_count"],
+    }
+
+
+def muse_item(path: str, item_id: int) -> dict[str, Any]:
+    item = get_item(path, item_id)
+    if item["archived_at"] is not None:
+        raise NotFound(item_id)
+    return {
+        **{k: item[k] for k in MUSE_LIST_FIELDS},
+        "body": item["body"],
+        "draft": item["draft"]["body"] if item["draft"] else None,
+        "draft_version": item["draft_version"],
+        "events": [
+            {"type": e["type"], "actor": e["actor"], "created_at": e["created_at"]}
+            for e in item["events"]
+        ],
+    }
+
+
+def count_recent(path: str, source: str, after: str) -> int:
+    with closing(_connect(path)) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM items WHERE source = ? AND created_at > ?", (source, after)
+        ).fetchone()
+    return int(row[0])

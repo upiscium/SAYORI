@@ -68,7 +68,8 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/items/{item_id}/notified`：通知を送ったことを `events` に残す（`type=notified`・`actor=sayori`）。すでにあれば足さない。応答は `{"first": true|false, "item": <項目>}`。`state` と `updated_at` は変えない。項目の種類を問わない。
 - `GET /internal/returns?state=open`：`revising` の項目を、`item_id` の昇順で返す。各行は `item_id`・`title`・`body`・`base_version`（今の下書きの版）・`instruction`（最新の差し戻しの指示）・`returned_at`（その差し戻しの時刻）・`draft`（今の下書きの本文）と、項目の値そのままの `dedupe_key`・`source`・`source_ref`（`dedupe_key` と `source_ref` は、無ければ `null`）。
 - `POST /internal/items/{item_id}/revisions`：`base_version`・`body`。
-- `GET /internal/items?state=go_given`
+- `GET /internal/items`：項目を `id` の昇順で返す（各行に今の下書き。アーカイブ済みも含む）。パラメータなしは、GO が出た項目（`state=go_given`）。`state`（`go_given`・`awaiting_go`・`any`＝絞らない）、`source`、`kind`、`created_after`（時間帯つきの時刻。それより後に作られた項目）で絞れる。
+- `GET /internal/items/{item_id}`：項目 1 件を、`GET /api/items/{item_id}` と同じ形で返す。無ければ 404。
 - `POST /internal/items/{item_id}/sent`
 - `POST /internal/items/{item_id}/send-failed`
 
@@ -76,10 +77,16 @@ uv run python -m sayori_inbox.passphrase
 
 時刻はエポック秒。期限までに返事が無い依頼は、状態が `expired` と読め、返事を受け付けない。依頼と返事は 30 日で消える。
 
-- `POST /internal/muse/jobs`：依頼を置く（201）。`kind`（英小文字で始まる 40 字以内の英小文字・数字・`_`）、`request`（JSON のオブジェクト、64 KiB まで。超えると 413）、`ttl_seconds`（任意。60〜3600、既定 900）。応答は依頼（`ref`・`kind`・`state`・`answer`・`created_at`・`taken_at`・`answered_at`・`expires_at`）。`ref` は依頼ごとの乱数。
+- `POST /internal/muse/jobs`：依頼を置く（201）。`kind`（英小文字で始まる 40 字以内の英小文字・数字・`_`）、`request`（JSON のオブジェクト、64 KiB まで。超えると 413）、`ttl_seconds`（任意。60〜3600、既定 900）。`item_id`（任意。対象の項目。無い項目は 404）を付けると、その項目の同じ `kind` の依頼がまだ開いている（返事が無く、期限内）間は、新しく作らずにその依頼を返す（同じ作業を 澪 に二度頼まない）。応答は依頼（`ref`・`kind`・`state`・`answer`・`item_id`・`created_at`・`taken_at`・`answered_at`・`expires_at`）。`ref` は依頼ごとの乱数。
 - `GET /internal/muse/jobs/{ref}`：依頼の状態（`pending`・`taken`・`answered`・`expired`）と返事。無ければ 404。
 - `POST /muse/jobs/take`：待っている依頼を古い順に最大 10 件返し、`taken` にする（同じ依頼は 1 回だけ渡す）。各行は `ref`・`kind`・`request`・`expires_at`。
 - `POST /muse/jobs/{ref}/answer`：`answer`（JSON のオブジェクト）。204。返事は 1 回だけ（2 回目は 409）。期限切れは 409。無い `ref` は 404。
+
+- `POST /muse/items`：澪 が項目を入れる。`kind`、`title`（200 字まで）、`body`（20000 字まで）、GO 待ちのときだけ `draft`、任意で `dedupe_key`（英数字と `._:-`、100 字まで。保存のときに `muse:` が前に付く）と `source_ref`（`https://` で始まるもの）。`source` は必ず `muse` になり、指定はできない。応答は `id`・`kind`・`state`・`created`（201。同じ `dedupe_key` があれば 200 で、作らない）。24 時間に 50 件まで（超えると 429）。
+- `GET /muse/items`：アーカイブしていない項目の一覧（`id`・`kind`・`state`・`title`・`source`・`created_at`・`updated_at`）と、`awaiting_go_count`・`unread_count`。
+- `GET /muse/items/{item_id}`：項目 1 件。一覧の値に加えて `body`・`draft`（今の下書きの本文）・`draft_version`・`events`（`type`・`actor`・`created_at` だけ）。アーカイブ済み・無い項目は 404。
+
+澪 用の鍵でできる変更は、項目を入れることと、依頼に返事を届けることだけ。GO・閉じる・直す・アーカイブの経路は `/muse/*` に無い。
 
 `/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身はログに書かない。
 

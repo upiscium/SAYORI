@@ -31,6 +31,21 @@ class FakeSayori:
             def log_message(self, *args) -> None:
                 pass
 
+            def do_GET(self) -> None:
+                fake.requests.append(
+                    {
+                        "method": "GET",
+                        "path": self.path,
+                        "json": None,
+                        "authorization": self.headers.get("Authorization"),
+                    }
+                )
+                data = json.dumps({"items": [], "path": self.path}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
             def do_POST(self) -> None:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 fake.requests.append(
@@ -40,6 +55,13 @@ class FakeSayori:
                         "json": json.loads(raw),
                     }
                 )
+                if fake.status == 200 and self.path == "/muse/items":
+                    data = json.dumps({"id": 7, "created": True}).encode()
+                    self.send_response(201)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if fake.status != 200:
                     self.send_response(fake.status)
                     self.send_header("Location", "http://127.0.0.1:1/elsewhere")
@@ -110,6 +132,30 @@ class ClientTest(unittest.TestCase):
         (request,) = self.sayori.requests
         self.assertEqual(request["path"], f"/muse/jobs/{REF}/answer")
         self.assertEqual(request["json"], {"answer": {"ok": True}})
+
+    def test_put_item_sends_the_object_and_prints_the_id(self) -> None:
+        item = {"kind": "notice", "title": "調べた結果", "body": "本文"}
+        done = self.run_client("put-item", "--file", self.answer_file(item))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(json.loads(done.stdout), {"id": 7, "created": True})
+        (request,) = self.sayori.requests
+        self.assertEqual((request["path"], request["json"]), ("/muse/items", item))
+
+    def test_the_inbox_is_read_with_get(self) -> None:
+        listed = self.run_client("list-items")
+        one = self.run_client("get-item", "--id", "12")
+        self.assertEqual((listed.returncode, one.returncode), (0, 0))
+        self.assertEqual(json.loads(one.stdout)["path"], "/muse/items/12")
+        self.assertEqual(
+            [(r["method"], r["path"]) for r in self.sayori.requests],
+            [("GET", "/muse/items"), ("GET", "/muse/items/12")],
+        )
+        self.assertEqual(self.sayori.requests[0]["authorization"], f"Bearer {TOKEN}")
+        self.assertNotEqual(self.run_client("get-item", "--id", "0").returncode, 0)
+        self.assertNotEqual(
+            self.run_client("get-item", "--id", "../jobs/take").returncode, 0
+        )
+        self.assertEqual(len(self.sayori.requests), 2)
 
     def test_a_bad_ref_or_answer_is_not_sent(self) -> None:
         cases = [

@@ -10,7 +10,7 @@ import {
   formatTime,
   isInternalEvent,
   sourceLabel,
-  stateLabel,
+  stateLabelOf,
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import styles from "./inbox.module.css";
@@ -167,7 +167,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         <h2 className={styles.title}>{item.title}</h2>
         <p className={styles.meta}>
           <span className={styles.badge} data-state={item.state}>
-            {stateLabel[item.state]}
+            {stateLabelOf(item)}
           </span>
           {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
           {item.source_ref?.startsWith("https://") && (
@@ -406,7 +406,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                 <p className={styles.eventHead}>
                   <time dateTime={event.created_at}>{formatTime(event.created_at)}</time>
                   <span>
-                    {event.actor === "human" ? "本人" : "SAYORI"}：{describeEvent(event)}
+                    {event.actor === "human" ? "本人" : "SAYORI"}：{describeEvent(event, item.source)}
                     {event.draft_version !== null && `（第 ${event.draft_version} 版）`}
                   </span>
                 </p>

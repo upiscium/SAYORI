@@ -8,7 +8,7 @@ a rewrite, and has GO been given to something? Only then is a model started.
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import claude_cli, gmail_draft, reply
+from . import claude_cli, gmail_draft, muse, muse_work, reply
 from .claude_cli import ClaudeError
 from .commands import Context
 from .inbox import InboxError
@@ -34,22 +34,53 @@ Sleep = Callable[[float], None]
 
 def work(ctx: Context, env: Mapping[str, str], sleep: Sleep | None = None) -> int:
     """One round. Returns 0 when everything that was tried worked (or nothing was waiting)."""
+    # 澪's items are looked after only when she has the connector (docs/muse/DESIGN.md).
+    way = muse.from_env(env)
+    if way is not None and not way.connector:
+        way = None
+    ok = True
     try:
         returns = ctx.inbox.open_returns()
         waiting = ctx.inbox.go_given()
+        if way is not None:
+            ok &= muse_work.notify_new(ctx)
     except InboxError as exc:
         print(f"work: inbox failed ({exc})", file=ctx.err)
         return 1
     if not returns and not waiting:
-        return 0  # the usual round: nothing to do, nothing printed, no model started
+        return 0 if ok else 1  # the usual round: nothing to do, no model started
     retry = {"sleep": sleep} if sleep else {}
-    style = reply.load_style(reply.self_dir(env)) if returns else ""
-    ok = True
+    own_returns = [row for row in returns if not muse_work.is_hers(row)]
+    style = reply.load_style(reply.self_dir(env)) if own_returns else ""
     for row in returns:
-        ok &= _rewrite(row, ctx, env, style, retry)
+        if not muse_work.is_hers(row):
+            ok &= _rewrite(row, ctx, env, style, retry)
+        elif way is not None:
+            ok &= muse_work.rewrite(row, ctx, way)
     for item in waiting:
-        ok &= _put_out(item, ctx, env, retry)
+        if not muse_work.is_hers(item):
+            ok &= _put_out(item, ctx, env, retry)
+        elif way is not None:
+            ok &= muse_work.put_out(item, ctx, way)
+        else:
+            ok &= _no_way(item, ctx)
     return 0 if ok else 1
+
+
+NO_WAY = (
+    "澪 に繋ぐ設定がありません（SAYORI_MUSE_CONNECTOR）。"
+    "設定してから、もう一度 GO を出してください。"
+)
+
+
+def _no_way(item: dict[str, Any], ctx: Context) -> bool:
+    """An item of 澪's got GO, but this runner has no way to her: say so on the item."""
+    try:
+        if isinstance(item.get("id"), int):
+            ctx.inbox.mark_send_failed(item["id"], NO_WAY)
+    except InboxError as exc:
+        print(f"work: inbox failed for item {item.get('id')} ({exc})", file=ctx.err)
+    return False
 
 
 def _events_since(item: dict[str, Any], kind: str) -> list[dict[str, Any]]:
