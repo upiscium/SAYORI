@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TextIO
 
-from . import commands, github, gmail_triage, muse, slack, urgent, work
+from . import commands, github, gmail_triage, muse, muse_work, slack, urgent, work
 from .collect import Collectors
 from .config import Config, ConfigError, load
 from .inbox import InboxClient
@@ -45,6 +45,8 @@ def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
     way = muse.from_env(env)
     if way is not None:
         collectors["slack"] = slack.collector(way, env, inbox=InboxClient(config))
+        if way.connector:
+            collectors["muse"] = muse_work.collector(InboxClient(config))
     return collectors
 
 

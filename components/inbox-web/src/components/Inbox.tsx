@@ -10,7 +10,7 @@ import {
   type ItemList,
   type ItemSummary,
 } from "@/lib/api";
-import { formatTime, kindLabel, sourceLabel, stateLabel } from "@/lib/labels";
+import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import styles from "./inbox.module.css";
@@ -262,7 +262,7 @@ export function Inbox() {
                 <span className={styles.rowTitle}>{item.title}</span>
                 <span className={styles.rowMeta}>
                   <span className={styles.badge} data-state={item.state}>
-                    {item.kind === "notice" ? kindLabel.notice : stateLabel[item.state]}
+                    {item.kind === "notice" ? kindLabel.notice : stateLabelOf(item)}
                   </span>
                   {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
                 </span>

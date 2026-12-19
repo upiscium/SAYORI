@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS items (
     state TEXT NOT NULL,
     title TEXT NOT NULL,
     source TEXT NOT NULL CHECK (source IN
-        ('gmail', 'github', 'slack', 'discord', 'sayori', 'manual')),
+        ('gmail', 'github', 'slack', 'discord', 'sayori', 'manual', 'muse')),
     source_ref TEXT,
     body TEXT NOT NULL,
     draft_version INTEGER,
@@ -117,6 +117,45 @@ def _widen_event_types(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE events_new RENAME TO events")
 
 
+def _items_table_sql() -> str:
+    start = SCHEMA.index("CREATE TABLE IF NOT EXISTS items")
+    return SCHEMA[start : SCHEMA.index(";", start)]
+
+
+def _sources(table_sql: str) -> set[str]:
+    """The values the CHECK on `items.source` allows, read from a CREATE TABLE text."""
+    found = re.search(r"\bsource\s+IN\s*\(([^)]*)\)", table_sql, re.IGNORECASE)
+    return set(re.findall(r"'([^']*)'", found.group(1))) if found else set()
+
+
+def _widen_sources(conn: sqlite3.Connection) -> None:
+    """Rebuild `items` when the file's CHECK on `source` lacks a source that SCHEMA has now.
+
+    Same way as `_widen_event_types`: the rows are copied with their ids, so the drafts, events
+    and jobs that point at them stay right. Called after `_add_archived_at`.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
+    ).fetchone()
+    if row is None or _sources(_items_table_sql()) <= _sources(row[0]):
+        return
+    columns = (
+        "id, kind, state, title, source, source_ref, body, draft_version, dedupe_key,"
+        " created_at, updated_at, archived_at"
+    )
+    conn.execute("DROP TABLE IF EXISTS items_new")
+    conn.execute(
+        _items_table_sql().replace("CREATE TABLE IF NOT EXISTS items", "CREATE TABLE items_new")
+    )
+    conn.execute(f"INSERT INTO items_new ({columns}) SELECT {columns} FROM items ORDER BY id")  # noqa: S608
+    last = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'items'").fetchone()
+    conn.execute("DROP TABLE items")
+    conn.execute("ALTER TABLE items_new RENAME TO items")
+    if last is not None:
+        # Keep the counter, so an id is never given twice even if the newest rows were removed.
+        conn.execute("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'items'", last)
+
+
 def _add_archived_at(conn: sqlite3.Connection) -> None:
     """Add `items.archived_at` (NULL for every row) to a file made before archiving."""
     columns = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
@@ -130,6 +169,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     try:
         _widen_event_types(conn)
         _add_archived_at(conn)
+        _widen_sources(conn)
     except BaseException:
         conn.execute("ROLLBACK")
         raise

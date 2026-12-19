@@ -39,6 +39,7 @@ def _view(row: Any, now: float) -> dict[str, Any]:
         "kind": row["kind"],
         "state": _state(row, now),
         "answer": json.loads(row["answer"]) if row["answer"] is not None else None,
+        "item_id": row["item_id"],
         "created_at": row["created_at"],
         "taken_at": row["taken_at"],
         "answered_at": row["answered_at"],
@@ -47,18 +48,36 @@ def _view(row: Any, now: float) -> dict[str, Any]:
 
 
 def create(
-    path: str, now: float, kind: str, request: dict[str, Any], ttl: int = DEFAULT_TTL
+    path: str,
+    now: float,
+    kind: str,
+    request: dict[str, Any],
+    ttl: int = DEFAULT_TTL,
+    item_id: int | None = None,
 ) -> dict[str, Any]:
+    """Put one job. With `item_id`: while a job of this kind for this item is still open
+    (not answered, not expired), that job is returned instead of a second one, so a step that
+    is tried again cannot make 澪 do the same thing twice."""
     text = json.dumps(request, ensure_ascii=False)
     if len(text.encode("utf-8")) > MAX_REQUEST_BYTES:
         raise TooLarge
     ref = secrets.token_hex(16)
     with transaction(path) as conn:
         conn.execute("DELETE FROM jobs WHERE created_at < ?", (now - KEEP_SECONDS,))
+        if item_id is not None:
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                raise NotFound
+            open_job = conn.execute(
+                "SELECT * FROM jobs WHERE item_id = ? AND kind = ? AND state != 'answered'"
+                " AND expires_at > ? ORDER BY id DESC LIMIT 1",
+                (item_id, kind, now),
+            ).fetchone()
+            if open_job is not None:
+                return _view(open_job, now)
         conn.execute(
-            "INSERT INTO jobs (ref, kind, request, state, created_at, expires_at)"
-            " VALUES (?, ?, ?, 'pending', ?, ?)",
-            (ref, kind, text, now, now + ttl),
+            "INSERT INTO jobs (ref, kind, request, state, item_id, created_at, expires_at)"
+            " VALUES (?, ?, ?, 'pending', ?, ?, ?)",
+            (ref, kind, text, item_id, now, now + ttl),
         )
         row = conn.execute("SELECT * FROM jobs WHERE ref = ?", (ref,)).fetchone()
     return _view(row, now)

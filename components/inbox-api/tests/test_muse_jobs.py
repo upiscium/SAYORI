@@ -229,3 +229,26 @@ def test_an_older_file_gets_the_jobs_table(db_path, clock, monkeypatch):
     monkeypatch.setenv("SAYORI_MUSE_TOKEN", MUSE_TOKEN)
     c = TestClient(create_app(db_path, clock=clock))
     assert put(c)["state"] == "pending"
+
+
+def test_a_job_for_an_item_is_not_put_twice_while_it_is_open(app, clock):
+    item = app.post(
+        "/internal/items",
+        headers=INTERNAL,
+        json={"kind": "notice", "title": "t", "source": "muse", "body": "b"},
+    ).json()["id"]
+    first = put(app, kind="go", item_id=item)
+    assert first["item_id"] == item
+    assert put(app, kind="go", item_id=item)["ref"] == first["ref"]
+    take(app)
+    assert put(app, kind="go", item_id=item)["ref"] == first["ref"]  # taken is still open
+    assert put(app, kind="revise", item_id=item)["ref"] != first["ref"]  # another kind
+    assert answer(app, first["ref"]).status_code == 204
+    second = put(app, kind="go", item_id=item, ttl_seconds=60)
+    assert second["ref"] != first["ref"]  # the first is done: a new GO gets a new job
+    clock.advance(60)
+    assert put(app, kind="go", item_id=item)["ref"] != second["ref"]  # expired: a new one
+    missing = app.post(
+        "/internal/muse/jobs", headers=INTERNAL, json={"kind": "go", "request": {}, "item_id": 9999}
+    )
+    assert missing.status_code == 404

@@ -16,6 +16,14 @@ export const stateLabel: Record<State, string> = {
   closed: "閉じた",
 };
 
+/** 状態の表示。澪 が入れた項目は、出したのが 澪 なので言い方を変える。 */
+export function stateLabelOf(item: { state: State; source: string }): string {
+  if (item.source === "muse" && item.state === "sent") {
+    return "澪 が出した（報告）";
+  }
+  return stateLabel[item.state];
+}
+
 export const sourceLabel: Record<string, string> = {
   gmail: "Gmail",
   github: "GitHub",
@@ -23,6 +31,7 @@ export const sourceLabel: Record<string, string> = {
   discord: "Discord",
   sayori: "SAYORI",
   manual: "手入力",
+  muse: "澪",
 };
 
 const eventLabel: Record<EventType, string> = {
@@ -41,7 +50,10 @@ const eventLabel: Record<EventType, string> = {
   unarchived: "受信箱に戻した",
 };
 
-export function describeEvent(event: ItemEvent): string {
+export function describeEvent(event: ItemEvent, source?: string): string {
+  if (source === "muse" && event.type === "sent") {
+    return "澪 が出した（報告）";
+  }
   if (event.type === "comment" && event.body === "return cancelled") {
     return "差し戻しを取り消した";
   }

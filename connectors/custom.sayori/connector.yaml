@@ -1,6 +1,6 @@
 id: "custom.sayori"
 title: "SAYORI (the user's secretary system)"
-description: "Take the requests that SAYORI (the user's own secretary system on their tailnet) has waiting for you, and deliver your answers. Use it when a message from `sayori` says a request is waiting."
+description: "SAYORI is the user's own secretary system on their tailnet. Take the requests it has waiting for you and deliver your answers (when a message from `sayori` says a request is waiting); put results and drafts that need the user's GO into their inbox; read the inbox to answer what is waiting for them."
 include_in_prompt: true
 require_auth: false
 aliases: ["sayori", "佐頼", "秘書システム", "受信箱"]

@@ -1,5 +1,6 @@
 """HTTP routes."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -8,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from . import jobs, queries, service
 
 Kind = Literal["notice", "approval"]
+Source = Literal["gmail", "github", "slack", "discord", "sayori", "manual", "muse"]
 State = Literal[
     "unread", "read", "awaiting_go", "revising", "go_given", "sent", "send_failed", "closed"
 ]
@@ -38,7 +40,7 @@ class CloseIn(_In):
 class ItemIn(_In):
     kind: Kind
     title: str
-    source: Literal["gmail", "github", "slack", "discord", "sayori", "manual"]
+    source: Source
     source_ref: str | None = None
     body: str
     draft: str | None = None
@@ -67,10 +69,25 @@ class JobIn(_In):
     kind: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
     request: dict[str, Any]
     ttl_seconds: int = Field(default=jobs.DEFAULT_TTL, ge=60, le=3600)
+    item_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
 
 
 class AnswerIn(_In):
     answer: dict[str, Any]
+
+
+MUSE_ITEMS_PER_DAY = 50
+
+
+class MuseItemIn(_In):
+    """What 澪 may put in. She cannot choose the source, and her key gets a prefix."""
+
+    kind: Kind
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(max_length=20000)
+    draft: str | None = Field(default=None, min_length=1, max_length=20000)
+    dedupe_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+    source_ref: str | None = Field(default=None, pattern=r"^https://[^\s]{1,490}$")
 
 
 def _path(request: Request) -> str:
@@ -179,8 +196,22 @@ def revisions(request: Request, item_id: int, body: RevisionIn) -> dict[str, Any
 
 
 @internal.get("/items")
-def go_items(request: Request, state: Literal["go_given"] = "go_given") -> list[dict[str, Any]]:
-    return queries.list_by_state(_path(request), state)
+def maker_items(
+    request: Request,
+    state: Literal["go_given", "awaiting_go", "any"] = "go_given",
+    source: Source | None = None,
+    kind: Kind | None = None,
+    created_after: Annotated[datetime | None, Query()] = None,
+) -> list[dict[str, Any]]:
+    """With no parameters: the items GO was given to. `state=any` drops the state filter."""
+    after = None
+    if created_after is not None:
+        if created_after.tzinfo is None:
+            raise HTTPException(422, "created_after needs a time zone")
+        after = created_after.astimezone(UTC).isoformat(timespec="microseconds")
+    return queries.list_filtered(
+        _path(request), None if state == "any" else state, source, kind, after
+    )
 
 
 @internal.get("/items/latest")
@@ -193,6 +224,11 @@ def latest_item(
 @internal.get("/items/by-key/{dedupe_key}")
 def get_item_by_key(request: Request, dedupe_key: str) -> dict[str, Any]:
     return queries.get_item_by_key(_path(request), dedupe_key)
+
+
+@internal.get("/items/{item_id}")
+def get_item_by_id(request: Request, item_id: int) -> dict[str, Any]:
+    return queries.get_item(_path(request), item_id)
 
 
 @internal.post("/items/{item_id}/notified")
@@ -226,7 +262,12 @@ def send_failed(request: Request, item_id: int, body: DetailIn | None = None) ->
 def create_job(request: Request, body: JobIn) -> dict[str, Any]:
     try:
         return jobs.create(
-            _path(request), request.app.state.clock(), body.kind, body.request, body.ttl_seconds
+            _path(request),
+            request.app.state.clock(),
+            body.kind,
+            body.request,
+            body.ttl_seconds,
+            body.item_id,
         )
     except jobs.TooLarge:
         raise HTTPException(413, "request too large") from None
@@ -246,3 +287,29 @@ def take_jobs(request: Request) -> list[dict[str, Any]]:
 def answer_job(request: Request, ref: str, body: AnswerIn) -> Response:
     jobs.answer(_path(request), request.app.state.clock(), ref, body.answer)
     return Response(status_code=204)
+
+
+@muse.post("/items")
+def muse_create_item(request: Request, body: MuseItemIn, response: Response) -> dict[str, Any]:
+    if (body.kind == "approval") != (body.draft is not None):
+        raise HTTPException(422, "draft is required for approval items only")
+    day_ago = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="microseconds")
+    if queries.count_recent(_path(request), "muse", day_ago) >= MUSE_ITEMS_PER_DAY:
+        raise HTTPException(429, "too many items today")
+    data = body.model_dump() | {"source": "muse", "actor": "sayori"}
+    if body.dedupe_key is not None:
+        data["dedupe_key"] = "muse:" + body.dedupe_key
+    item_id, created = service.create_item(_path(request), data)
+    response.status_code = 201 if created else 200
+    item = queries.get_item(_path(request), item_id)
+    return {"id": item["id"], "kind": item["kind"], "state": item["state"], "created": created}
+
+
+@muse.get("/items")
+def muse_list_items(request: Request) -> dict[str, Any]:
+    return queries.muse_list(_path(request))
+
+
+@muse.get("/items/{item_id}")
+def muse_get_item(request: Request, item_id: int) -> dict[str, Any]:
+    return queries.muse_item(_path(request), item_id)

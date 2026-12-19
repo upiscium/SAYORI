@@ -166,9 +166,27 @@ class InboxClient:
             raise InboxError(f"status {res.status}")
         return bool(self._json(res).get("first"))
 
-    def create_job(self, kind: str, request: dict[str, Any]) -> dict[str, Any]:
-        """Put one job for 澪 (docs/muse/DESIGN.md). Returns the job; its `ref` names it."""
-        res = self._call("POST", "/internal/muse/jobs", {"kind": kind, "request": request})
+    def items(self, **filters: str) -> list[dict[str, Any]]:
+        """Items by `state` (`any` for all), `source`, `kind`, `created_after`."""
+        query = "&".join(f"{name}={quote(value, safe='')}" for name, value in filters.items())
+        return self._list("/internal/items?" + query)
+
+    def get_item(self, item_id: int) -> dict[str, Any]:
+        """One item with its records."""
+        res = self._call("GET", f"/internal/items/{item_id}")
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        return self._item(self._json(res))
+
+    def create_job(
+        self, kind: str, request: dict[str, Any], item_id: int | None = None
+    ) -> dict[str, Any]:
+        """Put one job for 澪 (docs/muse/DESIGN.md). Returns the job; its `ref` names it.
+        With `item_id`, a job of this kind that is still open for the item is returned instead."""
+        payload: dict[str, Any] = {"kind": kind, "request": request}
+        if item_id is not None:
+            payload["item_id"] = item_id
+        res = self._call("POST", "/internal/muse/jobs", payload)
         if res.status != 201:
             raise InboxError(f"status {res.status}")
         return self._job(res)

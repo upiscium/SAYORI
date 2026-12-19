@@ -130,6 +130,32 @@ WAKE_TEXT = (
 )
 
 
+def wake(
+    muse: Muse,
+    ref: str,
+    *,
+    request: Request = transport.request,
+    wall: Callable[[], float] = time.time,
+) -> None:
+    """Tell 澪 that a job waits. The message says only that: what is asked stays inside SAYORI.
+    Raises MuseError(`send_failed`)."""
+    sent_at = datetime.fromtimestamp(wall(), UTC).isoformat(timespec="seconds")
+    body = {
+        "from": "sayori",
+        "via": "connector",
+        "ref": ref,
+        "title": WAKE_TITLE,
+        "text": WAKE_TEXT,
+        "sent_at": sent_at.replace("+00:00", "Z"),
+    }
+    try:
+        res = request("POST", f"{muse.url}/{muse.request_topic}", muse.token, body)
+    except transport.TransportError:
+        raise MuseError("send_failed") from None
+    if res.status != 200:
+        raise MuseError("send_failed")
+
+
 def ask_job(
     inbox: InboxClient,
     muse: Muse,
@@ -151,22 +177,7 @@ def ask_job(
         ref = inbox.create_job(kind, job_request)["ref"]
     except InboxError:
         raise MuseError("inbox_failed") from None
-    sent_at = datetime.fromtimestamp(wall(), UTC).isoformat(timespec="seconds")
-    # The wake-up says only that something waits: what is asked stays inside SAYORI.
-    body = {
-        "from": "sayori",
-        "via": "connector",
-        "ref": ref,
-        "title": WAKE_TITLE,
-        "text": WAKE_TEXT,
-        "sent_at": sent_at.replace("+00:00", "Z"),
-    }
-    try:
-        res = request("POST", f"{muse.url}/{muse.request_topic}", muse.token, body)
-    except transport.TransportError:
-        raise MuseError("send_failed") from None
-    if res.status != 200:
-        raise MuseError("send_failed")
+    wake(muse, ref, request=request, wall=wall)
     deadline = clock() + timeout
     while True:
         sleep(INTERVAL_SECONDS)
