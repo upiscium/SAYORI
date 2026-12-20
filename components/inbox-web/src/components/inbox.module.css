@@ -447,3 +447,24 @@
   display: grid;
   gap: 12px;
 }
+
+
+/* 頼む：一覧の上の 1 行の欄。 */
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.askLine {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.askLine .input {
+  flex: 1;
+  min-width: 0;
+}

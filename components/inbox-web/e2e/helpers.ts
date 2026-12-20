@@ -83,3 +83,19 @@ export async function openItem(page: Page, title: string) {
   await row(page, title).click();
   await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
 }
+
+/** runner として、頼んだ用件に結果を届ける。 */
+export async function deliverResult(
+  request: APIRequestContext,
+  id: number,
+  expectedState: string,
+  outcome: string,
+  text: string,
+  actions: Record<string, unknown>[] = [],
+) {
+  const response = await request.post(`${API_URL}/internal/requests/${id}/results`, {
+    headers: internal,
+    data: { expected_state: expectedState, outcome, text, actions },
+  });
+  expect(response.ok()).toBeTruthy();
+}

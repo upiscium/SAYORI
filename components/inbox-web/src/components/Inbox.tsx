@@ -144,10 +144,25 @@ export function Inbox() {
     }
   };
 
+  // 頼む：書いた用件が 1 つの項目になり、結果は同じ項目に返る。
+  const [askText, setAskText] = useState("");
+  const ask = () =>
+    act(async () => {
+      const made = await api<ItemSummary>("/requests", { method: "POST", json: { text: askText.trim() } });
+      setAskText("");
+      router.push(href(made.id, false));
+      return "受け付けました。";
+    });
+
   const items = list?.items ?? [];
   const readCount = items.filter(
-    (item) => item.state === "read" || item.state === "sent" || item.state === "closed",
+    (item) =>
+      item.state === "read" ||
+      item.state === "sent" ||
+      item.state === "closed" ||
+      (item.kind === "request" && isArchivable(item)),
   ).length;
+  const asking = list?.needs_answer_count ?? 0;
 
   return (
     <div className={styles.shell} data-selected={selected !== null}>
@@ -162,9 +177,44 @@ export function Inbox() {
               ? "読み込み中"
               : showArchived
                 ? `アーカイブ済み ${list.archived_count} 件`
-                : `GO 待ち ${list.awaiting_go_count} 件・未読 ${list.unread_count} 件`}
+                : `GO 待ち ${list.awaiting_go_count} 件・未読 ${list.unread_count} 件` +
+                  (asking > 0 ? `・聞いています ${asking} 件` : "")}
           </p>
         </header>
+
+        {!showArchived && (
+          <form
+            className={styles.ask}
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (askText.trim() !== "" && !busy) void ask();
+            }}
+          >
+            <label htmlFor="ask" className={styles.label}>
+              頼む
+            </label>
+            <span className={styles.askLine}>
+              <input
+                id="ask"
+                className={styles.input}
+                value={askText}
+                maxLength={2000}
+                onChange={(event) => setAskText(event.target.value)}
+                placeholder="例：来週火曜 15 時に歯医者"
+                enterKeyHint="send"
+              />
+              <button
+                type="submit"
+                className={styles.button}
+                data-tone="primary"
+                data-size="small"
+                disabled={busy || askText.trim() === ""}
+              >
+                頼む
+              </button>
+            </span>
+          </form>
+        )}
 
         <div className={styles.toolbar}>
           {showArchived ? (
@@ -256,7 +306,11 @@ export function Inbox() {
                 type="button"
                 className={styles.row}
                 aria-current={item.id === selected ? "true" : undefined}
-                data-attention={item.state === "awaiting_go" || item.state === "unread"}
+                data-attention={
+                  item.state === "awaiting_go" ||
+                  item.state === "unread" ||
+                  item.state === "needs_answer"
+                }
                 onClick={() => router.push(href(item.id))}
               >
                 <span className={styles.rowTitle}>{item.title}</span>

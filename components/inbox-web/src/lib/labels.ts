@@ -3,6 +3,7 @@ import type { EventType, ItemEvent, Kind, State } from "./api";
 export const kindLabel: Record<Kind, string> = {
   notice: "知らせ",
   approval: "GO 待ち",
+  request: "頼んだ用件",
 };
 
 export const stateLabel: Record<State, string> = {
@@ -14,12 +15,21 @@ export const stateLabel: Record<State, string> = {
   sent: "Gmail の下書きに置いた",
   send_failed: "出せなかった",
   closed: "閉じた",
+  requested: "受け付けた",
+  done: "済んだ",
+  failed: "できなかった",
+  needs_answer: "聞いています",
+  undo_requested: "取り消し中",
+  undone: "取り消した",
 };
 
 /** 状態の表示。澪 が入れた項目は、出したのが 澪 なので言い方を変える。 */
-export function stateLabelOf(item: { state: State; source: string }): string {
+export function stateLabelOf(item: { state: State; source: string; kind?: Kind }): string {
   if (item.source === "muse" && item.state === "sent") {
     return "澪 が出した（報告）";
+  }
+  if (item.kind === "request" && item.state === "go_given") {
+    return "GO 済み・実行待ち";
   }
   return stateLabel[item.state];
 }
@@ -48,6 +58,9 @@ const eventLabel: Record<EventType, string> = {
   notified: "通知を送った",
   archived: "アーカイブした",
   unarchived: "受信箱に戻した",
+  asked: "頼んだ",
+  answered: "結果",
+  undo: "取り消しを頼んだ",
 };
 
 export function describeEvent(event: ItemEvent, source?: string): string {
