@@ -15,6 +15,6 @@ SAYORI の判断の正本。KUMIKI ADR-0016 にもとづき、人間（本人）
 | [auto.md](auto.md) | 自動で進めてよい操作 | 操作を実行する前 |
 | [history.md](history.md) | この oracle の更新の履歴 | oracle を直すとき |
 
-- 非公開の条項は、同じ名前の `*.local.md`（例：`criteria.local.md`）にある。commit しない。公開の場（Issue・PR・コメント）には、条項の番号だけを書き、中身を書き写さない。
+- 非公開の条項は、`privates/` の下に、同じ分け方の Markdown（例：`privates/criteria.md`）で置く。`privates/` はディレクトリごと commit しない。引用は `.kumiki/oracle/privates/criteria.md#C2` の形で、公開の場（Issue・PR・コメント）には番号だけを書き、中身を書き写さない。
 - 根拠は `.kumiki/oracle/criteria.md#C3` の形で引用する。版は、`.kumiki/oracle/` を最後に変えた main の commit。
 - 読むのは main の版だけ。PR のブランチの版では判断しない。
