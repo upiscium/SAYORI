@@ -185,7 +185,7 @@ watchdog: sent inbox-unreachable alert
 
 ## Slack（澪 経由）
 
-`SAYORI_MUSE_NTFY_URL` と `SAYORI_MUSE_NTFY_TOKEN` の両方があるときだけ、`digest` は Slack の分を集める。読むのと仕分けるのは 澪（Muse）で、runner は依頼を 1 通送り、返事を最長 7 分待って、形を確かめてからまとめに入れる。Claude は使わない。設計と、ntfy の側で一度だけ行う設定は `docs/slack/DESIGN.md`。
+`SAYORI_MUSE_NTFY_URL` と `SAYORI_MUSE_NTFY_TOKEN` の両方があるときだけ、`digest` は Slack の分を集める。読むのと仕分けるのは 澪（Muse）で、runner は依頼を 1 通送り、返事を最長 13 分待って、形を確かめてからまとめに入れる。Claude は使わない。設計と、ntfy の側で一度だけ行う設定は `docs/slack/DESIGN.md`。
 
 | 変数 | 内容 |
 |---|---|
@@ -194,7 +194,7 @@ watchdog: sent inbox-unreachable alert
 | `SAYORI_MUSE_REQUEST_TOPIC`・`SAYORI_MUSE_REPLY_TOPIC` | トピックの名前（既定 `to-mio`・`from-mio-sayori`） |
 | `SAYORI_SLACK_TRIAGE_FILE` | 個人に合わせた基準のファイル（無ければ `~/.config/sayori/slack.md`。先頭 600 字まで） |
 
-失敗は、標準エラーに決まった語で出る：`send_failed`（依頼を送れない）、`no_reply`（7 分待っても返事が無い）、`reply_malformed`・`reply_invalid`（返事が頼んだ形でない）、`muse_could_not_read`（澪 が読めなかった）。どの場合も、まとめには「Slack を読めませんでした」と出て、ほかの分は届く。
+失敗は、標準エラーに決まった語で出る：`send_failed`（依頼を送れない）、`no_reply`（13 分待っても返事が無い）、`reply_malformed`・`reply_invalid`（返事が頼んだ形でない）、`muse_could_not_read`（澪 が読めなかった）。どの場合も、まとめには「Slack を読めませんでした」と出て、ほかの分は届く。
 
 `SAYORI_MUSE_CONNECTOR=true` のときは、依頼を inbox-api に置き（`/internal/muse/jobs`）、ntfy には中身の無い合図だけを送って、返事を inbox-api から読む（Muse Connector、`docs/muse/DESIGN.md`）。返事の長さの制限が無くなり、返事を届けられるのは 澪 用のトークンを持つ者だけになる。失敗の語に `inbox_failed`（依頼を置けない）が加わる。
 

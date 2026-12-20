@@ -25,7 +25,8 @@ from .inbox import InboxClient, InboxError
 
 DEFAULT_REQUEST_TOPIC = "to-mio"
 DEFAULT_REPLY_TOPIC = "from-mio-sayori"
-TIMEOUT_SECONDS = 420.0
+# Under the 15 minutes a job lives. She usually answers in 2 minutes, at times in 6 to 9.
+TIMEOUT_SECONDS = 780.0
 INTERVAL_SECONDS = 10.0
 # ntfy keeps a message of up to 4096 bytes as text; a longer one is turned into a file.
 MAX_REQUEST_BYTES = 3800
