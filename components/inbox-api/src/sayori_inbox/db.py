@@ -13,7 +13,7 @@ DB_ENV = "SAYORI_INBOX_DB"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK (kind IN ('notice', 'approval')),
+    kind TEXT NOT NULL CHECK (kind IN ('notice', 'approval', 'request')),
     state TEXT NOT NULL,
     title TEXT NOT NULL,
     source TEXT NOT NULL CHECK (source IN
@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     item_id INTEGER NOT NULL REFERENCES items(id),
     type TEXT NOT NULL CHECK (type IN ('created', 'read', 'edited', 'returned', 'revised',
-        'go', 'closed', 'sent', 'send_failed', 'comment', 'notified', 'archived', 'unarchived')),
+        'go', 'closed', 'sent', 'send_failed', 'comment', 'notified', 'archived', 'unarchived',
+        'asked', 'answered', 'undo')),
     actor TEXT NOT NULL CHECK (actor IN ('human', 'sayori')),
     body TEXT,
     draft_version INTEGER,
@@ -61,6 +62,19 @@ CREATE TABLE IF NOT EXISTS jobs (
     taken_at REAL,
     answered_at REAL,
     expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS request_actions (
+    item_id INTEGER NOT NULL REFERENCES items(id),
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN
+        ('calendar_create', 'calendar_update', 'calendar_delete')),
+    target TEXT NOT NULL,
+    "before" TEXT,
+    summary TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('done', 'pending', 'undone', 'cancelled')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (item_id, seq)
 );
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts
@@ -122,14 +136,14 @@ def _items_table_sql() -> str:
     return SCHEMA[start : SCHEMA.index(";", start)]
 
 
-def _sources(table_sql: str) -> set[str]:
-    """The values the CHECK on `items.source` allows, read from a CREATE TABLE text."""
-    found = re.search(r"\bsource\s+IN\s*\(([^)]*)\)", table_sql, re.IGNORECASE)
+def _allowed(table_sql: str, column: str) -> set[str]:
+    """The values the CHECK on `column` allows, read from a CREATE TABLE text."""
+    found = re.search(rf"\b{column}\s+IN\s*\(([^)]*)\)", table_sql, re.IGNORECASE)
     return set(re.findall(r"'([^']*)'", found.group(1))) if found else set()
 
 
-def _widen_sources(conn: sqlite3.Connection) -> None:
-    """Rebuild `items` when the file's CHECK on `source` lacks a source that SCHEMA has now.
+def _widen_items(conn: sqlite3.Connection) -> None:
+    """Rebuild `items` when the file's CHECK on `kind` or `source` lacks a value SCHEMA has now.
 
     Same way as `_widen_event_types`: the rows are copied with their ids, so the drafts, events
     and jobs that point at them stay right. Called after `_add_archived_at`.
@@ -137,7 +151,10 @@ def _widen_sources(conn: sqlite3.Connection) -> None:
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items'"
     ).fetchone()
-    if row is None or _sources(_items_table_sql()) <= _sources(row[0]):
+    if row is None or all(
+        _allowed(_items_table_sql(), column) <= _allowed(row[0], column)
+        for column in ("kind", "source")
+    ):
         return
     columns = (
         "id, kind, state, title, source, source_ref, body, draft_version, dedupe_key,"
@@ -169,7 +186,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     try:
         _widen_event_types(conn)
         _add_archived_at(conn)
-        _widen_sources(conn)
+        _widen_items(conn)
     except BaseException:
         conn.execute("ROLLBACK")
         raise

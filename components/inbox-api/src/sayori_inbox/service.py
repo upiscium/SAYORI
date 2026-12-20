@@ -1,5 +1,6 @@
 """State rules. Every mutation goes through here (one transaction each)."""
 
+import json
 import sqlite3
 from typing import Any
 
@@ -14,9 +15,18 @@ class Conflict(Exception):
     pass
 
 
+class Invalid(Exception):
+    """A result that does not fit the request as it is stored (answered with 422)."""
+
+
 NOTICE_STATES = ("unread", "read")
 # An approval item can be archived only when nothing is left to do or to send.
 ARCHIVABLE_APPROVAL_STATES = ("sent", "closed")
+# A request can be archived only when nothing is left for the runner or the human to do.
+ARCHIVABLE_REQUEST_STATES = ("done", "failed", "undone", "closed")
+# The states a request waits in for the runner. A result is taken only in the one it names.
+REQUEST_OPEN_STATES = ("requested", "go_given", "undo_requested")
+FOLLOWUP_STATES = ("done", "failed", "needs_answer")
 SQLITE_MAX_ID = 2**63 - 1
 
 
@@ -142,6 +152,18 @@ def cancel_return(path: str, item_id: int) -> None:
 
 def give_go(path: str, item_id: int, base_version: int) -> None:
     with transaction(path) as conn:
+        if _get(conn, item_id)["kind"] == "request":
+            _request(conn, item_id, ("awaiting_go",))
+            # GO names the last waiting operation, so it covers exactly what was shown.
+            last = conn.execute(
+                "SELECT MAX(seq) FROM request_actions WHERE item_id = ? AND state = 'pending'",
+                (item_id,),
+            ).fetchone()[0]
+            if last is None or last != base_version:
+                raise Conflict("stale base_version")
+            _set_state(conn, item_id, "go_given")
+            _event(conn, item_id, "go", "human")
+            return
         item = _approval(conn, item_id, ("awaiting_go", "send_failed"))
         _check_version(item, base_version)
         _set_state(conn, item_id, "go_given")
@@ -150,6 +172,12 @@ def give_go(path: str, item_id: int, base_version: int) -> None:
 
 def close_item(path: str, item_id: int, reason: str | None) -> None:
     with transaction(path) as conn:
+        if _get(conn, item_id)["kind"] == "request":
+            _request(conn, item_id, ("awaiting_go",))
+            _move_actions(conn, item_id, "pending", "cancelled")
+            _set_state(conn, item_id, "closed")
+            _event(conn, item_id, "closed", "human", reason)
+            return
         item = _approval(conn, item_id, ("awaiting_go", "revising", "send_failed"))
         _set_state(conn, item_id, "closed")
         _event(conn, item_id, "closed", "human", reason, item["draft_version"])
@@ -212,7 +240,150 @@ def add_comment(path: str, item_id: int, body: str) -> None:
         _event(conn, item_id, "comment", "sayori", body)
 
 
+# --- requests (docs/ask/DESIGN.md)
+
+
+def _request(conn: sqlite3.Connection, item_id: int, states: tuple[str, ...]) -> sqlite3.Row:
+    item = _get(conn, item_id)
+    if item["kind"] != "request":
+        raise Conflict("not a request item")
+    if item["state"] not in states:
+        raise Conflict(f"invalid transition from {item['state']}")
+    if item["archived_at"] is not None:
+        # An archived request stays finished: it is put back before it is taken up again.
+        raise Conflict("archived")
+    return item
+
+
+def _move_actions(conn: sqlite3.Connection, item_id: int, old: str, new: str) -> None:
+    conn.execute(
+        "UPDATE request_actions SET state = ?, updated_at = ? WHERE item_id = ? AND state = ?",
+        (new, now(), item_id, old),
+    )
+
+
+def _before(action: dict[str, Any]) -> str | None:
+    before = action.get("before")
+    return None if before is None else json.dumps(before, ensure_ascii=False)
+
+
+def _add_actions(
+    conn: sqlite3.Connection, item_id: int, actions: list[dict[str, Any]], state: str
+) -> None:
+    seq = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) FROM request_actions WHERE item_id = ?", (item_id,)
+    ).fetchone()[0]
+    ts = now()
+    for n, action in enumerate(actions, start=seq + 1):
+        conn.execute(
+            'INSERT INTO request_actions (item_id, seq, kind, target, "before", summary, state,'
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (item_id, n, action["kind"], action["target"], _before(action), action["summary"])
+            + (state, ts, ts),
+        )
+
+
+def create_request(path: str, text: str) -> int:
+    """Store what the human asked for. `text` is already trimmed and 1 to 2000 characters."""
+    with transaction(path) as conn:
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO items (kind, state, title, source, body, created_at, updated_at)"
+            " VALUES ('request', 'requested', ?, 'manual', ?, ?, ?)",
+            (text.splitlines()[0][:40], text, ts, ts),
+        )
+        item_id = cur.lastrowid
+        assert item_id is not None
+        _event(conn, item_id, "asked", "human", text)
+        return item_id
+
+
+def add_followup(path: str, item_id: int, text: str) -> None:
+    with transaction(path) as conn:
+        _request(conn, item_id, FOLLOWUP_STATES)
+        _set_state(conn, item_id, "requested")
+        _event(conn, item_id, "asked", "human", text)
+
+
+def request_undo(path: str, item_id: int) -> None:
+    with transaction(path) as conn:
+        _request(conn, item_id, ("done",))
+        done = conn.execute(
+            "SELECT 1 FROM request_actions WHERE item_id = ? AND state = 'done' LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        if done is None:
+            raise Conflict("nothing to undo")
+        _set_state(conn, item_id, "undo_requested")
+        _event(conn, item_id, "undo", "human")
+
+
+def _finish_go(conn: sqlite3.Connection, item_id: int, actions: list[dict[str, Any]]) -> None:
+    """Mark the operations GO was given to as done, with what the runner reports about them."""
+    pending = conn.execute(
+        "SELECT seq, kind FROM request_actions WHERE item_id = ? AND state = 'pending'"
+        " ORDER BY seq",
+        (item_id,),
+    ).fetchall()
+    if actions:
+        # The report must be about the operations the human saw: same number, same kinds.
+        if [a["kind"] for a in actions] != [p["kind"] for p in pending]:
+            raise Invalid("actions do not match the pending ones")
+        for row, action in zip(pending, actions, strict=True):
+            conn.execute(
+                'UPDATE request_actions SET target = ?, "before" = ?, summary = ?'
+                " WHERE item_id = ? AND seq = ?",
+                (action["target"], _before(action), action["summary"], item_id, row["seq"]),
+            )
+    _move_actions(conn, item_id, "pending", "done")
+
+
+def deliver_result(
+    path: str,
+    item_id: int,
+    expected_state: str,
+    outcome: str,
+    text: str,
+    actions: list[dict[str, Any]],
+) -> bool:
+    """Take the runner's result. False when the request is no longer in `expected_state`.
+
+    The route has already refused the pairs of `expected_state` and `outcome` that do not exist.
+    A late result (the human wrote on, or closed) is kept as a comment and changes nothing else.
+    """
+    with transaction(path) as conn:
+        item = _get(conn, item_id)
+        if item["kind"] != "request":
+            raise Conflict("not a request item")
+        if item["state"] != expected_state:
+            _event(conn, item_id, "comment", "sayori", text)
+            return False
+        if expected_state == "requested":
+            if outcome == "needs_go":
+                _add_actions(conn, item_id, actions, "pending")
+                state = "awaiting_go"
+            else:
+                _add_actions(conn, item_id, actions, "done")
+                state = outcome
+        elif expected_state == "go_given":
+            if outcome == "done":
+                _finish_go(conn, item_id, actions)
+            else:
+                _move_actions(conn, item_id, "pending", "cancelled")
+            state = outcome
+        elif outcome == "undone":
+            _move_actions(conn, item_id, "done", "undone")
+            state = "undone"
+        else:
+            state = "done"
+        _set_state(conn, item_id, state)
+        _event(conn, item_id, "answered", "sayori", text)
+        return True
+
+
 def _archivable(item: sqlite3.Row) -> bool:
+    if item["kind"] == "request":
+        return item["state"] in ARCHIVABLE_REQUEST_STATES
     return item["kind"] == "notice" or item["state"] in ARCHIVABLE_APPROVAL_STATES
 
 
@@ -271,14 +442,17 @@ def archive_items(path: str, ids: list[int]) -> dict[str, list[Any]]:
 
 
 def archive_read(path: str) -> list[int]:
-    """Archive every item that is done: read notices, and sent or closed approval items."""
-    marks = ", ".join("?" for _ in ARCHIVABLE_APPROVAL_STATES)
+    """Archive every item that is done: read notices, sent or closed approval items, and
+    requests with nothing left to do."""
+    approval = ", ".join("?" for _ in ARCHIVABLE_APPROVAL_STATES)
+    request = ", ".join("?" for _ in ARCHIVABLE_REQUEST_STATES)
     with transaction(path) as conn:
         rows = conn.execute(
             "SELECT id FROM items WHERE archived_at IS NULL AND ("
             " (kind = 'notice' AND state = 'read')"
-            f" OR (kind = 'approval' AND state IN ({marks}))) ORDER BY id",
-            ARCHIVABLE_APPROVAL_STATES,
+            f" OR (kind = 'approval' AND state IN ({approval}))"
+            f" OR (kind = 'request' AND state IN ({request}))) ORDER BY id",
+            ARCHIVABLE_APPROVAL_STATES + ARCHIVABLE_REQUEST_STATES,
         ).fetchall()
         ids = [r["id"] for r in rows]
         for item_id in ids:

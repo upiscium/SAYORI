@@ -1,10 +1,12 @@
 """Read-only queries."""
 
+import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .service import NotFound
+from .service import REQUEST_OPEN_STATES, NotFound
 
 
 def _connect(path: str) -> sqlite3.Connection:
@@ -32,19 +34,22 @@ def list_items(
     if archived:
         sql += " ORDER BY archived_at DESC, id DESC"
     else:
-        sql += " ORDER BY (state = 'awaiting_go') DESC, created_at DESC, id DESC"
+        sql += " ORDER BY (state IN ('awaiting_go', 'needs_answer')) DESC, created_at DESC, id DESC"
     with closing(_connect(path)) as conn:
         items = [dict(r) for r in conn.execute(sql, args)]
         counts = conn.execute(
             "SELECT"
             " COALESCE(SUM(archived_at IS NULL AND state = 'awaiting_go'), 0) AS a,"
             " COALESCE(SUM(archived_at IS NULL AND state = 'unread'), 0) AS u,"
+            " COALESCE(SUM(archived_at IS NULL AND kind = 'request'"
+            "   AND state = 'needs_answer'), 0) AS n,"
             " COALESCE(SUM(archived_at IS NOT NULL), 0) AS x FROM items"
         ).fetchone()
     return {
         "items": items,
         "awaiting_go_count": counts["a"],
         "unread_count": counts["u"],
+        "needs_answer_count": counts["n"],
         "archived_count": counts["x"],
     }
 
@@ -65,9 +70,52 @@ def get_item(path: str, item_id: int) -> dict[str, Any]:
             " WHERE item_id = ? ORDER BY created_at, id",
             (item_id,),
         ).fetchall()
+        actions = conn.execute(
+            "SELECT seq, kind, summary, state FROM request_actions WHERE item_id = ? ORDER BY seq",
+            (item_id,),
+        ).fetchall()
     item["draft"] = dict(draft) if draft else None
     item["events"] = [dict(e) for e in events]
+    if item["kind"] == "request":
+        # The browser gets what was done, not the target or the old value.
+        item["actions"] = [dict(a) for a in actions]
     return item
+
+
+def open_requests(path: str, older_than_seconds: int | None = None) -> list[dict[str, Any]]:
+    """Requests that wait for the runner, the longest-waiting first, with records and operations.
+
+    With `older_than_seconds`: only the ones not touched for that long (no result came).
+    """
+    marks = ", ".join("?" for _ in REQUEST_OPEN_STATES)
+    sql = f"SELECT * FROM items WHERE kind = 'request' AND state IN ({marks})"  # noqa: S608
+    args: list[Any] = list(REQUEST_OPEN_STATES)
+    if older_than_seconds is not None:
+        limit = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
+        sql += " AND updated_at < ?"
+        args.append(limit.isoformat(timespec="microseconds"))
+    out = []
+    with closing(_connect(path)) as conn:
+        for row in conn.execute(sql + " ORDER BY updated_at, id", args).fetchall():
+            d = dict(row)
+            d["events"] = [
+                dict(e)
+                for e in conn.execute(
+                    "SELECT type, actor, body, draft_version, created_at FROM events"
+                    " WHERE item_id = ? ORDER BY created_at, id",
+                    (d["id"],),
+                )
+            ]
+            d["actions"] = [
+                dict(a) | {"before": None if a["before"] is None else json.loads(a["before"])}
+                for a in conn.execute(
+                    'SELECT seq, kind, target, "before", summary, state, created_at, updated_at'
+                    " FROM request_actions WHERE item_id = ? ORDER BY seq",
+                    (d["id"],),
+                )
+            ]
+            out.append(d)
+    return out
 
 
 def get_item_by_key(path: str, dedupe_key: str) -> dict[str, Any]:
@@ -119,8 +167,12 @@ def list_filtered(
     kind: str | None = None,
     created_after: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Items for their maker (archived or not), oldest first, each with its current draft."""
-    where, args = ["1"], []
+    """Items for their maker (archived or not), oldest first, each with its current draft.
+
+    Requests are left out: they have no draft to send, and the runner reads them through
+    `open_requests`.
+    """
+    where, args = ["kind != 'request'"], []
     for column, value in (("state", state), ("source", source), ("kind", kind)):
         if value is not None:
             where.append(f"{column} = ?")
@@ -149,17 +201,19 @@ MUSE_LIST_FIELDS = ("id", "kind", "state", "title", "source", "created_at", "upd
 
 
 def muse_list(path: str) -> dict[str, Any]:
+    """The list without the requests: what the human asked for is not shown to 澪."""
     data = list_items(path, None, None)
+    items = [item for item in data["items"] if item["kind"] != "request"]
     return {
-        "items": [{k: item[k] for k in MUSE_LIST_FIELDS} for item in data["items"]],
-        "awaiting_go_count": data["awaiting_go_count"],
+        "items": [{k: item[k] for k in MUSE_LIST_FIELDS} for item in items],
+        "awaiting_go_count": sum(item["state"] == "awaiting_go" for item in items),
         "unread_count": data["unread_count"],
     }
 
 
 def muse_item(path: str, item_id: int) -> dict[str, Any]:
     item = get_item(path, item_id)
-    if item["archived_at"] is not None:
+    if item["archived_at"] is not None or item["kind"] == "request":
         raise NotFound(item_id)
     return {
         **{k: item[k] for k in MUSE_LIST_FIELDS},

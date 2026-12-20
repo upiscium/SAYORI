@@ -4,15 +4,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
 
 from . import jobs, queries, service
 
 Kind = Literal["notice", "approval"]
 Source = Literal["gmail", "github", "slack", "discord", "sayori", "manual", "muse"]
+ListKind = Literal["notice", "approval", "request"]
 State = Literal[
-    "unread", "read", "awaiting_go", "revising", "go_given", "sent", "send_failed", "closed"
-]
+    "unread", "read", "awaiting_go", "revising", "go_given", "sent", "send_failed", "closed",
+    "requested", "done", "failed", "needs_answer", "undo_requested", "undone",
+]  # fmt: skip
 
 
 class _In(BaseModel):
@@ -76,6 +78,47 @@ class AnswerIn(_In):
     answer: dict[str, Any]
 
 
+class RequestIn(_In):
+    """What the human asks for: 1 to 2000 characters once the ends are trimmed."""
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class ActionIn(_In):
+    kind: Literal["calendar_create", "calendar_update", "calendar_delete"]
+    target: str = Field(min_length=1, max_length=1000)
+    summary: str = Field(min_length=1, max_length=1000)
+    before: dict[str, Any] | None = None
+
+
+# expected_state -> the outcomes the runner may report in it.
+RESULT_OUTCOMES = {
+    "requested": ("done", "failed", "needs_answer", "needs_go"),
+    "go_given": ("done", "failed"),
+    "undo_requested": ("undone", "undo_failed"),
+}
+# The pairs that may carry operations. `needs_go` must carry at least one.
+RESULT_WITH_ACTIONS = {("requested", "done"), ("requested", "needs_go"), ("go_given", "done")}
+
+
+class ResultIn(_In):
+    expected_state: Literal["requested", "go_given", "undo_requested"]
+    outcome: Literal["done", "failed", "needs_answer", "needs_go", "undone", "undo_failed"]
+    text: str = Field(min_length=1, max_length=4000)
+    actions: list[ActionIn] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def _pair(self) -> "ResultIn":
+        pair = (self.expected_state, self.outcome)
+        if self.outcome not in RESULT_OUTCOMES[self.expected_state]:
+            raise ValueError("outcome does not fit expected_state")
+        if self.actions and pair not in RESULT_WITH_ACTIONS:
+            raise ValueError("this outcome takes no actions")
+        if self.outcome == "needs_go" and not self.actions:
+            raise ValueError("needs_go needs at least one action")
+        return self
+
+
 MUSE_ITEMS_PER_DAY = 50
 
 
@@ -102,7 +145,7 @@ muse = APIRouter(prefix="/muse")
 @browser.get("/items")
 def list_items(
     request: Request,
-    kind: Kind | None = None,
+    kind: ListKind | None = None,
     state: State | None = None,
     archived: bool = False,
 ) -> dict[str, Any]:
@@ -117,6 +160,12 @@ def archive_items(request: Request, body: ArchiveIn) -> dict[str, Any]:
 @browser.post("/items/archive-read")
 def archive_read(request: Request) -> dict[str, Any]:
     return {"archived": service.archive_read(_path(request))}
+
+
+@browser.post("/requests", status_code=201)
+def create_request(request: Request, body: RequestIn) -> dict[str, Any]:
+    item_id = service.create_request(_path(request), body.text)
+    return queries.get_item(_path(request), item_id)
 
 
 @browser.get("/items/{item_id}")
@@ -157,6 +206,18 @@ def go(request: Request, item_id: int, body: GoIn) -> dict[str, Any]:
 @browser.post("/items/{item_id}/close")
 def close(request: Request, item_id: int, body: CloseIn | None = None) -> dict[str, Any]:
     service.close_item(_path(request), item_id, body.reason if body else None)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/followups")
+def followup(request: Request, item_id: int, body: RequestIn) -> dict[str, Any]:
+    service.add_followup(_path(request), item_id, body.text)
+    return queries.get_item(_path(request), item_id)
+
+
+@browser.post("/items/{item_id}/undo")
+def undo(request: Request, item_id: int) -> dict[str, Any]:
+    service.request_undo(_path(request), item_id)
     return queries.get_item(_path(request), item_id)
 
 
@@ -253,6 +314,34 @@ def sent(request: Request, item_id: int, body: DetailIn | None = None) -> dict[s
 def send_failed(request: Request, item_id: int, body: DetailIn | None = None) -> dict[str, Any]:
     service.record_sent(_path(request), item_id, False, body.detail if body else None)
     return queries.get_item(_path(request), item_id)
+
+
+# --- requests: what the human asked for, and what the runner did (docs/ask/DESIGN.md)
+
+
+@internal.get("/requests")
+def open_requests(
+    request: Request,
+    state: Literal["open", "stale"] = "open",
+    older_than_seconds: Annotated[int, Query(ge=60, le=86400)] = 300,
+) -> list[dict[str, Any]]:
+    return queries.open_requests(_path(request), older_than_seconds if state == "stale" else None)
+
+
+@internal.post("/requests/{item_id}/results")
+def request_result(request: Request, item_id: int, body: ResultIn) -> dict[str, Any]:
+    try:
+        applied = service.deliver_result(
+            _path(request),
+            item_id,
+            body.expected_state,
+            body.outcome,
+            body.text,
+            [a.model_dump() for a in body.actions],
+        )
+    except service.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"applied": applied, "item": queries.get_item(_path(request), item_id)}
 
 
 # --- 澪 (Muse): what SAYORI asks of her, and her answers (docs/muse/DESIGN.md)
