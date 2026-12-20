@@ -112,6 +112,9 @@ class Box:
     def go_given(self) -> list[dict[str, Any]]:
         return self.items(state="go_given")
 
+    def open_requests(self) -> list[dict[str, Any]]:
+        return []
+
     def mark_notified(self, item_id: int) -> bool:
         self.event(item_id, "notified")
         return True

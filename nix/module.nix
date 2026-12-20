@@ -175,6 +175,27 @@ in
           SyslogLevel = "notice";
         };
       };
+      # 頼んだ用件に結果が無いときの知らせ（モデルなし）。work が止まっていても動くよう、別の unit にする。
+      sayori-ask-watch = {
+        description = "SAYORI watch for requests without a result";
+        after = [ "sayori.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment = {
+          PYTHONPATH = "${src}/components/runner";
+          PYTHONDONTWRITEBYTECODE = "1";
+        };
+        path = cfg.runnerPath;
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          EnvironmentFile = cfg.envFile;
+          ExecStart = "${pkgs.python313}/bin/python3 -m sayori_runner ask-watch";
+          TimeoutStartSec = "2min";
+          LogLevelMax = "notice";
+          SyslogLevel = "notice";
+        };
+      };
     } // lib.optionalAttrs (cfg.urgentCalendar != null) {
       # 急ぎのメール：朝夕のまとめを待たずに、項目にして通知する。
       sayori-urgent = {
@@ -209,6 +230,16 @@ in
         };
       };
     } // {
+      sayori-ask-watch = {
+        description = "SAYORI watch for requests without a result";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "5min";
+          OnUnitInactiveSec = "5min";
+          AccuracySec = "10s";
+          Unit = "sayori-ask-watch.service";
+        };
+      };
       sayori-work = {
         description = "SAYORI work";
         wantedBy = [ "timers.target" ];

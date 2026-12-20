@@ -8,7 +8,7 @@ a rewrite, and has GO been given to something? Only then is a model started.
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import claude_cli, gmail_draft, muse, muse_work, reply
+from . import ask_work, claude_cli, gmail_draft, muse, muse_work, reply
 from .claude_cli import ClaudeError
 from .commands import Context
 from .inbox import InboxError
@@ -47,6 +47,8 @@ def work(ctx: Context, env: Mapping[str, str], sleep: Sleep | None = None) -> in
     except InboxError as exc:
         print(f"work: inbox failed ({exc})", file=ctx.err)
         return 1
+    # 頼んだ用件 (docs/ask/DESIGN.md): no model is started unless one waits.
+    ok &= ask_work.round_(ctx, env, sleep)
     if not returns and not waiting:
         return 0 if ok else 1  # the usual round: nothing to do, no model started
     retry = {"sleep": sleep} if sleep else {}
