@@ -45,18 +45,21 @@ uv run python -m sayori_inbox.passphrase
 
 ブラウザ向け：
 
-- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`・`state` で絞る（`archived` と併用できる）。応答に `awaiting_go_count`・`unread_count`（どちらも、アーカイブしていない項目だけを数える）と、`archived_count`（アーカイブした項目の数）。
-- `GET /api/items/{item_id}`：本文・現在の下書き・`events`（時刻順）・`archived_at`（アーカイブした時刻。していなければ `null`）。アーカイブした項目も返す。
-- `POST /api/items/{item_id}/archive`：アーカイブする。応答は項目。知らせはどの状態でも、GO 待ちは `sent`・`closed` のときだけ（それ以外は 409）。`state` は変えず、`events` に記録を 1 つ足す（`type=archived`・`actor=human`）。すでにアーカイブ済みなら、何も変えずに 200。
+- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`（`notice`・`approval`・`request`）・`state` で絞る（`archived` と併用できる）。アーカイブしていない項目の並びは、`awaiting_go` と `needs_answer` が上、その下は作った時刻の新しい順。応答に `awaiting_go_count`・`unread_count`・`needs_answer_count`（どれも、アーカイブしていない項目だけを数える。`needs_answer_count` は `needs_answer` の用件の数。`unread_count` に用件は入らない）と、`archived_count`（アーカイブした項目の数）。
+- `GET /api/items/{item_id}`：本文・現在の下書き・`events`（時刻順）・`archived_at`（アーカイブした時刻。していなければ `null`）。アーカイブした項目も返す。用件のときは `actions`（行った操作。`seq`・`kind`・`summary`・`state` だけ）が付く。
+- `POST /api/items/{item_id}/archive`：アーカイブする。応答は項目。知らせはどの状態でも、GO 待ちは `sent`・`closed` のときだけ、用件は `done`・`failed`・`undone`・`closed` のときだけ（それ以外は 409）。`state` は変えず、`events` に記録を 1 つ足す（`type=archived`・`actor=human`）。すでにアーカイブ済みなら、何も変えずに 200。
 - `DELETE /api/items/{item_id}/archive`：元に戻す。応答は項目。`state` は変えず、`events` に記録を 1 つ足す（`type=unarchived`・`actor=human`）。アーカイブしていなければ、何も変えずに 200。
 - `POST /api/items/archive`：`ids`（1〜200 個の整数）。アーカイブできるものをアーカイブする（1 つのトランザクション）。応答は `{"archived": [id…], "skipped": [{"id": …, "reason": "not_found" | "not_archivable"}…]}`。すでにアーカイブ済みのものは、どちらにも入れない。
-- `POST /api/items/archive-read`：アーカイブしていない項目のうち、知らせで `read` のものと、GO 待ちで `sent`・`closed` のものを、すべてアーカイブする（未読の知らせは対象にしない）。応答は `{"archived": [id…]}`。
+- `POST /api/items/archive-read`：アーカイブしていない項目のうち、知らせで `read` のものと、GO 待ちで `sent`・`closed` のものと、用件で `done`・`failed`・`undone`・`closed` のものを、すべてアーカイブする（未読の知らせは対象にしない）。応答は `{"archived": [id…]}`。
 - `POST /api/items/{item_id}/read`
 - `PUT /api/items/{item_id}/draft`：`base_version`・`body`。
 - `POST /api/items/{item_id}/returns`：`base_version`・`instruction`。
 - `DELETE /api/items/{item_id}/returns/current`
-- `POST /api/items/{item_id}/go`：`base_version`。
-- `POST /api/items/{item_id}/close`：`reason` 任意。
+- `POST /api/items/{item_id}/go`：`base_version`。用件では、`awaiting_go` のときだけ受け付け、`base_version` に「`pending` の操作の `seq` の最大値」を送る（違えば 409）。`go_given` になり、記録 `go` が付く。
+- `POST /api/items/{item_id}/close`：`reason` 任意。用件では、`awaiting_go` のときだけ受け付け、`closed` にして `pending` の操作を `cancelled` にする。
+- `POST /api/requests`：頼む。`text`（前後の空白を除いて 1〜2000 字。それ以外は 422）。種類 `request`・状態 `requested`・`source` が `manual`・`body` が `text`・`title` が `text` の最初の行の先頭 40 字の項目を作り、記録 `asked`（`actor=human`、`body` は `text`）を足す。応答は 201 と項目。
+- `POST /api/items/{item_id}/followups`：続きを書く。`text`（同じ長さの決まり）。用件が `done`・`failed`・`needs_answer` のときだけ、`requested` にして記録 `asked` を足す。それ以外の状態・用件でない項目・アーカイブした用件は 409。
+- `POST /api/items/{item_id}/undo`：取り消す。用件が `done` で、`state` が `done` の操作が 1 つ以上あるときだけ、`undo_requested` にして記録 `undo`（`actor=human`）を足す。それ以外（アーカイブした用件を含む）は 409。
 - `POST /api/session`・`DELETE /api/session`：上の「認証」。
 
 項目を作る側向け：
@@ -73,6 +76,24 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/items/{item_id}/sent`
 - `POST /internal/items/{item_id}/send-failed`
 
+`GET /internal/items` は用件を返さない（用件は下の `GET /internal/requests` で読む）。
+
+### 頼んだ用件（設計：`docs/ask/DESIGN.md`）
+
+種類 `request` の項目。状態は `requested`（受け付けた）・`done`・`failed`・`needs_answer`・`awaiting_go`・`go_given`・`undo_requested`・`undone`・`closed`。記録（`events`）の種類に `asked`（本人が書いた文）・`answered`（結果の文）・`undo` がある。用件に対する、読んだ・直接直す・差し戻す・差し戻しの取り消しは 409。
+
+行った操作は表 `request_actions` に持つ：`item_id`・`seq`（用件ごとに 1 から。`(item_id, seq)` は一意）・`kind`（`calendar_create`・`calendar_update`・`calendar_delete`）・`target`（操作した相手）・`before`（変える前の値の JSON。無ければ NULL）・`summary`（人が読む 1 行）・`state`（`done`・`pending`・`undone`・`cancelled`）・`created_at`・`updated_at`。種類も表も無い古いファイルは、起動時に移行する（既存の行は変えない）。
+
+- `GET /internal/requests?state=open`：`requested`・`go_given`・`undo_requested` の用件を、`updated_at` の古い順に返す。各行は、項目の値・`events`・`actions`（`seq`・`kind`・`target`・`before`〔JSON のオブジェクトか `null`〕・`summary`・`state`・`created_at`・`updated_at`）。`state=stale&older_than_seconds=N`（N は 60〜86400、既定 300。範囲の外は 422）は、同じ 3 つの状態のうち、`updated_at` が N 秒より前の用件を、同じ形で返す。
+- `POST /internal/requests/{item_id}/results`：結果を届ける。`expected_state`（`requested`・`go_given`・`undo_requested`）、`outcome`、`text`（1〜4000 字）、`actions`（0〜10 個。各 `kind`・`target`・`summary`〔どちらも 1〜1000 字〕と、任意の `before`〔JSON のオブジェクト〕）。応答は `{"applied": true|false, "item": <項目>}`。用件でない項目は 409、無い項目は 404。
+  - 用件の状態が `expected_state` と違うとき（本人が続きを書いた後に届いた古い結果など）：状態も操作も変えず、記録 `comment`（`actor=sayori`、`body` は `text`）を 1 つ足して、`applied` は `false`。
+  - `expected_state=requested`：`outcome` は `done`（`actions` を `done` で足す）・`failed`・`needs_answer`（どちらも `actions` があれば 422）・`needs_go`（`awaiting_go` にし、`actions` を `pending` で足す。0 個なら 422）。
+  - `expected_state=go_given`：`outcome` は `done`（`pending` の操作を `done` にする。`actions` があれば、`seq` の順に `target`・`before`・`summary` を置き換える。数か `kind` の並びが `pending` の操作と違えば 422）・`failed`（`pending` の操作を `cancelled` にする。`actions` があれば 422）。
+  - `expected_state=undo_requested`：`outcome` は `undone`（`done` の操作を `undone` にする）・`undo_failed`（状態を `done` に戻し、操作は変えない）。どちらも `actions` があれば 422。
+  - 上に無い組み合わせは 422。受け付けたら、記録 `answered`（`actor=sayori`、`body` は `text`）を足し、`applied` は `true`。
+
+用件の文・結果の文は、ログに書かない。
+
 ### 澪（Muse）への依頼と返事（設計：`docs/muse/DESIGN.md`）
 
 時刻はエポック秒。期限までに返事が無い依頼は、状態が `expired` と読め、返事を受け付けない。依頼と返事は 30 日で消える。
@@ -85,6 +106,8 @@ uv run python -m sayori_inbox.passphrase
 - `POST /muse/items`：澪 が項目を入れる。`kind`、`title`（200 字まで）、`body`（20000 字まで）、GO 待ちのときだけ `draft`、任意で `dedupe_key`（英数字と `._:-`、100 字まで。保存のときに `muse:` が前に付く）と `source_ref`（`https://` で始まるもの）。`source` は必ず `muse` になり、指定はできない。応答は `id`・`kind`・`state`・`created`（201。同じ `dedupe_key` があれば 200 で、作らない）。24 時間に 50 件まで（超えると 429）。
 - `GET /muse/items`：アーカイブしていない項目の一覧（`id`・`kind`・`state`・`title`・`source`・`created_at`・`updated_at`）と、`awaiting_go_count`・`unread_count`。
 - `GET /muse/items/{item_id}`：項目 1 件。一覧の値に加えて `body`・`draft`（今の下書きの本文）・`draft_version`・`events`（`type`・`actor`・`created_at` だけ）。アーカイブ済み・無い項目は 404。
+
+用件（`request`）は `/muse/*` に出さない（一覧に入れず、1 件は 404。`awaiting_go_count` にも数えない）。用件を作る・進める経路も `/muse/*` に無い。
 
 澪 用の鍵でできる変更は、項目を入れることと、依頼に返事を届けることだけ。GO・閉じる・直す・アーカイブの経路は `/muse/*` に無い。
 

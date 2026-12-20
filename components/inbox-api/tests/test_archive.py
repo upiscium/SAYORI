@@ -182,6 +182,7 @@ def test_empty_list_has_zero_counts(client):
         "items": [],
         "awaiting_go_count": 0,
         "unread_count": 0,
+        "needs_answer_count": 0,
         "archived_count": 0,
     }
 
