@@ -8,6 +8,8 @@ const inboxApiUrl = process.env.INBOX_API_URL ?? "http://inbox-api:8400";
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  // 開発時の左下の印は出さない（一覧の下のほうの行に重なって、押せなくなる）。
+  devIndicators: false,
   cacheComponents: true,
   partialPrefetching: true,
   async rewrites() {
