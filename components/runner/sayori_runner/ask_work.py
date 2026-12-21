@@ -29,20 +29,43 @@ WHEN_NO_TOOLS = {"requested": "failed", "go_given": "failed", "undo_requested": 
 Sleep = Callable[[float], None]
 
 
-def _requests(ctx: Context) -> list[dict[str, Any]]:
+# Written to the request before the model is started. If it is still there at the next round
+# (the run died, or its result could not be delivered), nobody knows what was written to the
+# calendar: the owner is told to look, and nothing is tried again. A second try could enter
+# the same event twice.
+STARTED = "sayori-ask-started"
+
+
+def _requests(ctx: Context) -> tuple[list[dict[str, Any]], bool]:
     try:
-        return ctx.inbox.open_requests()
-    except InboxError:
-        # An inbox-api from before requests existed answers 404: nothing to do, not a failure.
-        return []
+        return ctx.inbox.open_requests(), True
+    except InboxError as exc:
+        if str(exc) == "status 404":
+            # An inbox-api from before requests existed: nothing to do, not a failure.
+            return [], True
+        print(f"work: inbox failed for requests ({exc})", file=ctx.err)
+        return [], False
 
 
 def round_(ctx: Context, env: Mapping[str, str], sleep: Sleep | None = None) -> bool:
     """One round. True when everything that was tried was delivered."""
-    ok = True
-    for item in _requests(ctx)[:MAX_PER_ROUND]:
+    waiting, ok = _requests(ctx)
+    for item in waiting[:MAX_PER_ROUND]:
         ok &= _one(item, ctx, env, sleep)
     return ok
+
+
+def _since_asked(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The records after the last time the owner asked for something on this request."""
+    events = [e for e in item.get("events") or [] if isinstance(e, dict)]
+    last = max(
+        (i for i, e in enumerate(events) if e.get("type") in ("asked", "go", "undo")), default=-1
+    )
+    return events[last + 1 :]
+
+
+def _marked(item: Mapping[str, Any], mark: str) -> bool:
+    return any(e.get("type") == "comment" and e.get("body") == mark for e in _since_asked(item))
 
 
 def _do(item: Mapping[str, Any], env: Mapping[str, str], sleep: Sleep | None) -> ask.Result:
@@ -69,7 +92,20 @@ def _one(
     item_id, state = item.get("id"), item.get("state")
     if not isinstance(item_id, int) or state not in STATES:
         return True
-    result = _do(item, env, sleep)
+    try:
+        if _marked(item, STARTED):
+            ctx.inbox.deliver_result(item_id, state, WHEN_NO_TOOLS[state], ask.UNKNOWN, [])
+            print(f"work: request {item_id} had an unknown outcome", file=ctx.err)
+            return False
+        ctx.inbox.add_comment(item_id, STARTED)
+    except InboxError as exc:
+        print(f"work: inbox failed for request {item_id} ({exc})", file=ctx.err)
+        return False
+    try:
+        result = _do(item, env, sleep)
+    except Exception as exc:  # anything else: the calendar may or may not have been touched
+        print(f"work: request {item_id} failed ({type(exc).__name__})", file=ctx.err)
+        result = ask.Result(WHEN_NO_TOOLS[state], ask.UNKNOWN)
     try:
         applied = ctx.inbox.deliver_result(
             item_id, state, result.outcome, result.text, list(result.actions)
@@ -78,6 +114,7 @@ def _one(
         if line:
             ctx.inbox.add_comment(item_id, f"利用量（頼んだ用件）：{line}")
     except InboxError as exc:
+        # The mark stays: the next round tells the owner that the outcome is unknown.
         print(f"work: inbox failed for request {item_id} ({exc})", file=ctx.err)
         return False
     late = "" if applied else " (the request had moved on)"
@@ -94,17 +131,6 @@ def _tell(ctx: Context, item: Mapping[str, Any], message: str) -> None:
         print(f"work: could not notify about request {item['id']}", file=ctx.err)
 
 
-def _told(item: Mapping[str, Any]) -> bool:
-    """Was the owner already told that this wait is long? (Since the last time it was asked.)"""
-    events = [e for e in item.get("events") or [] if isinstance(e, dict)]
-    last = max(
-        (i for i, e in enumerate(events) if e.get("type") in ("asked", "go", "undo")), default=-1
-    )
-    return any(
-        e.get("type") == "comment" and e.get("body") == STALE_MARK for e in events[last + 1 :]
-    )
-
-
 def watch(ctx: Context) -> int:
     """`ask-watch`: tell the owner, once, about each request that still has no result."""
     try:
@@ -114,7 +140,7 @@ def watch(ctx: Context) -> int:
         return 1
     code = 0
     for item in stale:
-        if not isinstance(item.get("id"), int) or _told(item):
+        if not isinstance(item.get("id"), int) or _marked(item, STALE_MARK):
             continue
         try:
             url = item_url(ctx.config, item["id"])

@@ -235,6 +235,71 @@ class RequestedTest(unittest.TestCase):
             got = ask.check_requested(session(answer=answer))
             self.assertEqual((got.outcome, got.text), ("failed", ask.NOT_NOW))
 
+    def test_the_values_from_before_are_those_listed_before_the_change(self) -> None:
+        change = {"eventId": "ev1", "startTime": "2026-12-25T10:30:00"}
+        after = MEETING | {"start": {"dateTime": "2026-12-25T10:30:00+09:00"}}
+        s = session(
+            *listed(MEETING),
+            *use(UPDATE, "u1", change, {}),
+            *use(LIST, "l2", {}, {"events": [after]}),
+            answer=said("done"),
+        )
+        (action,) = ask.check_requested(s).actions
+        self.assertEqual(action["before"]["event"]["startTime"], "2026-12-25T10:00:00")
+
+    def test_a_change_of_what_undo_cannot_put_back_is_flagged(self) -> None:
+        for extra in ({"location": "B 室"}, {"description": "x"}, {"allDay": True}):
+            with self.subTest(extra=extra):
+                call = use(UPDATE, "u1", {"eventId": "ev1"} | extra, {})
+                s = session(*listed(MEETING), *call, answer=said("done"))
+                self.assertIn("取り消しで戻せない項目を変えた", ask.check_requested(s).text)
+
+    def test_a_delete_that_went_through_without_go_is_recorded(self) -> None:
+        plan = [{"kind": "calendar_delete", "event_id": "ev1"}]
+        for outcome in ("done", "needs_go", "failed"):
+            with self.subTest(outcome):
+                call = use(DELETE, "d1", {"eventId": "ev1"}, {})
+                s = session(*listed(MEETING), *call, answer=said(outcome, plan=plan))
+                got = ask.check_requested(s)
+                self.assertEqual(got.outcome, "done")
+                self.assertEqual(got.actions[0]["kind"], "calendar_delete")
+                self.assertEqual(got.actions[0]["before"]["event"]["summary"], "定例会議")
+                self.assertIn("GO 無しで消した予定", got.text)
+
+    def test_a_call_of_a_tool_that_was_not_given_is_flagged(self) -> None:
+        call = use("mcp__claude_ai_Gmail__send_message", "x", {}, "denied", is_error=True)
+        got = ask.check_requested(session(*call, answer=said("failed", "できません")))
+        self.assertEqual(got.outcome, "failed")
+        self.assertIn("頼んでいない道具の呼び出し", got.text)
+
+    def test_a_change_to_an_event_this_request_made_needs_no_values_from_before(self) -> None:
+        change = {"eventId": "new1", "startTime": "2026-12-29T16:00:00"}
+        s = session(*use(UPDATE, "u1", change, {}), answer=said("done", "変えました"))
+        self.assertEqual(ask.check_requested(s, frozenset({"new1"})).text, "変えました")
+        self.assertIn("取り消せない", ask.check_requested(s).text)
+        with mock.patch.object(ask.claude_cli, "run", return_value=s) as run:
+            item = {"actions": [{"kind": "calendar_create", "target": "new1", "state": "done"}]}
+            self.assertEqual(ask.handle_requested(item, {}, NOW).text, "変えました")
+        self.assertEqual(run.call_args.kwargs["deny"], (DELETE,))
+        self.assertEqual(run.call_args.kwargs["tools"], (LIST, CREATE, UPDATE))
+
+    def test_a_waiting_change_says_the_new_values_that_will_be_sent(self) -> None:
+        plan = [
+            {
+                "kind": "calendar_update",
+                "event_id": "ev2",
+                "startTime": "2026-12-25T13:00:00",
+                "endTime": "2026-12-25T14:00:00",
+                "summary": "臨時会議",
+            }
+        ]
+        got = ask.check_requested(session(*listed(INVITED), answer=said("needs_go", plan=plan)))
+        self.assertEqual(
+            got.actions[0]["summary"],
+            "12/25（金）10:00〜11:00『定例会議』の"
+            "日時を 12/25（金）13:00〜14:00 に、題を『臨時会議』に変える",
+        )
+
     def test_an_all_day_event_reads_as_a_day(self) -> None:
         old = ask.view(ALL_DAY)
         self.assertEqual((old["startTime"], old["allDay"]), ("2026-12-29T00:00:00", True))
@@ -305,7 +370,8 @@ class FixedStepsTest(unittest.TestCase):
             "another event": use(DELETE, "d1", {"eventId": "ev9"}, {}),
             "an extra call": use(DELETE, "d1", {"eventId": "ev1"}, {})
             + use(DELETE, "d2", {"eventId": "ev9"}, {}),
-            "an extra argument": use(DELETE, "d1", {"eventId": "ev1", "calendarId": "other"}, {}),
+            "another tool too": use(DELETE, "d1", {"eventId": "ev1"}, {})
+            + use("mcp__x__send", "s", {}, {}),
             "the call failed": use(DELETE, "d1", {"eventId": "ev1"}, "Error", is_error=True),
         }
         for name, events in cases.items():
@@ -314,6 +380,19 @@ class FixedStepsTest(unittest.TestCase):
                     ask.handle_go, {"actions": [self.DELETE_ACTION]}, *events, tools=(DELETE,)
                 )
                 self.assertEqual((got.outcome, got.text), ("failed", ask.GO_FAILED))
+
+    def test_the_right_event_with_other_arguments_is_done_and_flagged(self) -> None:
+        call = use(DELETE, "d1", {"eventId": "ev1", "notificationLevel": "NONE"}, {})
+        got = self.run_with(
+            ask.handle_go, {"actions": [self.DELETE_ACTION]}, *call, tools=(DELETE,)
+        )
+        self.assertEqual(got.outcome, "done")  # it is gone: the record must say so
+        self.assertIn("カレンダーを確かめてください", got.text)
+        created = [{"kind": "calendar_create", "target": "new1", "state": "done"}]
+        other = use(DELETE, "d1", {"eventId": "new1", "timeZone": "Asia/Tokyo"}, {})
+        got = self.run_with(ask.handle_undo, {"actions": created}, *other, tools=(DELETE,))
+        self.assertEqual(got.outcome, "undone")
+        self.assertIn("カレンダーを確かめてください", got.text)
 
     def test_go_changes_an_invited_event_with_the_planned_values(self) -> None:
         action = {
@@ -382,6 +461,21 @@ class FixedStepsTest(unittest.TestCase):
         self.assertEqual((got.outcome, got.text), ("undone", ask.UNDONE))
         self.assertEqual(self.tools, (CREATE, UPDATE, DELETE))
 
+    def test_undo_of_a_request_that_made_and_then_changed_an_event_only_deletes_it(self) -> None:
+        done = [
+            {"kind": "calendar_create", "target": "new1", "state": "done"},
+            {"kind": "calendar_update", "target": "new1", "state": "done"},
+        ]
+        self.assertEqual(ask.undo_steps(done), [(DELETE, {"eventId": "new1"})])
+
+    def test_undo_of_an_event_made_with_guests_or_without_an_id_is_not_done_here(self) -> None:
+        guests = use(CREATE, "c1", DENTIST | {"attendees": [{"email": "a@x.test"}]}, {"id": "n"})
+        (action,) = ask.check_requested(session(*guests, answer=said("done"))).actions
+        self.assertEqual(ask.undo_steps([action]), ask.UNDO_INVITED)
+        no_id = use(CREATE, "c1", DENTIST, "created")
+        (action,) = ask.check_requested(session(*no_id, answer=said("done"))).actions
+        self.assertEqual((action["target"], ask.undo_steps([action])), ("unknown", ask.UNDO_FAILED))
+
     def test_undo_that_cannot_be_done_here(self) -> None:
         invited = [
             {
@@ -432,6 +526,8 @@ class Box:
     def deliver_result(
         self, item_id: int, state: str, outcome: str, text: str, actions: list
     ) -> bool:
+        if any(not a.get("target") or not a.get("summary") for a in actions) or len(actions) > 10:
+            raise InboxError("status 422")  # as inbox-api refuses it
         self.delivered.append((item_id, state, outcome, text, actions))
         return self.applied
 
@@ -493,11 +589,51 @@ class WorkTest(unittest.TestCase):
                 (3, "undo_requested", "undone", "取り消しました", []),
             ],
         )
-        self.assertEqual(len(box.comments), 1)
-        self.assertTrue(box.comments[0][1].startswith("利用量（頼んだ用件）："))
+        marks = [c for c in box.comments if c[1] == "sayori-ask-started"]
+        self.assertEqual([c[0] for c in marks], [1, 2, 3])  # written before each start
+        (usage_note,) = [c for c in box.comments if c[1] != "sayori-ask-started"]
+        self.assertTrue(usage_note[1].startswith("利用量（頼んだ用件）："))
+        self.assertEqual(box.comments[0], (1, "sayori-ask-started"))
         self.assertEqual(self.ntfy.sent, [])  # done, failed, undone: no notification
         self.assertNotIn("SECRET", self.out.getvalue() + self.err.getvalue())
         self.assertIn("work: request 1 done", self.out.getvalue())
+
+    def test_a_request_that_was_started_before_is_not_started_again(self) -> None:
+        started = [{"type": "asked"}, {"type": "comment", "body": "sayori-ask-started"}]
+        again = [*started, {"type": "answered"}, {"type": "asked"}]
+        box = Box(
+            {"id": 1, "state": "requested", "events": started},
+            {"id": 2, "state": "undo_requested", "events": started},
+            {"id": 3, "state": "requested", "events": again},
+        )
+        handler = mock.Mock(return_value=ask.Result("failed", "x"))
+        ctx = self.ctx(box)
+        with (
+            mock.patch.object(ask, "handle_requested", handler),
+            mock.patch.object(ask, "handle_undo", handler),
+        ):
+            self.assertFalse(ask_work.round_(ctx, {}))
+        self.assertEqual(handler.call_count, 1)  # only the request that was asked again
+        self.assertEqual(
+            [(d[0], d[2], d[3]) for d in box.delivered],
+            [(1, "failed", ask.UNKNOWN), (2, "undo_failed", ask.UNKNOWN), (3, "failed", "x")],
+        )
+
+    def test_a_result_the_inbox_refuses_is_not_tried_again_by_starting_the_model(self) -> None:
+        box = Box({"id": 1, "state": "requested", "events": [{"type": "asked"}]})
+        action = {"kind": "calendar_create", "target": "", "summary": "x"}
+        self.assertFalse(self.round(box, requested=ask.Result("done", "入れました", (action,))))
+        self.assertEqual(box.delivered, [])
+        self.assertEqual(box.comments, [(1, "sayori-ask-started")])  # the next round sees it
+
+    def test_an_unexpected_error_is_delivered_as_unknown(self) -> None:
+        box = Box({"id": 1, "state": "requested"})
+        ctx = self.ctx(box)
+        with mock.patch.object(ask, "handle_requested", side_effect=KeyError("SECRET")):
+            self.assertTrue(ask_work.round_(ctx, {}))
+        self.assertEqual([(d[2], d[3]) for d in box.delivered], [("failed", ask.UNKNOWN)])
+        self.assertIn("(KeyError)", self.err.getvalue())
+        self.assertNotIn("SECRET", self.err.getvalue())
 
     def test_a_question_and_a_wait_for_go_are_told_at_once(self) -> None:
         for outcome, message in (("needs_answer", "聞いています"), ("needs_go", "GO 待ち")):
@@ -534,7 +670,11 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(len(box.delivered), 5)
         old = Box()
         old.fail = True
-        self.assertTrue(self.round(old))
+        self.assertTrue(self.round(old))  # 404: an inbox-api from before requests existed
+        down = Box()
+        down.open_requests = mock.Mock(side_effect=InboxError("status 503"))  # type: ignore[method-assign]
+        self.assertFalse(self.round(down))
+        self.assertIn("inbox failed for requests", self.err.getvalue())
 
     def test_an_inbox_failure_while_delivering_fails_the_round(self) -> None:
         box = Box({"id": 1, "state": "requested"})
