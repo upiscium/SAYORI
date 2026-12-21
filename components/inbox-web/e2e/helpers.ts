@@ -98,4 +98,6 @@ export async function deliverResult(
     data: { expected_state: expectedState, outcome, text, actions },
   });
   expect(response.ok()).toBeTruthy();
+  // 用件が待っている状態と違うと、結果は記録されるだけで状態が変わらない。試験では、それを失敗にする。
+  expect((await response.json()).applied).toBe(true);
 }
