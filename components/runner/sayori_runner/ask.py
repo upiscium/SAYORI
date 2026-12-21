@@ -504,8 +504,17 @@ def undo_steps(actions: Sequence[Mapping[str, Any]]) -> list[tuple[str, dict[str
         if isinstance(old, dict) and old.get("invited"):
             return UNDO_INVITED
         kind = action.get("kind")
-        if isinstance(before, dict) and before.get("unrestorable") and target not in made:
-            return UNDO_PARTLY
+        if isinstance(before, dict) and target not in made:
+            change = before.get("change")
+            titled = (
+                isinstance(old, dict)
+                and not old.get("summary")
+                and isinstance(change, dict)
+                and "summary" in change
+            )
+            # Also after GO: a title given to an event that had none cannot be taken away.
+            if before.get("unrestorable") or titled:
+                return UNDO_PARTLY
         usable = isinstance(target, str) and target not in ("", NO_ID)
         if kind == "calendar_create" and usable:
             steps.append((DELETE, {"eventId": target}))

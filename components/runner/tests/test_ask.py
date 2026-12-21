@@ -500,6 +500,22 @@ class FixedStepsTest(unittest.TestCase):
         )
         self.assertEqual((got.outcome, got.text, self.prompt), ("undo_failed", ask.UNDO_PARTLY, ""))
 
+    def test_a_title_given_after_go_to_an_event_without_one_cannot_be_undone(self) -> None:
+        bare = MEETING | {"summary": ""}
+        plan = [{"kind": "calendar_update", "event_id": "ev1", "summary": "X"}]
+        asked = ask.check_requested(session(*listed(bare), answer=said("needs_go", plan=plan)))
+        pending = [a | {"state": "pending"} for a in asked.actions]
+        call = use(UPDATE, "u1", {"eventId": "ev1", "summary": "X"}, {})
+        went = self.run_with(ask.handle_go, {"actions": pending}, *call, tools=(UPDATE,))
+        self.assertEqual(went.outcome, "done")
+        done = [a | {"state": "done"} for a in went.actions]
+        self.assertEqual(ask.undo_steps(done), ask.UNDO_PARTLY)
+        got = self.run_with(ask.handle_undo, {"actions": done}, tools=(UPDATE,))
+        self.assertEqual((got.outcome, got.text, self.prompt), ("undo_failed", ask.UNDO_PARTLY, ""))
+        # With a title before, the same path puts it back.
+        titled = [a | {"before": a["before"] | {"event": ask.view(MEETING)}} for a in done]
+        self.assertEqual(ask.undo_steps(titled)[0][1]["summary"], "定例会議")
+
     def test_go_changes_an_invited_event_with_the_planned_values(self) -> None:
         action = {
             "kind": "calendar_update",
