@@ -7,6 +7,7 @@ import re
 import subprocess
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from .collect import Collector, Entry, Result, failed
 
@@ -17,6 +18,12 @@ REASONS = ("review_requested", "mention", "assign")
 PAGE_SIZE = 50  # the most the notifications API gives per page
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# What makes a line a record of an automatic decision: a clause and the oracle's version.
+CLAUSE = re.compile(r"\.kumiki/oracle/[^\s#]+#[A-Za-z]+[0-9]+")
+VERSION = re.compile(r"[（(]oracle [0-9a-f]{7,40}[）)]")
+LINE_CHARS = 200
+MAX_PAGES = 10  # of 100 rows: the search API gives 1000 rows at most
+_API_REPO = re.compile(r"https://api\.github\.com/repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\Z")
 _SUBJECT_PATHS = {"PullRequest": "pull", "Issue": "issues"}
 
 
@@ -196,3 +203,83 @@ def _notifications(gh: str, since: datetime) -> tuple[list[tuple[str | None, Ent
         )
         found.append((about, entry))
     return found, len(threads) > LIMIT
+
+
+def oracle_collector(owner: str, gh: str = "gh") -> Collector:
+    """The collector of the records of automatic decisions (its own source, so that a failure
+    is retried from its own previous time without repeating the rest of GitHub)."""
+    return lambda since: collect_oracle(owner, since, gh)
+
+
+def collect_oracle(owner: str, since: datetime, gh: str = "gh") -> Result:
+    """Lines of comments written by `owner` after `since` that give a clause and an oracle
+    version. They go to `info` only (no single items)."""
+    try:
+        entries, more = _oracle(gh, owner, since)
+    except GhError as exc:
+        return failed(str(exc))
+    note = None
+    if more:
+        note = f"GitHub：自動の判断の記録は {LIMIT} 件までを載せています。ほかにもあります。"
+    return Result(ok=True, info=tuple(entries), note=note)
+
+
+def _pages(gh: str, path: str, *, items: bool) -> Any:
+    """Yield the rows of every page (at most MAX_PAGES) of a list API."""
+    sep = "&" if "?" in path else "?"
+    for page in range(1, MAX_PAGES + 1):
+        data = _gh(gh, "api", f"{path}{sep}per_page=100&page={page}")
+        rows = data.get("items") if items and isinstance(data, dict) else data
+        _shape(isinstance(rows, list))
+        yield from rows
+        if len(rows) < 100:
+            return
+
+
+def _oracle(gh: str, owner: str, since: datetime) -> tuple[list[Entry], bool]:
+    since_utc = since.astimezone(UTC)
+    stamp = since_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    query = f'user:{owner} ".kumiki/oracle" in:comments updated:>={since_utc:%Y-%m-%d}'
+    path = f"search/issues?q={quote(query, safe='')}&sort=updated&order=desc"
+    entries: list[Entry] = []
+    for row in _pages(gh, path, items=True):
+        _shape(isinstance(row, dict))
+        number, api = row.get("number"), row.get("repository_url")
+        match = _API_REPO.match(api) if isinstance(api, str) else None
+        _shape(isinstance(number, int) and not isinstance(number, bool) and match is not None)
+        repo = match.group(1)
+        comments = _pages(gh, f"repos/{repo}/issues/{number}/comments?since={stamp}", items=False)
+        for comment in comments:
+            _shape(isinstance(comment, dict))
+            cid, body, user = comment.get("id"), comment.get("body"), comment.get("user")
+            created, url = comment.get("created_at"), comment.get("html_url")
+            _shape(
+                isinstance(cid, int)
+                and not isinstance(cid, bool)
+                and isinstance(body, str)
+                and isinstance(created, str)
+                and isinstance(url, str)
+            )
+            login = user.get("login") if isinstance(user, dict) else None
+            if not isinstance(login, str) or login.lower() != owner.lower():
+                continue
+            if _time(created) <= since:
+                continue
+            for index, line in enumerate(body.splitlines(), start=1):
+                if not (CLAUSE.search(line) and VERSION.search(line)):
+                    continue
+                text = line.strip()
+                if len(text) > LINE_CHARS:
+                    text = text[: LINE_CHARS - 1] + "…"
+                entries.append(
+                    Entry(
+                        kind="oracle",
+                        headline=f"{repo} #{number}",
+                        title=text,
+                        url=url,
+                        dedupe_key=f"github:oracle:{cid}:{index}",
+                    )
+                )
+                if len(entries) > LIMIT:
+                    return entries[:LIMIT], True
+    return entries, False

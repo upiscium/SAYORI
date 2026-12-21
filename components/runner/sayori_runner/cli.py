@@ -41,6 +41,7 @@ def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
     and Slack through 澪 when the way to her is set."""
     collectors = {
         "github": github.collector(config.github_owner),
+        "github-oracle": github.oracle_collector(config.github_owner),
         "gmail": gmail_triage.collector(env),
     }
     way = muse.from_env(env)

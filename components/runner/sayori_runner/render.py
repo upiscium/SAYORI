@@ -24,6 +24,11 @@ MISSING_PARTS = {
     "slack": "Slack ",
     "muse": "澪 からの知らせ",
 }
+# A source whose missing line is its own sentence.
+MISSING_LINES = {
+    "github-oracle": "> 自動の判断の記録を読めませんでした。その分は、次のまとめに入ります。"
+}
+ORACLE_HEADING = "### 自動で決めたこと"
 NOTHING_NEW = "新しいものはありません。"
 
 _SPECIAL = re.compile(r"([\\`*_\[\]<>#|!])")
@@ -62,6 +67,10 @@ def entry_title(entry: Entry) -> str:
 
 
 def entry_line(entry: Entry) -> str:
+    if entry.kind == "oracle":
+        link = _link(entry.url, "開く")
+        text = f"- {plain(entry.headline)}：{plain(entry.title)}"
+        return f"{text} {link}" if link else text
     mark = KIND_MARKS.get(entry.kind, "**[ほか]**")
     text = f"- {mark} {plain(entry.headline)}：{plain(entry.title)}"
     if entry.kind == "kagari":
@@ -89,7 +98,9 @@ def digest_body(results: Mapping[str, Result]) -> str:
     order = [s for s in SOURCES if s in results] + [s for s in results if s not in SOURCES]
     blocks = []
     missing = [
-        f"> {SOURCE_LABELS.get(s, plain(s))} を読めませんでした。"
+        MISSING_LINES[s]
+        if s in MISSING_LINES
+        else f"> {SOURCE_LABELS.get(s, plain(s))} を読めませんでした。"
         f"{MISSING_PARTS.get(s, plain(s))}の分は、次のまとめに入ります。"
         for s in order
         if not results[s].ok
@@ -110,9 +121,15 @@ def digest_body(results: Mapping[str, Result]) -> str:
         return found
 
     for name, heading in (("action", "要対応"), ("info", "知っておくこと")):
-        lines = [entry_line(e) for result in good for e in getattr(result, name)]
-        if lines:
-            block = f"## {heading}（{len(lines)} 件）\n\n" + "\n".join(lines)
+        entries = [e for result in good for e in getattr(result, name)]
+        lines = [entry_line(e) for e in entries if e.kind != "oracle"]
+        decided = [entry_line(e) for e in entries if e.kind == "oracle"]
+        if entries:
+            block = f"## {heading}（{len(entries)} 件）"
+            if lines:
+                block += "\n\n" + "\n".join(lines)
+            if decided:
+                block += f"\n\n{ORACLE_HEADING}\n\n" + "\n".join(decided)
             for note in notes(name):
                 block += f"\n\n{note}"
             blocks.append(block)

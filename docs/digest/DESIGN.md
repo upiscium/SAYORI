@@ -62,6 +62,7 @@ Epic #1 の使用場面 1〜3 のうち、この Issue が受け持つ部分。
 | 判断待ちの PR | 自分のリポジトリの、open で Draft でない PR | 要対応。merge か close まで、毎回のまとめに載る |
 | KAGARI が止まった Issue | 自分のリポジトリの、`kagari:blocked` が付いた open の Issue | 要対応。ラベルが外れるまで、毎回載る |
 | 自分あての通知 | 未読の通知のうち、理由がレビュー依頼・メンション・割り当てのもの | 要対応。前回の後に届いた分だけ |
+| 自動の判断の記録（KUMIKI ADR-0016 D8、#696 の b-5） | `gh api search/issues` で `user:<owner> ".kumiki/oracle" in:comments updated:>=<前回の日付>` を探し、当たった Issue・PR のコメント（`?since=<前回の時刻>`）のうち、本人のアカウントが前回の後に書いた行で、根拠の条項と oracle の版の両方を含むもの | 知っておくこと（見出し「自動で決めたこと」）。個別の項目は作らない。1 回 100 件まで。収集だけが失敗したら、ほかの GitHub の分は載せ、先頭に「自動の判断の記録を読めませんでした」と書き、その分は次のまとめに入る（先ごとの時刻は `github-oracle` で別に持つ） |
 
 - 「自分のリポジトリ」の持ち主は、設定 `SAYORI_GITHUB_OWNER` で指定する。
 - 個別の項目の `dedupe_key` は `github:pr:<owner>/<repo>#<番号>`・`github:issue:…`・`github:notification:<スレッドの ID>`。項目は最初の 1 回だけ作られる。

@@ -214,6 +214,10 @@ elif argv[:2] == ["search", "issues"]:
     what = "issues"
 elif argv[:1] == ["api"] and argv[1].startswith("notifications?"):
     what = "notifications"
+elif argv[:1] == ["api"] and argv[1].startswith("search/issues?"):
+    what = "oracle_search"
+elif argv[:1] == ["api"] and "/comments?" in argv[1]:
+    what = "oracle_comments"
 else:
     sys.exit(64)
 mode = conf["modes"].get(what, "ok")
@@ -224,6 +228,15 @@ if mode == "sleep":
     time.sleep(30)
 if mode == "garbage":
     print("<html>LEAK-IN-GH-STDOUT")
+    sys.exit(0)
+if what == "oracle_search":
+    print(json.dumps({{"items": conf["oracle_issues"]}}))
+    sys.exit(0)
+if what == "oracle_comments":
+    key = argv[1].split("?")[0].split("/")
+    comments = conf["oracle_comments"].get(key[1] + "/" + key[2] + "#" + key[4], [])
+    page = int(parse_qs(urlsplit(argv[1]).query)["page"][0])
+    print(json.dumps(comments[(page - 1) * 100 : page * 100]))
     sys.exit(0)
 rows = conf[what]
 if not isinstance(rows, list):
@@ -253,6 +266,8 @@ class FakeGh:
         self.prs: list[Any] = []
         self.issues: list[Any] = []
         self.notifications: list[Any] = []
+        self.oracle_issues: list[Any] = []
+        self.oracle_comments: dict[str, list[Any]] = {}  # "owner/repo#number" -> comments
         self.modes: dict[str, str] = {}  # per call: "exit", "sleep" or "garbage"
         self.write()
 
@@ -262,6 +277,8 @@ class FakeGh:
             "prs": self.prs,
             "issues": self.issues,
             "notifications": self.notifications,
+            "oracle_issues": self.oracle_issues,
+            "oracle_comments": self.oracle_comments,
             "modes": self.modes,
         }
         (self.dir / "conf.json").write_text(json.dumps(conf), encoding="utf-8")
@@ -286,6 +303,24 @@ def gh_pr(repo: str, number: int, title: str = "題", **fields: Any) -> dict[str
         "repository": {"name": repo.split("/")[1], "nameWithOwner": repo},
         "isDraft": False,
     } | fields
+
+
+def gh_oracle_issue(repo: str, number: int) -> dict[str, Any]:
+    """One item of `gh api search/issues`."""
+    return {"number": number, "repository_url": f"https://api.github.com/repos/{repo}"}
+
+
+def gh_comment(
+    cid: int, body: str, created_at: str, login: str = "octo", repo: str = "octo/app", n: int = 1
+) -> dict[str, Any]:
+    """One comment of `gh api repos/{owner}/{repo}/issues/{n}/comments`."""
+    return {
+        "id": cid,
+        "body": body,
+        "created_at": created_at,
+        "user": {"login": login},
+        "html_url": f"https://github.com/{repo}/issues/{n}#issuecomment-{cid}",
+    }
 
 
 def gh_issue(repo: str, number: int, title: str = "題") -> dict[str, Any]:

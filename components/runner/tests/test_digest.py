@@ -10,7 +10,16 @@ from sayori_runner import github, render, state
 from sayori_runner.cli import main
 from sayori_runner.collect import Entry, Result, failed, gmail_placeholder
 
-from .fakes import FakeGh, FakeInbox, FakeNtfy, gh_issue, gh_notification, gh_pr
+from .fakes import (
+    FakeGh,
+    FakeInbox,
+    FakeNtfy,
+    gh_comment,
+    gh_issue,
+    gh_notification,
+    gh_oracle_issue,
+    gh_pr,
+)
 
 INBOX_TOKEN = "inbox-token-SECRET-1"
 NTFY_TOKEN = "ntfy-token-SECRET-2"
@@ -172,6 +181,108 @@ class GitHubCollectTest(GhTestCase):
             self.assertIn(label, result.note)
 
 
+KAGARI_LINE = (
+    "kagari-mvi: merged by oracle — .kumiki/oracle/criteria.md#C1（oracle 1a2b3c4）。"
+    "戻すには revert 5d6e7f8。"
+)
+DESIGN_LINE = (
+    "設計セッション：merge した — .kumiki/oracle/criteria.md#C2（oracle 2cae4fe）。"
+    "…戻すには revert 20fbffc6。"
+)
+
+
+class OracleCollectTest(GhTestCase):
+    def collect_oracle(self, since: datetime = SINCE) -> Result:
+        self.gh.write()
+        return github.collect_oracle("octo", since, self.gh.path)
+
+    def put(self, *comments: dict, number: int = 1) -> None:
+        self.gh.oracle_issues = [gh_oracle_issue("octo/app", number)]
+        self.gh.oracle_comments = {f"octo/app#{number}": list(comments)}
+
+    def test_both_example_lines_are_collected_and_the_rest_is_not(self) -> None:
+        self.put(
+            gh_comment(1, KAGARI_LINE, AFTER),
+            gh_comment(2, DESIGN_LINE, AFTER),
+            gh_comment(3, "条項だけ .kumiki/oracle/criteria.md#C1", AFTER),
+            gh_comment(4, "版だけ（oracle 2cae4fe）", AFTER),
+            gh_comment(5, KAGARI_LINE, AFTER, login="someone"),
+            gh_comment(6, KAGARI_LINE, BEFORE),
+            gh_comment(7, KAGARI_LINE, "2026-12-14T09:30:00Z"),  # exactly SINCE
+        )
+        result = self.collect_oracle()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.action, ())
+        self.assertEqual(
+            [(e.dedupe_key, e.headline, e.title, e.url) for e in result.info],
+            [
+                (
+                    "github:oracle:1:1",
+                    "octo/app #1",
+                    KAGARI_LINE,
+                    "https://github.com/octo/app/issues/1#issuecomment-1",
+                ),
+                (
+                    "github:oracle:2:1",
+                    "octo/app #1",
+                    DESIGN_LINE,
+                    "https://github.com/octo/app/issues/1#issuecomment-2",
+                ),
+            ],
+        )
+        self.assertIsNone(result.note)
+
+    def test_the_search_asks_for_the_owner_the_marker_and_the_date(self) -> None:
+        self.collect_oracle()
+        self.assertEqual(len(self.gh.calls), 1)
+        query = self.gh.calls[0][1]
+        self.assertIn("user%3Aocto%20%22.kumiki%2Foracle%22%20in%3Acomments", query)
+        self.assertIn("updated%3A%3E%3D2026-12-14", query)
+        self.put(gh_comment(1, KAGARI_LINE, AFTER))
+        self.collect_oracle()
+        self.assertIn("since=2026-12-14T09:30:00Z", self.gh.calls[-1][1])
+
+    def test_two_lines_in_one_comment_are_two_entries_with_different_keys(self) -> None:
+        body = f"前置き\n{KAGARI_LINE}\n途中\n{DESIGN_LINE}"
+        self.put(gh_comment(9, body, AFTER))
+        keys = [e.dedupe_key for e in self.collect_oracle().info]
+        self.assertEqual(keys, ["github:oracle:9:2", "github:oracle:9:4"])
+
+    def test_a_long_line_is_cut_to_200_characters(self) -> None:
+        line = KAGARI_LINE + "あ" * 300
+        self.put(gh_comment(1, line, AFTER))
+        title = self.collect_oracle().info[0].title
+        self.assertEqual(len(title), 200)
+        self.assertTrue(title.endswith("…"))
+
+    def test_at_most_100_with_a_note(self) -> None:
+        body = "\n".join(KAGARI_LINE for _ in range(100))
+        self.put(gh_comment(1, body, AFTER))
+        result = self.collect_oracle()
+        self.assertEqual(len(result.info), 100)
+        self.assertIsNone(result.note)
+        self.put(gh_comment(1, body, AFTER), gh_comment(2, KAGARI_LINE, AFTER))
+        result = self.collect_oracle()
+        self.assertEqual(len(result.info), 100)
+        self.assertIn("自動の判断の記録", result.note)
+        self.assertIn("100 件", result.note)
+
+    def test_failure_is_a_failed_result(self) -> None:
+        self.put(gh_comment(1, KAGARI_LINE, AFTER))
+        for what in ("oracle_search", "oracle_comments"):
+            with self.subTest(what=what):
+                self.gh.modes = {what: "exit"}
+                self.assertEqual(self.collect_oracle(), failed("gh exited with 1"))
+        self.gh.modes = {}
+        self.assertTrue(self.collect_oracle().ok)
+
+    def test_collect_of_the_rest_of_github_does_not_ask_for_the_records(self) -> None:
+        self.put(gh_comment(1, KAGARI_LINE, AFTER))
+        result = self.collect()
+        self.assertEqual(result.info, ())
+        self.assertFalse(any("search/issues" in c[1] for c in self.gh.calls if c[0] == "api"))
+
+
 class GitHubFailureTest(GhTestCase):
     def test_non_zero_exit_timeout_and_non_json_each_fail(self) -> None:
         self.gh.prs = [gh_pr("octo/app", 12)]
@@ -287,6 +398,58 @@ class RenderTest(unittest.TestCase):
         self.assertLess(body.index("## 知っておくこと"), body.index("ほかに未読があります"))
         body = render.digest_body({"gmail": Result(ok=True, note="ほかに未読があります")})
         self.assertEqual(body, "新しいものはありません。\n\nほかに未読があります\n")
+
+    def test_oracle_records_go_under_their_own_heading_in_info_only(self) -> None:
+        records = tuple(
+            Entry(
+                "oracle",
+                "octo/app #7",
+                "記録 *1*",
+                f"https://github.com/octo/app/issues/7#c{n}",
+                f"github:oracle:{n}:1",
+            )
+            for n in (1, 2)
+        )
+        body = render.digest_body(
+            {
+                "github": Result(ok=True, action=(entry(),)),
+                "github-oracle": Result(ok=True, info=records, note="GitHub：上限"),
+                "gmail": Result(ok=True, info=(entry("mail", 2, headline="差出人"),)),
+            }
+        )
+        action, info = body.split("## 知っておくこと")
+        self.assertNotIn("記録", action)
+        self.assertNotIn("自動で決めたこと", action)
+        self.assertEqual(
+            info,
+            "（3 件）\n\n"
+            "- **[メール]** 差出人：題2 [開く](https://github.com/octo/app/pull/2)\n\n"
+            "### 自動で決めたこと\n\n"
+            "- octo/app \\#7：記録 \\*1\\* [開く](https://github.com/octo/app/issues/7#c1)\n"
+            "- octo/app \\#7：記録 \\*1\\* [開く](https://github.com/octo/app/issues/7#c2)\n\n"
+            "GitHub：上限\n",
+        )
+
+    def test_oracle_failure_is_written_first_and_the_rest_of_github_stays(self) -> None:
+        body = render.digest_body(
+            {
+                "github": Result(ok=True, action=(entry(),)),
+                "github-oracle": failed("gh exited with 1"),
+            }
+        )
+        self.assertTrue(body.startswith("> 自動の判断の記録を読めませんでした。"))
+        self.assertIn("## 要対応（1 件）", body)
+        self.assertNotIn("新しいものはありません", body)
+
+    def test_no_records_leaves_the_digest_as_it_was(self) -> None:
+        with_empty = render.digest_body(
+            {"github": Result(ok=True, action=(entry(),)), "github-oracle": Result(ok=True)}
+        )
+        without = render.digest_body({"github": Result(ok=True, action=(entry(),))})
+        self.assertEqual(with_empty, without)
+        self.assertNotIn("自動で決めたこと", with_empty)
+        nothing = render.digest_body({"github": Result(ok=True), "github-oracle": Result(ok=True)})
+        self.assertEqual(nothing, render.NOTHING_NEW + "\n")
 
     def test_nothing_new(self) -> None:
         body = render.digest_body({"github": Result(ok=True), "gmail": Result(ok=True)})
