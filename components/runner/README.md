@@ -45,9 +45,22 @@ ruff check . && ruff format --check .           # 検査
 | 止まった Issue（`kagari`） | `gh search issues --owner=<持ち主> --state=open --label kagari:blocked`。毎回、全部が要対応 | `github:issue:<owner>/<repo>#<番号>` |
 | 自分あての通知（`notification`） | `gh api notifications?…`（未読）のうち、`reason` が `review_requested`・`mention`・`assign` で、`updated_at` が前回の時刻より後のもの | `github:notification:<スレッドの ID>` |
 
+- 自動の判断の記録は、別の先 `github-oracle`（前回の時刻も別に持つ）として集める。下の「自動の判断の記録」。
 - 通知が、上の一覧にある PR（または Issue）についてのものなら、通知の行は出さない（PR や Issue の行を残す）。
 - それぞれ 100 件まで。超えたら、注記に書く。
 - `gh` が無い、0 以外で終わる、時間切れ、出力が JSON でない（または想定した形でない）ときは、GitHub の結果は「失敗」。
+
+### 自動の判断の記録（`github-oracle`）
+
+oracle にもとづく自動の判断（merge・close・承認など）の記録を、まとめの「知っておくこと」の「自動で決めたこと」に載せる（要対応には載せない。個別の項目は作らない。モデルは使わない）。
+
+- 探し方：`gh api search/issues` で `user:<持ち主> ".kumiki/oracle" in:comments updated:>=<前回の日付>`。当たった Issue・PR ごとに `repos/{owner}/{repo}/issues/{number}/comments?since=<前回の時刻>`。
+- 記録とみなすのは、`SAYORI_GITHUB_OWNER` のアカウントが前回の時刻より後に書いたコメントの行のうち、次の 2 つの正規表現の両方に当たる行だけ。1 つのコメントに複数あれば、それぞれ 1 件。
+  - 根拠の条項：`\.kumiki/oracle/[^\s#]+#[A-Za-z]+[0-9]+`（例：`.kumiki/oracle/criteria.md#C2`）
+  - oracle の版：`[（(]oracle [0-9a-f]{7,40}[）)]`（例：`（oracle 2cae4fe）`）
+- 1 件 1 行：`owner/repo #番号：記録の行（200 字まで。超えたら末尾を …） [開く](コメントへのリンク)`。`dedupe_key` は `github:oracle:<コメントの ID>:<コメントの中の行の番号>`。
+- 1 回に 100 件まで。超えたら、注記に「GitHub：自動の判断の記録は 100 件までを載せています。ほかにもあります。」と書く。
+- 収集だけが失敗したときは、GitHub のほかの分は載せ、先頭に「> 自動の判断の記録を読めませんでした。…」と書く。この先の時刻は進めないので、次のまとめの範囲に入る。
 
 ### まとめの形
 

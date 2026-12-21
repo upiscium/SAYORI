@@ -260,11 +260,13 @@ class WiringTest(unittest.TestCase):
 
     def test_slack_is_collected_only_when_the_way_to_muse_is_set(self) -> None:
         self.assertEqual(
-            list(default_collectors(load(self.ENV, digest=True), self.ENV)), ["github", "gmail"]
+            list(default_collectors(load(self.ENV, digest=True), self.ENV)),
+            ["github", "github-oracle", "gmail"],
         )
         env = self.ENV | {"SAYORI_MUSE_NTFY_URL": "http://n", "SAYORI_MUSE_NTFY_TOKEN": "t"}
         self.assertEqual(
-            list(default_collectors(load(env, digest=True), env)), ["github", "gmail", "slack"]
+            list(default_collectors(load(env, digest=True), env)),
+            ["github", "github-oracle", "gmail", "slack"],
         )
 
 

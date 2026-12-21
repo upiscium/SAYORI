@@ -131,7 +131,7 @@ class DigestTest(RunnerTestCase):
     def test_default_collectors_are_github_and_gmail(self) -> None:
         # Not called here: the defaults would run the real `gh` and the real Claude CLI.
         collectors = default_collectors(load(self.env, digest=True), self.env)
-        self.assertEqual(set(collectors), {"github", "gmail"})
+        self.assertEqual(set(collectors), {"github", "github-oracle", "gmail"})
         self.assertIsNot(collectors["gmail"], gmail_placeholder)
         self.assertEqual(gmail_placeholder(NOW), Result(ok=True, action=(), info=(), usage=None))
 
@@ -552,6 +552,7 @@ class ModuleEntryTest(unittest.TestCase):
             done.stdout.splitlines(),
             [
                 "digest: github ok (1 action, 0 info)",
+                "digest: github-oracle ok (0 action, 0 info)",
                 "digest: gmail ok (0 action, 0 info)",
                 "digest: created 1 items",
                 "digest: created item 13",
