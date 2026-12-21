@@ -35,7 +35,7 @@ CREATE_KEYS = frozenset({"summary", "startTime", "endTime", "allDay", "location"
 # A change made without GO touches only what undoing can put back.
 UPDATE_KEYS = frozenset({"eventId", "summary", "startTime", "endTime"})
 NO_ID = "unknown"  # the calendar's answer did not name the event: it cannot be undone
-CHANGE_KEYS = ("summary", "startTime", "endTime", "allDay", "location")
+CHANGE_KEYS = ("summary", "startTime", "endTime")
 # After these the run did not come back in a readable way: something may have been written.
 UNKNOWN_KINDS = ("timeout", "claude failed", "output is not json", "claude reported an error")
 
@@ -48,10 +48,12 @@ NOT_NOW = "いまは実行できませんでした。少し待ってから、続
 LOOK = "注意：頼んだ形と違う操作がありました。カレンダーを確かめてください（{why}）。"
 NO_TARGET = "消す・変える相手を、カレンダーの記録で確かめられませんでした。もう一度頼んでください。"
 RECURRING = "くり返しの予定は、まだ頼めません。"
-UNDO_INVITED = (
-    "招待つきの予定なので、取り消しは自動では行いません。"
-    "続きの欄に「元に戻して」と書くと、GO 待ちで用意します。"
+UNDO_INVITED = "招待つきの予定なので、取り消しは行いません。カレンダーで直してください。"
+UNDO_PARTLY = (
+    "場所や終日の指定など、ここでは元に戻せない項目が変わっているので、取り消しは行いません。"
+    "カレンダーで直してください。"
 )
+MAX_TITLE = 100  # of an event's title inside a summary line
 UNDO_FAILED = "取り消せませんでした。カレンダーを確かめてください。"
 UNDONE = "取り消しました。"
 GO_FAILED = "実行できませんでした。カレンダーを確かめてから、もう一度頼んでください。"
@@ -75,8 +77,6 @@ SCHEMA: dict[str, Any] = {
                     "summary": {"type": "string"},
                     "startTime": {"type": "string"},
                     "endTime": {"type": "string"},
-                    "allDay": {"type": "boolean"},
-                    "location": {"type": "string"},
                 },
             },
         },
@@ -291,6 +291,7 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
     outcome = answer.get("outcome")
     text = " ".join(str(answer.get("text") or "").split())[:MAX_TEXT]
     known: dict[str, dict[str, Any]] = {}  # what the calendar itself said, up to each call
+    made = set(made_here)  # grows with what this very run creates
     actions: list[dict[str, Any]] = []
     odd: list[str] = []
 
@@ -300,7 +301,10 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
                 _learn(known, call.result)
             continue
         if call.name not in WRITES:
-            odd.append("頼んでいない道具の呼び出し")
+            # The CLI's own call that carries the answer (StructuredOutput) is not a tool
+            # of the outside world; only connector tools (`mcp__…`) count.
+            if call.name.startswith("mcp__"):
+                odd.append("頼んでいない道具の呼び出し")
             continue
         if call.is_error:
             if call.result is None:
@@ -318,12 +322,13 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
             action["target"] = _event_id(call.result) or NO_ID
             if action["target"] == NO_ID:
                 odd.append("作った予定を特定できず、取り消せない")
+            made.add(action["target"])
             when = span(
                 str(given.get("startTime") or ""),
                 str(given.get("endTime") or ""),
                 bool(given.get("allDay")),
             )
-            action["summary"] = f"{when}『{given.get('summary', '')}』を入れた"
+            action["summary"] = f"{when}『{_title(given.get('summary'))}』を入れた"
             actions.append(action)
             continue
         target = str(given.get("eventId") or "") or NO_ID
@@ -331,25 +336,28 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
         old = view(before) if before is not None else None
         if call.name == UPDATE:
             action = {"kind": "calendar_update", "target": target, "summary": "予定を変えた"}
-            if set(given) - UPDATE_KEYS:
+            beyond = bool(set(given) - UPDATE_KEYS)
+            if beyond:
                 odd.append("場所・終日・招待など、取り消しで戻せない項目を変えた")
             if old is None:
-                if target not in made_here:
+                if target not in made:
                     odd.append("変える前の値を記録できず、取り消せない")
+                if beyond:
+                    action["before"] = {"unrestorable": True}
             else:
                 if old["invited"]:
                     odd.append("招待つきの予定を、GO 無しで変えた")
                 if old["recurring"]:
                     odd.append("くり返しの予定を変えた")
-                action["before"] = {"event": old}
-                action["summary"] = f"『{old['summary']}』を変えた"
+                action["before"] = {"event": old} | ({"unrestorable": True} if beyond else {})
+                action["summary"] = f"『{_title(old['summary'])}』を変えた"
         else:
             odd.append("GO 無しで消した予定")
             action = {"kind": "calendar_delete", "target": target, "summary": "予定を消した"}
             if old is not None:
                 action["before"] = {"event": old}
                 when = span(old["startTime"], old["endTime"], old["allDay"])
-                action["summary"] = f"{when}『{old['summary']}』を消した"
+                action["summary"] = f"{when}『{_title(old['summary'])}』を消した"
         actions.append(action)
     if len(actions) > MAX_WRITES:
         odd.append("書き込みが多すぎる")
@@ -371,6 +379,10 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
     return Result("failed", NOT_NOW + note, usage=usage)
 
 
+def _title(value: Any) -> str:
+    return " ".join(str(value or "").split())[:MAX_TITLE]
+
+
 def _change_text(old: Mapping[str, Any], change: Mapping[str, Any]) -> str:
     """What a waiting change will do, from the values that will really be sent."""
     parts = []
@@ -382,9 +394,7 @@ def _change_text(old: Mapping[str, Any], change: Mapping[str, Any]) -> str:
         )
         parts.append(f"日時を {new} に")
     if "summary" in change:
-        parts.append(f"題を『{change['summary']}』に")
-    if "location" in change:
-        parts.append(f"場所を『{change['location']}』に")
+        parts.append(f"題を『{_title(change['summary'])}』に")
     return "、".join(parts)
 
 
@@ -404,13 +414,15 @@ def _plan(plan: Any, known: Mapping[str, dict[str, Any]]) -> tuple[dict[str, Any
         action: dict[str, Any] = {"kind": step["kind"], "target": step["event_id"]}
         if step["kind"] == "calendar_delete":
             action["before"] = {"event": old}
-            action["summary"] = f"{when}『{old['summary']}』を消す"
+            action["summary"] = f"{when}『{_title(old['summary'])}』を消す"
         else:
             change = {k: step[k] for k in CHANGE_KEYS if step.get(k) not in (None, "")}
             if not change:
                 return NO_TARGET
             action["before"] = {"event": old, "change": change}
-            action["summary"] = f"{when}『{old['summary']}』の{_change_text(old, change)}変える"
+            action["summary"] = (
+                f"{when}『{_title(old['summary'])}』の{_change_text(old, change)}変える"
+            )
         actions.append(action)
     return tuple(actions)
 
@@ -450,6 +462,8 @@ def undo_steps(actions: Sequence[Mapping[str, Any]]) -> list[tuple[str, dict[str
         if isinstance(old, dict) and old.get("invited"):
             return UNDO_INVITED
         kind = action.get("kind")
+        if isinstance(before, dict) and before.get("unrestorable") and target not in made:
+            return UNDO_PARTLY
         usable = isinstance(target, str) and target not in ("", NO_ID)
         if kind == "calendar_create" and usable:
             steps.append((DELETE, {"eventId": target}))
@@ -493,16 +507,15 @@ def run_steps(
 def steps_done(session: Session, steps: Sequence[tuple[str, dict[str, Any]]]) -> str:
     """How the writes that really happened compare with the steps.
 
-    `exact`: each step once, with exactly its arguments. `loose`: the same tools on the same
-    events, each once, but with other arguments (the calendar was changed; it should be looked
-    at). `no`: anything else, including a call that failed.
+    `exact`: each step once, with exactly its arguments, and nothing else.
+    `loose`: every step's tool was called with success on its event, but something differs
+    (other arguments, a call that failed first, an extra call): the calendar was changed and
+    should be looked at.
+    `no`: at least one step did not happen.
     """
-    calls = [call for call in session.all_calls() if call.name in WRITES]
-    if any(call.is_error for call in calls) or any(
-        call.name not in (*WRITES, LIST) for call in session.all_calls()
-    ):
-        return "no"
-    made = [(call.name, _given(call.input)) for call in calls]
+    calls = [call for call in session.all_calls() if call.name.startswith("mcp__")]
+    writes = [call for call in calls if call.name in WRITES]
+    made = [(call.name, _given(call.input)) for call in writes if not call.is_error]
     want = [(tool, _given(args)) for tool, args in steps]
 
     def keys(pairs: list[tuple[str, dict[str, Any]]], *, loose: bool) -> list[str]:
@@ -511,12 +524,18 @@ def steps_done(session: Session, steps: Sequence[tuple[str, dict[str, Any]]]) ->
             for tool, args in pairs
         )
 
-    if keys(made, loose=False) == keys(want, loose=False):
+    clean = len(writes) == len(made) and all(call.name in (*WRITES, LIST) for call in calls)
+    if clean and keys(made, loose=False) == keys(want, loose=False):
         return "exact"
-    return "loose" if keys(made, loose=True) == keys(want, loose=True) else "no"
+    left = keys(made, loose=True)
+    for key in keys(want, loose=True):
+        if key not in left:
+            return "no"
+        left.remove(key)
+    return "loose"
 
 
-OTHER_ARGS = "指定と違う引数で実行された"
+OTHER_ARGS = "指定と違う引数や、余分な呼び出しがあった"
 
 
 def handle_go(item: Mapping[str, Any], env: Mapping[str, str]) -> Result:

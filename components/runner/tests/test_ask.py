@@ -72,6 +72,9 @@ def use(tool: str, call_id: str, given: dict, result: Any, *, is_error: bool = F
 
 
 def session(*events: dict, answer: dict | None, tools: tuple[str, ...] = TOOLS) -> Session:
+    # As the real CLI does with --json-schema: the answer is first a call of its own
+    # StructuredOutput tool in the stream, then the `structured_output` of the result.
+    carried = use("StructuredOutput", "so", answer or {}, "Structured output provided")
     result = {
         "type": "result",
         "is_error": False,
@@ -79,7 +82,8 @@ def session(*events: dict, answer: dict | None, tools: tuple[str, ...] = TOOLS) 
         "total_cost_usd": 0.002,
         "modelUsage": {"m": {"inputTokens": 1, "outputTokens": 5}},
     }
-    return Session(({"type": "system", "subtype": "init", "tools": list(tools)}, *events, result))
+    init = {"type": "system", "subtype": "init", "tools": list(tools)}
+    return Session((init, *events, *carried, result))
 
 
 def listed(*events: dict) -> list[dict]:
@@ -283,6 +287,27 @@ class RequestedTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["deny"], (DELETE,))
         self.assertEqual(run.call_args.kwargs["tools"], (LIST, CREATE, UPDATE))
 
+    def test_an_event_made_and_changed_in_the_same_run_is_not_flagged(self) -> None:
+        s = session(
+            *use(CREATE, "c1", DENTIST, {"id": "new1"}),
+            *use(UPDATE, "u1", {"eventId": "new1", "summary": "歯科"}, {}),
+            answer=said("done", "入れました"),
+        )
+        got = ask.check_requested(s)
+        self.assertEqual((got.text, len(got.actions)), ("入れました", 2))
+        self.assertEqual(ask.undo_steps(got.actions), [(DELETE, {"eventId": "new1"})])
+
+    def test_a_long_title_does_not_make_the_summary_too_long(self) -> None:
+        s = session(
+            *use(CREATE, "c1", DENTIST | {"summary": "長" * 3000}, {"id": "n"}), answer=said("done")
+        )
+        self.assertLess(len(ask.check_requested(s).actions[0]["summary"]), 200)
+
+    def test_a_waiting_change_carries_only_the_title_and_the_times(self) -> None:
+        plan = [{"kind": "calendar_update", "event_id": "ev2", "location": "B 室"}]
+        got = ask.check_requested(session(*listed(INVITED), answer=said("needs_go", plan=plan)))
+        self.assertEqual((got.outcome, got.text), ("failed", ask.NO_TARGET))
+
     def test_a_waiting_change_says_the_new_values_that_will_be_sent(self) -> None:
         plan = [
             {
@@ -368,10 +393,6 @@ class FixedStepsTest(unittest.TestCase):
         cases = {
             "nothing called": [],
             "another event": use(DELETE, "d1", {"eventId": "ev9"}, {}),
-            "an extra call": use(DELETE, "d1", {"eventId": "ev1"}, {})
-            + use(DELETE, "d2", {"eventId": "ev9"}, {}),
-            "another tool too": use(DELETE, "d1", {"eventId": "ev1"}, {})
-            + use("mcp__x__send", "s", {}, {}),
             "the call failed": use(DELETE, "d1", {"eventId": "ev1"}, "Error", is_error=True),
         }
         for name, events in cases.items():
@@ -393,6 +414,42 @@ class FixedStepsTest(unittest.TestCase):
         got = self.run_with(ask.handle_undo, {"actions": created}, *other, tools=(DELETE,))
         self.assertEqual(got.outcome, "undone")
         self.assertIn("カレンダーを確かめてください", got.text)
+
+    def test_the_steps_plus_something_else_is_done_and_flagged(self) -> None:
+        right = use(DELETE, "d1", {"eventId": "ev1"}, {})
+        cases = {
+            "an extra delete": right + use(DELETE, "d2", {"eventId": "ev9"}, {}),
+            "another tool too": right + use("mcp__x__send", "s", {}, {}),
+            "a failure first": use(DELETE, "d0", {"eventId": "ev1"}, "Error", is_error=True)
+            + right,
+        }
+        for name, events in cases.items():
+            with self.subTest(name):
+                item = {"actions": [self.DELETE_ACTION]}
+                got = self.run_with(ask.handle_go, item, *events, tools=(DELETE,))
+                self.assertEqual(got.outcome, "done")  # the event is gone: the record says so
+                self.assertIn("カレンダーを確かめてください", got.text)
+
+    def test_the_clis_own_answer_call_is_not_a_tool_call(self) -> None:
+        s = session(
+            *use(DELETE, "d1", {"eventId": "ev1"}, {}), answer={"done": True}, tools=(DELETE,)
+        )
+        self.assertIn("StructuredOutput", [call.name for call in s.all_calls()])
+        self.assertEqual(ask.steps_done(s, [(DELETE, {"eventId": "ev1"})]), "exact")
+        asked = session(answer=said("needs_answer", "どちらですか"))
+        self.assertEqual(ask.check_requested(asked).text, "どちらですか")
+
+    def test_undo_is_refused_when_a_change_cannot_be_put_back(self) -> None:
+        call = use(UPDATE, "u1", {"eventId": "ev1", "location": "B 室"}, {})
+        (action,) = ask.check_requested(
+            session(*listed(MEETING), *call, answer=said("done"))
+        ).actions
+        self.assertTrue(action["before"]["unrestorable"])
+        self.assertEqual(ask.undo_steps([action]), ask.UNDO_PARTLY)
+        got = self.run_with(
+            ask.handle_undo, {"actions": [action | {"state": "done"}]}, tools=(UPDATE,)
+        )
+        self.assertEqual((got.outcome, got.text, self.prompt), ("undo_failed", ask.UNDO_PARTLY, ""))
 
     def test_go_changes_an_invited_event_with_the_planned_values(self) -> None:
         action = {
