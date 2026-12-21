@@ -203,3 +203,33 @@ class InboxClient:
         if not isinstance(data.get("ref"), str) or not isinstance(data.get("state"), str):
             raise InboxError("response has no job")
         return data
+
+    # --- 頼んだ用件 (docs/ask/DESIGN.md)
+
+    def open_requests(self) -> list[dict[str, Any]]:
+        """Requests that wait for the runner (asked, GO given, undo asked), oldest first."""
+        return self._list("/internal/requests?state=open")
+
+    def stale_requests(self, older_than_seconds: int) -> list[dict[str, Any]]:
+        """Requests that have waited for the runner longer than this."""
+        return self._list(f"/internal/requests?state=stale&older_than_seconds={older_than_seconds}")
+
+    def deliver_result(
+        self,
+        item_id: int,
+        expected_state: str,
+        outcome: str,
+        text: str,
+        actions: list[dict[str, Any]],
+    ) -> bool:
+        """Deliver what came of a request. False when the request had moved on meanwhile."""
+        payload = {
+            "expected_state": expected_state,
+            "outcome": outcome,
+            "text": text,
+            "actions": actions,
+        }
+        res = self._call("POST", f"/internal/requests/{item_id}/results", payload)
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        return bool(self._json(res).get("applied"))

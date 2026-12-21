@@ -314,6 +314,9 @@ class StubInbox:
         self.calls: list[tuple] = []
         self.down = False
 
+    def open_requests(self) -> list[dict[str, Any]]:
+        return []  # 頼んだ用件 are tested in test_ask.py
+
     def add(self, item_id: int, state: str, events: list[dict] | None = None) -> dict[str, Any]:
         key = f"gmail:{THREAD}" if item_id == 1 else f"gmail:{item_id:016x}"
         item = {"id": item_id, "dedupe_key": key, "state": state, "events": events or []}

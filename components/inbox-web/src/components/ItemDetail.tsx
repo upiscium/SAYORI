@@ -13,6 +13,7 @@ import {
   stateLabelOf,
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
+import { RequestPanel } from "./RequestPanel";
 import styles from "./inbox.module.css";
 
 // 本文の中の見出しは、画面の見出し（項目の題が h2）より下の階層にする。
@@ -75,7 +76,11 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
   }, [load]);
 
   // 直し待ち・処理待ちの間は、届いたらすぐ見えるように 10 秒おきに読み直す（編集中は読み直さない）。
-  const waiting = item?.state === "revising" || item?.state === "go_given";
+  const waiting =
+    item?.state === "revising" ||
+    item?.state === "go_given" ||
+    item?.state === "requested" ||
+    item?.state === "undo_requested";
   useEffect(() => {
     if (!waiting || editing) return;
     const timer = setInterval(async () => {
@@ -229,9 +234,13 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         </p>
       )}
 
-      <section className={styles.prose} aria-label="本文">
-        <Markdown components={proseComponents}>{item.body}</Markdown>
-      </section>
+      {item.kind === "request" ? (
+        <RequestPanel item={item} busy={busy} act={act} />
+      ) : (
+        <section className={styles.prose} aria-label="本文">
+          <Markdown components={proseComponents}>{item.body}</Markdown>
+        </section>
+      )}
 
       {item.kind === "approval" && item.draft && (
         <section className={styles.draft} aria-label="下書き">

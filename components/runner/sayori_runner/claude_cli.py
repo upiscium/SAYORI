@@ -31,9 +31,12 @@ TOOL_NAME = re.compile(r"mcp__[A-Za-z0-9_.-]+")
 class ClaudeError(Exception):
     """The run failed. `kind` is a short fixed word; it never holds content."""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, session: "Session | None" = None) -> None:
         super().__init__(kind)
         self.kind = kind
+        # With TOOLS_UNAVAILABLE: the session that ran all the same (it may have used the
+        # tools it did have). A caller that writes must look at it before starting again.
+        self.session = session
 
 
 @dataclass(frozen=True)
@@ -60,8 +63,8 @@ class Session:
                 )
         return ()
 
-    def calls(self, name: str) -> tuple[Call, ...]:
-        """Every call of the tool `name`, in order."""
+    def all_calls(self) -> tuple[Call, ...]:
+        """Every tool call, in the order the calls were made."""
         results: dict[str, dict[str, Any]] = {}
         for event in self.events:
             if event.get("type") == "user":
@@ -73,19 +76,21 @@ class Session:
             if event.get("type") != "assistant":
                 continue
             for part in _content(event, "tool_use"):
-                if part.get("name") != name:
-                    continue
                 given = part.get("input")
                 result = results.get(part.get("id"))  # type: ignore[arg-type]
                 found.append(
                     Call(
-                        name=name,
+                        name=str(part.get("name") or ""),
                         input=given if isinstance(given, dict) else {},
                         result=_text(result.get("content")) if result else None,
                         is_error=result is None or bool(result.get("is_error")),
                     )
                 )
         return tuple(found)
+
+    def calls(self, name: str) -> tuple[Call, ...]:
+        """Every call of the tool `name`, in order."""
+        return tuple(call for call in self.all_calls() if call.name == name)
 
     def succeeded(self, name: str) -> tuple[Call, ...]:
         return tuple(call for call in self.calls(name) if not call.is_error)
@@ -262,6 +267,7 @@ def run(
     schema: dict[str, Any],
     env: Mapping[str, str],
     timeout: float = TIMEOUT_SECONDS,
+    deny: Sequence[str] = (),
 ) -> Session:
     """Start the CLI once and return the session. The session had all of `tools`.
 
@@ -269,6 +275,8 @@ def run(
     A tool that is new since then is simply there once, and left out from the next start on.
     """
     without = [name for name in known_tools(env) if name not in tools]
+    # `deny`: tools that must not be usable in this start even if never seen before.
+    without += [name for name in deny if name not in tools and name not in without]
     argv = command(
         claude_bin(env), prompt, model=model, tools=tools, schema=schema, without=without
     )
@@ -294,7 +302,10 @@ def run(
         raise ClaudeError("claude failed")
     session = parse(done.stdout)
     remember_tools(env, session.tools)
-    session.require_tools(tools)
+    try:
+        session.require_tools(tools)
+    except ClaudeError as error:
+        raise ClaudeError(error.kind, session) from None
     return session
 
 

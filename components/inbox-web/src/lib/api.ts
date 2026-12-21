@@ -1,6 +1,6 @@
 // inbox-api の応答の形と、呼び出しの共通処理。
 
-export type Kind = "notice" | "approval";
+export type Kind = "notice" | "approval" | "request";
 export type State =
   | "unread"
   | "read"
@@ -9,7 +9,14 @@ export type State =
   | "go_given"
   | "sent"
   | "send_failed"
-  | "closed";
+  | "closed"
+  // 頼んだ用件（request）の状態
+  | "requested"
+  | "done"
+  | "failed"
+  | "needs_answer"
+  | "undo_requested"
+  | "undone";
 
 export type EventType =
   | "created"
@@ -24,7 +31,10 @@ export type EventType =
   | "comment"
   | "notified"
   | "archived"
-  | "unarchived";
+  | "unarchived"
+  | "asked"
+  | "answered"
+  | "undo";
 
 export interface ItemSummary {
   id: number;
@@ -55,9 +65,18 @@ export interface ItemEvent {
   created_at: string;
 }
 
+/** 頼んだ用件で、実際に行った（または GO を待っている）操作。 */
+export interface RequestAction {
+  seq: number;
+  kind: string;
+  summary: string;
+  state: "done" | "pending" | "undone" | "cancelled";
+}
+
 export interface Item extends ItemSummary {
   draft: Draft | null;
   events: ItemEvent[];
+  actions?: RequestAction[];
 }
 
 export interface ItemList {
@@ -65,6 +84,7 @@ export interface ItemList {
   awaiting_go_count: number;
   unread_count: number;
   archived_count: number;
+  needs_answer_count?: number;
 }
 
 export interface BulkArchiveResult {
@@ -72,8 +92,11 @@ export interface BulkArchiveResult {
   skipped?: { id: number; reason: "not_found" | "not_archivable" }[];
 }
 
-/** アーカイブできるのは、知らせ（どの状態でも）と、送信済み・閉じた GO 待ちだけ。 */
+const DONE_REQUEST: State[] = ["done", "failed", "undone", "closed"];
+
+/** アーカイブできるのは、知らせ（どの状態でも）、送信済み・閉じた GO 待ち、終わった用件だけ。 */
 export function isArchivable(item: Pick<ItemSummary, "kind" | "state">): boolean {
+  if (item.kind === "request") return DONE_REQUEST.includes(item.state);
   return item.kind === "notice" || item.state === "sent" || item.state === "closed";
 }
 
