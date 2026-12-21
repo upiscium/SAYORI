@@ -80,6 +80,8 @@ test("聞かれている用件と、できなかった用件には、続きを�
   expect(list.needs_answer_count).toBeGreaterThan(0);
   await page.getByLabel("続きを書く").fill("1");
   await page.getByRole("button", { name: "送る" }).click();
+  // 続きが受け付けられてから、結果を届ける（先に届けると、古い結果として扱われ、状態が変わらない）。
+  await expect(page.getByText("受け付けました。結果が返るのを待っています")).toBeVisible();
   await deliverResult(request, id, "requested", "failed", "日付が分かりません。続けて書いてください。");
   await page.reload();
   await expect(page.getByText("日付が分かりません。続けて書いてください。").first()).toBeVisible();
