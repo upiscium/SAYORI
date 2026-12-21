@@ -136,6 +136,8 @@ def watch(ctx: Context) -> int:
     try:
         stale = ctx.inbox.stale_requests(STALE_SECONDS)
     except InboxError as exc:
+        if str(exc) == "status 404":
+            return 0  # an inbox-api from before requests existed
         print(f"ask-watch: inbox failed ({exc})", file=ctx.err)
         return 1
     code = 0

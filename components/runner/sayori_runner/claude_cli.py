@@ -31,9 +31,12 @@ TOOL_NAME = re.compile(r"mcp__[A-Za-z0-9_.-]+")
 class ClaudeError(Exception):
     """The run failed. `kind` is a short fixed word; it never holds content."""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, session: "Session | None" = None) -> None:
         super().__init__(kind)
         self.kind = kind
+        # With TOOLS_UNAVAILABLE: the session that ran all the same (it may have used the
+        # tools it did have). A caller that writes must look at it before starting again.
+        self.session = session
 
 
 @dataclass(frozen=True)
@@ -299,7 +302,10 @@ def run(
         raise ClaudeError("claude failed")
     session = parse(done.stdout)
     remember_tools(env, session.tools)
-    session.require_tools(tools)
+    try:
+        session.require_tools(tools)
+    except ClaudeError as error:
+        raise ClaudeError(error.kind, session) from None
     return session
 
 

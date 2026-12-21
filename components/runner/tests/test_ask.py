@@ -308,6 +308,55 @@ class RequestedTest(unittest.TestCase):
         got = ask.check_requested(session(*listed(INVITED), answer=said("needs_go", plan=plan)))
         self.assertEqual((got.outcome, got.text), ("failed", ask.NO_TARGET))
 
+    def test_a_waiting_change_of_the_start_only_keeps_the_length_in_what_is_shown(self) -> None:
+        plan = [{"kind": "calendar_update", "event_id": "ev2", "startTime": "2026-12-25T13:00:00"}]
+        got = ask.check_requested(session(*listed(INVITED), answer=said("needs_go", plan=plan)))
+        self.assertIn("日時を 12/25（金）13:00〜14:00 に変える", got.actions[0]["summary"])
+
+    def test_a_title_given_to_an_event_without_one_cannot_be_undone(self) -> None:
+        bare = MEETING | {"summary": ""}
+        call = use(UPDATE, "u1", {"eventId": "ev1", "summary": "X"}, {})
+        (action,) = ask.check_requested(session(*listed(bare), *call, answer=said("done"))).actions
+        self.assertEqual(ask.undo_steps([action]), ask.UNDO_PARTLY)
+
+    def test_guests_added_to_an_event_this_request_made_block_its_undo(self) -> None:
+        s = session(
+            *use(CREATE, "c1", DENTIST, {"id": "new1"}),
+            *use(UPDATE, "u1", {"eventId": "new1", "addedAttendees": [{"email": "a@x.test"}]}, {}),
+            answer=said("done"),
+        )
+        got = ask.check_requested(s)
+        self.assertIn("カレンダーを確かめてください", got.text)
+        self.assertEqual(ask.undo_steps(got.actions), ask.UNDO_INVITED)
+
+    def test_an_event_made_with_a_harmless_extra_argument_can_still_be_undone(self) -> None:
+        s = session(
+            *use(CREATE, "c1", DENTIST | {"timeZone": "Asia/Tokyo"}, {"id": "n"}),
+            answer=said("done"),
+        )
+        got = ask.check_requested(s)
+        self.assertIn("カレンダーを確かめてください", got.text)
+        self.assertEqual(ask.undo_steps(got.actions), [(DELETE, {"eventId": "n"})])
+
+    def test_a_session_that_wrote_although_tools_were_missing_is_not_started_again(self) -> None:
+        wrote = session(
+            *use(CREATE, "c1", DENTIST, {"id": "new1"}), answer=said("done", "入れました")
+        )
+        error = ClaudeError(ask.claude_cli.TOOLS_UNAVAILABLE, wrote)
+        with mock.patch.object(ask.claude_cli, "run", side_effect=error):
+            got = ask.handle_requested({}, {}, NOW)
+        self.assertEqual((got.outcome, got.actions[0]["target"]), ("done", "new1"))
+        idle = ClaudeError(ask.claude_cli.TOOLS_UNAVAILABLE, session(answer=said("failed", "x")))
+        for raised in (idle, ClaudeError(ask.claude_cli.TOOLS_UNAVAILABLE)):
+            with mock.patch.object(ask.claude_cli, "run", side_effect=raised):
+                with self.assertRaises(ClaudeError):  # nothing was written: it may start again
+                    ask.handle_requested({}, {}, NOW)
+                with self.assertRaises(ClaudeError):
+                    ask.run_steps([(DELETE, {"eventId": "ev1"})], {})
+        gone = session(*use(DELETE, "d1", {"eventId": "ev1"}, {}), answer={"done": True})
+        with mock.patch.object(ask.claude_cli, "run", side_effect=ClaudeError(error.kind, gone)):
+            self.assertIs(ask.run_steps([(DELETE, {"eventId": "ev1"})], {}), gone)
+
     def test_a_waiting_change_says_the_new_values_that_will_be_sent(self) -> None:
         plan = [
             {
@@ -786,6 +835,8 @@ class WatchTest(unittest.TestCase):
         self.assertIn("request 5 failed (NtfyError)", printed)
         box.fail = True
         self.assertEqual(self.watch(box)[0], 1)
+        box.stale_requests = mock.Mock(side_effect=InboxError("status 404"))  # type: ignore[method-assign]
+        self.assertEqual(self.watch(box)[0], 0)  # an inbox-api from before requests existed
         self.assertEqual(self.watch(Box())[0], 0)
 
 

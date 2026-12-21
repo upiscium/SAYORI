@@ -31,6 +31,17 @@ WEEKDAYS = "月火水木金土日"
 MAX_WRITES = 2
 MAX_TEXT = 3500
 
+# Arguments that reach other people. An action that carried one is treated as an event with
+# guests: undoing it is not done here.
+GUEST_KEYS = frozenset(
+    {
+        "attendees",
+        "attendeeEmails",
+        "addedAttendees",
+        "addedAttendeeEmails",
+        "removedAttendeeEmails",
+    }
+)
 CREATE_KEYS = frozenset({"summary", "startTime", "endTime", "allDay", "location", "description"})
 # A change made without GO touches only what undoing can put back.
 UPDATE_KEYS = frozenset({"eventId", "summary", "startTime", "endTime"})
@@ -261,14 +272,25 @@ def handle_requested(item: Mapping[str, Any], env: Mapping[str, str], now: datet
         )
     except ClaudeError as error:
         if error.kind == claude_cli.TOOLS_UNAVAILABLE:
-            raise
-        return Result("failed", UNKNOWN if error.kind in UNKNOWN_KINDS else NOT_NOW)
+            if not _wrote(error.session):
+                raise  # nothing was written: starting again is safe
+            session = error.session  # some tools were missing, yet it wrote: never again
+        else:
+            return Result("failed", UNKNOWN if error.kind in UNKNOWN_KINDS else NOT_NOW)
     made = {
         a.get("target")
         for a in item.get("actions") or []
         if isinstance(a, dict) and a.get("kind") == "calendar_create" and a.get("state") == "done"
     }
     return check_requested(session, frozenset(t for t in made if isinstance(t, str)))
+
+
+def _wrote(session: Session | None) -> bool:
+    """Did this session make a calendar write (or try one whose result is not known)?"""
+    return session is not None and any(
+        call.name in WRITES and (not call.is_error or call.result is None)
+        for call in session.all_calls()
+    )
 
 
 def _learn(known: dict[str, dict[str, Any]], result: str | None) -> None:
@@ -317,7 +339,7 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
             action: dict[str, Any] = {"kind": "calendar_create"}
             if set(given) - CREATE_KEYS:
                 odd.append("招待や別のカレンダーなど、頼んでいない指定つきで作った予定")
-                # Treated as an event with guests: undoing it is not done without the owner.
+            if set(given) & GUEST_KEYS:
                 action["before"] = {"event": {"invited": True}}
             action["target"] = _event_id(call.result) or NO_ID
             if action["target"] == NO_ID:
@@ -337,6 +359,7 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
         if call.name == UPDATE:
             action = {"kind": "calendar_update", "target": target, "summary": "予定を変えた"}
             beyond = bool(set(given) - UPDATE_KEYS)
+            guests = bool(set(given) & GUEST_KEYS)
             if beyond:
                 odd.append("場所・終日・招待など、取り消しで戻せない項目を変えた")
             if old is None:
@@ -344,7 +367,13 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
                     odd.append("変える前の値を記録できず、取り消せない")
                 if beyond:
                     action["before"] = {"unrestorable": True}
+                if guests:
+                    action["before"] = {"event": {"invited": True}}
             else:
+                if guests:
+                    old = old | {"invited": True}
+                if "summary" in given and not old["summary"]:
+                    beyond = True  # an empty title cannot be put back through the tool
                 if old["invited"]:
                     odd.append("招待つきの予定を、GO 無しで変えた")
                 if old["recurring"]:
@@ -386,13 +415,19 @@ def _title(value: Any) -> str:
 def _change_text(old: Mapping[str, Any], change: Mapping[str, Any]) -> str:
     """What a waiting change will do, from the values that will really be sent."""
     parts = []
-    if "startTime" in change or "endTime" in change or "allDay" in change:
-        new = span(
-            str(change.get("startTime") or old["startTime"]),
-            str(change.get("endTime") or old["endTime"]),
-            bool(change.get("allDay", old["allDay"])),
-        )
-        parts.append(f"日時を {new} に")
+    if "startTime" in change or "endTime" in change:
+        start = str(change.get("startTime") or old["startTime"])
+        end = str(change.get("endTime") or "")
+        if not end:
+            # The calendar keeps the length when only the start moves.
+            try:
+                length = datetime.fromisoformat(old["endTime"]) - datetime.fromisoformat(
+                    old["startTime"]
+                )
+                end = (datetime.fromisoformat(start) + length).isoformat(timespec="seconds")
+            except ValueError:
+                end = ""
+        parts.append(f"日時を {span(start, end, bool(old['allDay']))} に")
     if "summary" in change:
         parts.append(f"題を『{_title(change['summary'])}』に")
     return "、".join(parts)
@@ -456,6 +491,13 @@ def undo_steps(actions: Sequence[Mapping[str, Any]]) -> list[tuple[str, dict[str
     """The reverse of what was done, newest first. A text when it cannot be done here."""
     made = {a.get("target") for a in actions if a.get("kind") == "calendar_create"}
     steps = []
+    if any(
+        isinstance(b := a.get("before"), dict)
+        and isinstance(b.get("event"), dict)
+        and b["event"].get("invited")
+        for a in actions
+    ):
+        return UNDO_INVITED
     for action in reversed(actions):
         target, before = action.get("target"), action.get("before") or {}
         old = before.get("event") if isinstance(before, dict) else None
@@ -500,7 +542,9 @@ def run_steps(
         )
     except ClaudeError as error:
         if error.kind == claude_cli.TOOLS_UNAVAILABLE:
-            raise
+            if not _wrote(error.session):
+                raise
+            return error.session  # it wrote although tools were missing: judge what it did
         return None
 
 
