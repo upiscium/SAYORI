@@ -35,7 +35,7 @@
 
 ## 4. データと API
 
-- 項目：種類 `request`、`source` は `muse`（今は `manual` だけ）。記録 `asked` の `actor` は `muse`。保存形式は変わらない（`source` の `muse` は、澪 が入れる知らせ・GO 待ちで既に使っている）。
+- 項目：種類 `request`、`source` は `muse`（今は `manual` だけ）。記録 `asked` の `actor` は、今と同じ `human`（本人の言葉を 澪 が取り次いだもの。澪 から来たことは、項目の `source` で分かる）。保存形式は変わらない：`items.source` の値の制限には `muse` が既にあり、`events.actor` の値の制限（`human`・`sayori`）には足さない（`db.py` の表の定義で確かめた）。
 - 澪 向け（`/muse/*`、澪 用の鍵）：
 
 | 操作 | メソッドとパス |
