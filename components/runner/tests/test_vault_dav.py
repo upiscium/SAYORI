@@ -4,10 +4,11 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest import mock
 from urllib.parse import quote, unquote, urlsplit
 from xml.sax.saxutils import escape
 
-from sayori_runner.vault_dav import Conflict, Entry, File, Vault, VaultError
+from sayori_runner.vault_dav import Conflict, Entry, File, Unconfirmed, Vault, VaultError, _Response
 
 USER = "vault-user-x"
 PASSWORD = "s3cret-pass-y"
@@ -423,3 +424,23 @@ class FailureTest(VaultTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnconfirmedTest(unittest.TestCase):
+    """A write that went through must not look like one that did not."""
+
+    def test_a_write_whose_version_cannot_be_read_is_unconfirmed(self) -> None:
+        sent: list[str] = []
+
+        def request(method: str, parts: Any, **_: Any) -> Any:
+            sent.append(method)
+            return _Response(201 if method == "PUT" else 500, {}, b"")
+
+        vault = Vault("https://example.invalid/dav", "u", "p")
+        with mock.patch.object(vault, "_request", side_effect=request):
+            with self.assertRaises(Unconfirmed):
+                vault.create("02-Task/a.md", b"x")
+            with self.assertRaises(Unconfirmed):
+                vault.replace("02-Task/a.md", b"x", '"e"')
+        self.assertEqual(sent, ["PUT", "HEAD", "PUT", "HEAD"])
+        self.assertTrue(issubclass(Unconfirmed, VaultError))

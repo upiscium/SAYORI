@@ -32,6 +32,10 @@ class Conflict(VaultError):
     """The file changed (or exists, or is gone) since the caller last read it."""
 
 
+class Unconfirmed(VaultError):
+    """The write went through, but the new version of the file could not be read."""
+
+
 @dataclass(frozen=True)
 class File:
     data: bytes
@@ -201,7 +205,7 @@ class Vault:
             raise Conflict("the file already exists")
         if res.status not in (201, 204):
             raise VaultError(f"http {res.status}")
-        return self._head_etag(parts)
+        return self._written_etag(parts)
 
     def replace(self, path: str, data: bytes, etag: str) -> str:
         parts = _check_writable(path)
@@ -210,7 +214,7 @@ class Vault:
             raise Conflict("the file changed")
         if res.status not in (200, 201, 204):
             raise VaultError(f"http {res.status}")
-        return self._head_etag(parts)
+        return self._written_etag(parts)
 
     def delete(self, path: str, etag: str) -> None:
         parts = _check_writable(path)
@@ -221,6 +225,14 @@ class Vault:
             raise Conflict("the file is gone")
         if res.status not in (200, 204):
             raise VaultError(f"http {res.status}")
+
+    def _written_etag(self, parts: _Parts) -> str:
+        """The version after a write that went through. When it cannot be read, the caller
+        must still know that the file was written."""
+        try:
+            return self._head_etag(parts)
+        except VaultError:
+            raise Unconfirmed("written, but the new version could not be read") from None
 
     def _head_etag(self, parts: _Parts) -> str:
         res = self._request("HEAD", parts)
