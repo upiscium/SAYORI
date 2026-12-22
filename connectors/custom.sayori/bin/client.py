@@ -14,6 +14,7 @@ Made after custom.ritsu (see CONNECTOR.md):
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -35,7 +36,6 @@ REF = re.compile(r"[0-9a-f]{32}")
 MAX_ASK_CHARS = 2000
 WAIT_SECONDS = 120  # how long `ask` waits for SAYORI's result
 POLL_SECONDS = 10
-WAITING = ("requested", "go_given", "undo_requested")  # SAYORI has not answered yet
 # Credential source. Default: the platform's registered credential. A mode-0600 file is used ONLY
 # when SAYORI_TOKEN_FILE is set explicitly (development / tests).
 TOKEN_FILE = (
@@ -166,7 +166,7 @@ def call(path: str, payload: dict | None, method: str = "POST"):
     except urllib.error.HTTPError as error:
         hint = REFUSED.get(error.code, "the operation was not replayed.")
         raise ConnectorError(f"SAYORI returned HTTP {error.code}: {hint}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
         raise ConnectorError("request did not complete; it was not replayed") from None
     except ValueError:
         raise ConnectorError("SAYORI returned something that is not JSON") from None
@@ -214,9 +214,16 @@ def wait_for(errand: dict, seconds: float, poll: float) -> dict:
         waited = True
         try:
             read = call(f"requests/{item_id}", None, "GET")
-        except ConnectorError:
-            return shown(errand | {"id": item_id}, waited, lost=True)
+        except ConnectorError as error:
+            read = error
         if not isinstance(read, dict):
+            # Said on stderr (fixed words, no values), so that a wrong token or a front that
+            # does not pass the read is not taken for "not done yet".
+            why = read if isinstance(read, ConnectorError) else "not an errand"
+            print(
+                f"note: the errand was taken, but reading it failed ({why})",
+                file=sys.stderr,
+            )
             return shown(errand | {"id": item_id}, waited, lost=True)
         errand = read | {"id": item_id}
     return shown(errand, waited)

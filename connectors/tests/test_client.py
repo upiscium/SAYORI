@@ -28,6 +28,7 @@ class FakeSayori:
         self.errands: list[dict] = []  # what the reads of an errand return, in order
         self.posted: dict | None = None  # what a POST of an errand returns
         self.fail_reads = False
+        self.cut_reads = False  # answer a read with half a body
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -43,6 +44,13 @@ class FakeSayori:
                         "authorization": self.headers.get("Authorization"),
                     }
                 )
+                if self.path.startswith("/muse/requests/") and fake.cut_reads:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b'{"id"')
+                    self.close_connection = True
+                    return
                 if self.path.startswith("/muse/requests/") and fake.fail_reads:
                     self.send_response(500)
                     self.send_header("Content-Length", "0")
@@ -320,6 +328,16 @@ class AskTest(unittest.TestCase):
         out = json.loads(done.stdout)
         self.assertEqual((out["id"], out["result"], out["pending"]), (9, None, True))
         self.assertEqual(len(self.posts()), 1)
+
+    def test_a_read_that_is_cut_off_still_prints_the_id(self) -> None:
+        self.sayori.cut_reads = True
+        self.poll_fast()
+        done = self.run_client("ask", "--wait", "1", "--file", self.text_file("x"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["id"], 9)
+        self.assertIn("note: the errand was taken", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertNotIn(TOKEN, done.stderr)
 
     def test_a_question_and_a_wait_for_go_are_passed_on(self) -> None:
         for state, said in (
