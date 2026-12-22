@@ -31,6 +31,7 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("SAYORI_INBOX_ALLOWED_ORIGINS", f"{ORIGIN}, http://other.test")
     monkeypatch.setenv("SAYORI_INBOX_INTERNAL_TOKEN", INTERNAL_TOKEN)
     monkeypatch.delenv("SAYORI_INBOX_COOKIE_SECURE", raising=False)
+    monkeypatch.delenv("SAYORI_MUSE_REQUESTS", raising=False)
 
 
 @pytest.fixture
