@@ -85,7 +85,15 @@ class RequestIn(_In):
 
 
 class ActionIn(_In):
-    kind: Literal["calendar_create", "calendar_update", "calendar_delete"]
+    kind: Literal[
+        "calendar_create",
+        "calendar_update",
+        "calendar_delete",
+        "task_create",
+        "task_update",
+        "task_done",
+        "ledger_add",
+    ]
     target: str = Field(min_length=1, max_length=1000)
     summary: str = Field(min_length=1, max_length=1000)
     before: dict[str, Any] | None = None
