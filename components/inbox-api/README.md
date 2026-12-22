@@ -20,6 +20,7 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 | `SAYORI_INBOX_COOKIE_SECURE` | `true` のとき、セッションの Cookie に `Secure` を付ける（HTTPS で届けるとき）。 | 付けない。 |
 | `SAYORI_INBOX_INTERNAL_TOKEN` | `/internal/*` の共有の鍵。 | `/internal/*` はすべて 503（開かない）。 |
 | `SAYORI_MUSE_TOKEN` | `/muse/*` で 澪（Muse）が示す鍵。`/internal/*` の鍵と同じ値にはできない。 | `/muse/*` はすべて 503（開かない）。同じ値のときも 503。 |
+| `SAYORI_MUSE_REQUESTS` | 澪 から頼む受け口（`/muse/requests*` の 3 つ）のスイッチ。値の前後の空白を除き、小文字にして `true` のときだけ動かす（`1`・`yes`・`on` などは止める）。鍵の検査の後に効く。`/muse/*` のほかの経路・`/api/*`・`/internal/*` は変わらない。 | 止める（既定）。3 つの受け口は正しい鍵でも 404（無い項目と同じ形）で、何も作らず変えない。鍵なし・誤った鍵は 401、`SAYORI_MUSE_TOKEN` が無ければ 503 のまま。 |
 
 ### 合言葉のハッシュの作り方
 
@@ -107,7 +108,7 @@ uv run python -m sayori_inbox.passphrase
 - `GET /muse/items`：アーカイブしていない項目の一覧（`id`・`kind`・`state`・`title`・`source`・`created_at`・`updated_at`）と、`awaiting_go_count`・`unread_count`。
 - `GET /muse/items/{item_id}`：項目 1 件。一覧の値に加えて `body`・`draft`（今の下書きの本文）・`draft_version`・`events`（`type`・`actor`・`created_at` だけ）。アーカイブ済み・無い項目は 404。
 
-澪 から頼む用件（設計：`docs/ask-muse/DESIGN.md`）：
+澪 から頼む用件（設計：`docs/ask-muse/DESIGN.md`）。下の 3 つは `SAYORI_MUSE_REQUESTS=true` のときだけ働く。既定は止めていて、正しい鍵でも 404（何も作らず変えない）。止めていても、既にある 澪 から頼んだ用件は `/api/*`・`/internal/*` で今までどおり読めて進められる：
 - `POST /muse/requests`：澪 が本人の代わりに頼む。`text`（`POST /api/requests` と同じ決まり：前後の空白を除いて 1〜2000 字。それ以外は 422）。種類 `request`・状態 `requested`・`source` が `muse`・`body` が `text`・`title` が最初の行の先頭 40 字の項目を作り、記録 `asked`（`actor=human`）を足す。応答は 201 と、`GET /muse/requests/{item_id}` と同じ形。24 時間に 30 件まで（超えると 429 で、作らない）。この上限は `POST /muse/items` の 50 件とは別に数える（`POST /muse/items` の上限は用件を数えない）。
 - `GET /muse/requests/{item_id}`：澪 から頼んだ用件 1 件（アーカイブ済みも）。`id`・`state`・`title`・`created_at`・`updated_at`・`talk`（記録のうち `asked`・`answered` だけを古い順に。各要素は `type`・`body`・`created_at`）。ほかの記録と行った操作は返さない。本人が頼んだ用件（`source` が `muse` でない）・用件でない項目・無い項目は 404。
 - `POST /muse/requests/{item_id}/followups`：続きを書く。`text` は `POST /muse/requests` と同じ。対象は `GET /muse/requests/{item_id}` と同じ決まり（それ以外は 404）。`done`・`failed`・`needs_answer` のときだけ `requested` に戻して記録 `asked`（`actor=human`）を足し、`GET /muse/requests/{item_id}` と同じ形を返す。それ以外の状態とアーカイブ済みは 409。

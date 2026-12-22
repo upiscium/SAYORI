@@ -21,6 +21,7 @@ VIEW_KEYS = {"id", "state", "title", "created_at", "updated_at", "talk"}
 @pytest.fixture
 def app(db_path, clock, monkeypatch):
     monkeypatch.setenv("SAYORI_MUSE_TOKEN", MUSE_TOKEN)
+    monkeypatch.setenv("SAYORI_MUSE_REQUESTS", "true")
     c = TestClient(create_app(db_path, clock=clock))
     assert (
         c.post("/api/session", json={"passphrase": PASSPHRASE}, headers=BROWSER).status_code == 204

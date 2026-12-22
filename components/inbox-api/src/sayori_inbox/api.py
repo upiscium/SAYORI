@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
 
 from . import jobs, queries, service
@@ -415,9 +415,20 @@ def muse_get_item(request: Request, item_id: int) -> dict[str, Any]:
 
 # 澪 asks on the human's behalf: a request like any other, told apart only by its source.
 # She reads and writes on only her own requests; GO, close and undo stay with the browser.
+# Off unless `SAYORI_MUSE_REQUESTS=true`. Checked here, after the key gate (auth.py): a caller
+# without the key gets 401 either way and cannot learn whether the switch is on. Off answers
+# like an item that is not there, before the body is read, so nothing is made or changed.
 
 
-@muse.post("/requests", status_code=201)
+def _muse_requests_on(request: Request) -> None:
+    if not request.app.state.settings.muse_requests:
+        raise service.NotFound
+
+
+_ASKING = [Depends(_muse_requests_on)]
+
+
+@muse.post("/requests", status_code=201, dependencies=_ASKING)
 def muse_create_request(request: Request, body: RequestIn) -> dict[str, Any]:
     day_ago = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="microseconds")
     try:
@@ -429,12 +440,12 @@ def muse_create_request(request: Request, body: RequestIn) -> dict[str, Any]:
     return queries.muse_request(_path(request), item_id)
 
 
-@muse.get("/requests/{item_id}")
+@muse.get("/requests/{item_id}", dependencies=_ASKING)
 def muse_get_request(request: Request, item_id: int) -> dict[str, Any]:
     return queries.muse_request(_path(request), item_id)
 
 
-@muse.post("/requests/{item_id}/followups")
+@muse.post("/requests/{item_id}/followups", dependencies=_ASKING)
 def muse_followup(request: Request, item_id: int, body: RequestIn) -> dict[str, Any]:
     service.add_followup(_path(request), item_id, body.text, source="muse")
     return queries.muse_request(_path(request), item_id)
