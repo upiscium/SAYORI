@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """CLI client for SAYORI (custom.sayori): take the waiting requests and deliver answers;
-put an item into the user's inbox; read the inbox.
+put an item into the user's inbox; read the inbox; ask SAYORI to do an errand the user asked for.
 
 Made after custom.ritsu (see CONNECTOR.md):
 
@@ -9,7 +9,8 @@ Made after custom.ritsu (see CONNECTOR.md):
 - The address is fixed below; paths are built here from checked values, never from free input.
 - Requests go through the runtime tailnet tunnel proxy (HTTPS_PROXY with the port replaced by
   3130), over HTTPS. The proxy value embeds a runtime credential and is never printed.
-- One process = one request. No redirects, no automatic retry.
+- One process = one request that changes something. No redirects, no automatic retry. Only
+  `ask` and `ask-more` read again after their one request, to wait for the result.
 """
 
 import argparse
@@ -18,6 +19,7 @@ import os
 import re
 import stat
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +32,10 @@ BASE = "https://<sayori-host-name>"
 TIMEOUT_SECONDS = 45
 MAX_ANSWER_BYTES = 256 * 1024 - 1024
 REF = re.compile(r"[0-9a-f]{32}")
+MAX_ASK_CHARS = 2000
+WAIT_SECONDS = 120  # how long `ask` waits for SAYORI's result
+POLL_SECONDS = 10
+WAITING = ("requested", "go_given", "undo_requested")  # SAYORI has not answered yet
 # Credential source. Default: the platform's registered credential. A mode-0600 file is used ONLY
 # when SAYORI_TOKEN_FILE is set explicitly (development / tests).
 TOKEN_FILE = (
@@ -46,7 +52,7 @@ REFUSED = {
     411: "the request had no length.",
     413: "the answer is too large.",
     422: "the item or answer is not in the form SAYORI takes (see CONNECTOR.md).",
-    429: "too many wrong tokens (closed for 15 minutes), or too many items today.",
+    429: "too many wrong tokens (closed for 15 minutes), or too many items or errands today.",
     503: "SAYORI has no token set for this connector, or it is down.",
 }
 
@@ -166,6 +172,45 @@ def call(path: str, payload: dict | None, method: str = "POST"):
         raise ConnectorError("SAYORI returned something that is not JSON") from None
 
 
+def ask_text(path: Path) -> str:
+    text = path.read_text(encoding="utf-8").strip()
+    if not 1 <= len(text) <= MAX_ASK_CHARS:
+        raise ConnectorError("the errand must be 1 to 2000 characters")
+    return text
+
+
+def shown(errand: dict, waited: bool) -> dict:
+    """What 澪 needs: the state, SAYORI's last words, and whether the result is there."""
+    talk = errand.get("talk") if isinstance(errand.get("talk"), list) else []
+    said = [
+        t.get("body")
+        for t in talk
+        if isinstance(t, dict) and t.get("type") == "answered"
+    ]
+    state = errand.get("state")
+    pending = state in WAITING
+    return {
+        "id": errand.get("id"),
+        "state": state,
+        "result": None if pending or not said else said[-1],
+        "pending": pending,
+        "waited": waited,
+    }
+
+
+def wait_for(errand: dict, seconds: float, poll: float) -> dict:
+    """Read the errand again until SAYORI has answered or the time is up (reads only)."""
+    deadline = time.monotonic() + seconds
+    waited = False
+    while errand.get("state") in WAITING and time.monotonic() + poll <= deadline:
+        time.sleep(poll)
+        waited = True
+        errand = call(f"requests/{errand['id']}", None, "GET")
+        if not isinstance(errand, dict):
+            raise ConnectorError("SAYORI returned something that is not an errand")
+    return shown(errand, waited)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -180,7 +225,42 @@ def main(argv=None) -> int:
     sub.add_parser("list-items", help="print the inbox (titles and states)")
     getting = sub.add_parser("get-item", help="print one item of the inbox")
     getting.add_argument("--id", type=int, required=True)
+    asking = sub.add_parser(
+        "ask", help="ask SAYORI to do an errand, in the user's own words"
+    )
+    asking.add_argument("--file", type=Path, required=True)
+    more = sub.add_parser(
+        "ask-more", help="give the user's answer to SAYORI's question"
+    )
+    more.add_argument("--id", type=int, required=True)
+    more.add_argument("--file", type=Path, required=True)
+    result = sub.add_parser("ask-result", help="print where an errand stands")
+    result.add_argument("--id", type=int, required=True)
+    for waiting in (asking, more):
+        waiting.add_argument("--wait", type=int, default=WAIT_SECONDS)
     args = parser.parse_args(argv)
+    if args.command in ("ask", "ask-more", "ask-result"):
+        if args.command != "ask" and args.id < 1:
+            parser.error("--id must be the id that ask printed")
+        if args.command == "ask-result":
+            errand = call(f"requests/{args.id}", None, "GET")
+        else:
+            if not 0 <= args.wait <= 300:
+                parser.error("--wait must be 0 to 300 seconds")
+            path = (
+                "requests" if args.command == "ask" else f"requests/{args.id}/followups"
+            )
+            errand = call(path, {"text": ask_text(args.file)})
+        if not isinstance(errand, dict) or not isinstance(errand.get("id"), int):
+            raise ConnectorError("SAYORI returned something that is not an errand")
+        poll = (
+            float(os.environ.get("SAYORI_POLL_SECONDS", POLL_SECONDS))
+            if TOKEN_FILE
+            else POLL_SECONDS
+        )
+        wait = 0 if args.command == "ask-result" else args.wait
+        print(json.dumps(wait_for(errand, wait, poll), ensure_ascii=False))
+        return 0
     if args.command == "list-items":
         print(json.dumps(call("items", None, "GET"), ensure_ascii=False))
         return 0
