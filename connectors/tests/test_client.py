@@ -26,6 +26,8 @@ class FakeSayori:
         self.requests: list[dict] = []
         self.status = 200
         self.errands: list[dict] = []  # what the reads of an errand return, in order
+        self.posted: dict | None = None  # what a POST of an errand returns
+        self.fail_reads = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,6 +43,11 @@ class FakeSayori:
                         "authorization": self.headers.get("Authorization"),
                     }
                 )
+                if self.path.startswith("/muse/requests/") and fake.fail_reads:
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if self.path.startswith("/muse/requests/") and fake.errands:
                     data = json.dumps(fake.errands.pop(0), ensure_ascii=False).encode()
                 else:
@@ -67,9 +74,8 @@ class FakeSayori:
                     self.wfile.write(data)
                     return
                 if fake.status == 200 and self.path.startswith("/muse/requests"):
-                    data = json.dumps(
-                        {"id": 9, "state": "requested", "talk": []}
-                    ).encode()
+                    first = fake.posted or {"id": 9, "state": "requested", "talk": []}
+                    data = json.dumps(first, ensure_ascii=False).encode()
                     self.send_response(201)
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
@@ -228,19 +234,17 @@ class ClientTest(unittest.TestCase):
         self.assertIn("127.0.0.1", done.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def errand(state: str, *said: str) -> dict:
     talk = [{"type": "asked", "body": "頼んだ文"}]
     talk += [{"type": "answered", "body": text} for text in said]
     return {"id": 9, "state": state, "title": "t", "talk": talk}
 
 
-class AskTest(ClientTest):
-    def setUp(self) -> None:
-        super().setUp()
+class AskTest(unittest.TestCase):
+    setUp = ClientTest.setUp
+    run_client = ClientTest.run_client
+
+    def poll_fast(self) -> None:
         self.env["SAYORI_POLL_SECONDS"] = "0.05"
 
     def text_file(self, text: str) -> str:
@@ -248,7 +252,11 @@ class AskTest(ClientTest):
         path.write_text(text, encoding="utf-8")
         return str(path)
 
+    def posts(self) -> list[dict]:
+        return [r for r in self.sayori.requests if r.get("method") != "GET"]
+
     def test_ask_sends_the_words_once_and_waits_for_the_result(self) -> None:
+        self.poll_fast()
         self.sayori.errands = [errand("requested"), errand("done", "入れました")]
         done = self.run_client("ask", "--file", self.text_file("明日 15 時に歯医者\n"))
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -262,9 +270,8 @@ class AskTest(ClientTest):
                 "waited": True,
             },
         )
-        posts = [r for r in self.sayori.requests if r.get("method") != "GET"]
         self.assertEqual(
-            [(r["path"], r["json"]) for r in posts],
+            [(r["path"], r["json"]) for r in self.posts()],
             [("/muse/requests", {"text": "明日 15 時に歯医者"})],
         )
         reads = [r["path"] for r in self.sayori.requests if r.get("method") == "GET"]
@@ -272,17 +279,19 @@ class AskTest(ClientTest):
         self.assertNotIn(TOKEN, done.stdout + done.stderr)
 
     def test_ask_gives_up_waiting_and_says_that_it_is_still_pending(self) -> None:
+        self.poll_fast()
         self.sayori.errands = [errand("requested")] * 50
         done = self.run_client("ask", "--wait", "1", "--file", self.text_file("x"))
+        self.assertEqual(done.returncode, 0)
         out = json.loads(done.stdout)
         self.assertEqual(
             (out["state"], out["result"], out["pending"]), ("requested", None, True)
         )
-        posts = [r for r in self.sayori.requests if r.get("method") != "GET"]
-        self.assertEqual(len(posts), 1)
+        self.assertEqual(len(self.posts()), 1)
 
     def test_an_old_answer_is_not_shown_as_the_result_of_a_follow_up(self) -> None:
-        self.sayori.errands = [errand("requested", "どちらですか？")] * 50
+        old = errand("requested", "どちらですか？")
+        self.sayori.posted = old
         done = self.run_client(
             "ask-more", "--id", "9", "--wait", "0", "--file", self.text_file("1")
         )
@@ -292,6 +301,25 @@ class AskTest(ClientTest):
         )
         self.assertEqual(self.sayori.requests[0]["path"], "/muse/requests/9/followups")
         self.assertEqual(self.sayori.requests[0]["json"], {"text": "1"})
+        self.sayori.errands = [old] * 50
+        self.poll_fast()
+        done = self.run_client(
+            "ask-more", "--id", "9", "--wait", "1", "--file", self.text_file("1")
+        )
+        out = json.loads(done.stdout)
+        self.assertEqual(
+            (out["result"], out["pending"], out["waited"]), (None, True, True)
+        )
+        self.assertEqual(done.returncode, 0)
+
+    def test_a_failed_read_after_the_errand_was_taken_still_prints_its_id(self) -> None:
+        self.sayori.fail_reads = True
+        self.poll_fast()
+        done = self.run_client("ask", "--wait", "1", "--file", self.text_file("x"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        self.assertEqual((out["id"], out["result"], out["pending"]), (9, None, True))
+        self.assertEqual(len(self.posts()), 1)
 
     def test_a_question_and_a_wait_for_go_are_passed_on(self) -> None:
         for state, said in (
@@ -304,17 +332,22 @@ class AskTest(ClientTest):
             self.assertEqual(
                 (out["state"], out["result"], out["pending"]), (state, said, False)
             )
+        self.assertEqual(self.posts(), [])
 
-    def test_an_empty_or_too_long_errand_is_not_sent(self) -> None:
+    def test_a_state_that_is_not_known_is_pending(self) -> None:
+        for state, pending in (("working", True), ("undone", False), ("closed", False)):
+            self.sayori.errands = [errand(state, "old")]
+            out = json.loads(self.run_client("ask-result", "--id", "9").stdout)
+            self.assertEqual(out["pending"], pending)
+            self.assertEqual(out["result"], None if pending else "old")
+
+    def test_an_empty_or_too_long_errand_or_a_bad_id_is_not_sent(self) -> None:
         for text in ("  \n", "あ" * 2001):
             done = self.run_client("ask", "--file", self.text_file(text))
             self.assertEqual(done.returncode, 1)
-        self.assertEqual(
-            self.run_client(
-                "ask-more", "--id", "0", "--file", self.text_file("x")
-            ).returncode,
-            2,
-        )
+        more = self.run_client("ask-more", "--id", "0", "--file", self.text_file("x"))
+        self.assertEqual(more.returncode, 2)
+        self.assertEqual(self.run_client("ask-result", "--id", "0").returncode, 2)
         self.assertEqual(self.sayori.requests, [])
 
     def test_the_limit_is_explained(self) -> None:
@@ -322,3 +355,7 @@ class AskTest(ClientTest):
         done = self.run_client("ask", "--file", self.text_file("x"))
         self.assertEqual(done.returncode, 1)
         self.assertIn("errands today", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

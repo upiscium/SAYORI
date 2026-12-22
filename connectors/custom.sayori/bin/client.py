@@ -48,7 +48,7 @@ DEV_BASE = os.environ.get("SAYORI_DEV_BASE") if TOKEN_FILE else None
 REFUSED = {
     401: "the token is wrong or was changed. Re-register the credential.",
     404: "no such request, or the front does not forward /muse/.",
-    409: "the request was already answered, or it expired.",
+    409: "the request was already answered, or it expired; or the errand is not waiting for more.",
     411: "the request had no length.",
     413: "the answer is too large.",
     422: "the item or answer is not in the form SAYORI takes (see CONNECTOR.md).",
@@ -179,8 +179,12 @@ def ask_text(path: Path) -> str:
     return text
 
 
-def shown(errand: dict, waited: bool) -> dict:
-    """What 澪 needs: the state, SAYORI's last words, and whether the result is there."""
+DONE = ("done", "failed", "needs_answer", "awaiting_go", "undone", "closed")
+
+
+def shown(errand: dict, waited: bool, lost: bool = False) -> dict:
+    """What 澪 needs: the state, SAYORI's last words, and whether the result is there.
+    Only a state SAYORI is known to end in counts as a result; anything else is pending."""
     talk = errand.get("talk") if isinstance(errand.get("talk"), list) else []
     said = [
         t.get("body")
@@ -188,7 +192,7 @@ def shown(errand: dict, waited: bool) -> dict:
         if isinstance(t, dict) and t.get("type") == "answered"
     ]
     state = errand.get("state")
-    pending = state in WAITING
+    pending = lost or state not in DONE
     return {
         "id": errand.get("id"),
         "state": state,
@@ -199,15 +203,22 @@ def shown(errand: dict, waited: bool) -> dict:
 
 
 def wait_for(errand: dict, seconds: float, poll: float) -> dict:
-    """Read the errand again until SAYORI has answered or the time is up (reads only)."""
+    """Read the errand again until SAYORI has answered or the time is up (reads only).
+    The errand exists from here on: a read that fails must not lose its id, or 澪 would
+    ask again and the thing would be entered twice."""
+    item_id = errand["id"]
     deadline = time.monotonic() + seconds
     waited = False
-    while errand.get("state") in WAITING and time.monotonic() + poll <= deadline:
+    while errand.get("state") not in DONE and time.monotonic() + poll <= deadline:
         time.sleep(poll)
         waited = True
-        errand = call(f"requests/{errand['id']}", None, "GET")
-        if not isinstance(errand, dict):
-            raise ConnectorError("SAYORI returned something that is not an errand")
+        try:
+            read = call(f"requests/{item_id}", None, "GET")
+        except ConnectorError:
+            return shown(errand | {"id": item_id}, waited, lost=True)
+        if not isinstance(read, dict):
+            return shown(errand | {"id": item_id}, waited, lost=True)
+        errand = read | {"id": item_id}
     return shown(errand, waited)
 
 
