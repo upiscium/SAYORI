@@ -11,7 +11,7 @@ from unittest import mock
 
 from sayori_runner import ask, vault_ask, vault_ledger, vault_tasks
 from sayori_runner.claude_cli import Session
-from sayori_runner.vault_dav import Conflict, Entry, File, VaultError
+from sayori_runner.vault_dav import Conflict, Entry, File, Unconfirmed, VaultError
 
 NOW = datetime(2026, 12, 22, 1, 0, 5, 123000, tzinfo=UTC)  # 10:00:05.123 in Japan
 TEMPLATE = "---\ntype: task\ntitle:\n---\n# __TITLE__\n## Memo\n"
@@ -301,13 +301,85 @@ class ApplyTest(unittest.TestCase):
                 self.assertNotEqual(done.text, "入れました")
                 self.assertEqual(self.v.files, before)
 
+    def test_a_second_wish_that_cannot_be_checked_stops_the_first_one_too(self) -> None:
+        before = dict(self.v.files)
+        for second in (
+            {"kind": "task_dates", "task": 9, "due": "2026-12-25"},
+            {"kind": "ledger_expense", "amount": 850, "cat": "おやつ", "pay": "クレカ"},
+        ):
+            done = self.run_ops({"kind": "task_create", "title": "x"}, second)
+            self.assertEqual((done.outcome, done.actions), ("failed", ()))
+            self.assertEqual(self.v.files, before)
+
     def test_a_failure_after_a_write_keeps_what_was_written_so_that_it_can_be_undone(self) -> None:
-        done = self.run_ops(
-            {"kind": "task_done", "task": 1}, {"kind": "task_dates", "task": 9, "due": "2026-12-25"}
-        )
+        del self.v.files[vault_ask.TASK_TEMPLATE]
+        done = self.run_ops({"kind": "task_done", "task": 1}, {"kind": "task_create", "title": "x"})
         self.assertEqual(done.outcome, "done")
-        self.assertEqual(len(done.actions), 1)
+        self.assertEqual([a["kind"] for a in done.actions], ["task_done"])
         self.assertIn("途中で失敗しました", done.text)
+        self.assertEqual(vault_ask.undo(done.actions, self.v).outcome, "undone")
+
+    def test_an_unexpected_error_after_a_write_keeps_the_record_too(self) -> None:
+        with mock.patch.object(vault_ask, "_ledger", side_effect=AssertionError("boom")):
+            done = self.run_ops(
+                {"kind": "task_done", "task": 1},
+                {"kind": "ledger_expense", "amount": 1, "cat": "食費", "pay": "現金"},
+            )
+        self.assertEqual((done.outcome, len(done.actions)), ("done", 1))
+        self.assertNotIn("boom", done.text)
+
+    def test_a_write_whose_new_version_cannot_be_read_still_counts_and_can_be_undone(self) -> None:
+        real_create, real_replace = self.v.create, self.v.replace
+
+        def create(path: str, data: bytes) -> str:
+            real_create(path, data)
+            raise Unconfirmed("written")
+
+        def replace(path: str, data: bytes, etag: str) -> str:
+            real_replace(path, data, etag)
+            raise Unconfirmed("written")
+
+        with mock.patch.multiple(self.v, create=create, replace=replace):
+            done = self.run_ops(
+                {"kind": "task_create", "title": "x"},
+                {"kind": "ledger_expense", "amount": 1, "cat": "食費", "pay": "現金"},
+            )
+        self.assertEqual((done.outcome, len(done.actions)), ("done", 2))
+        self.assertEqual(self.v.text(NOTE).count("[expense:: 1]"), 1)
+        self.assertEqual(vault_ask.undo(done.actions, self.v).outcome, "undone")
+        self.assertNotIn(done.actions[0]["target"], self.v.files)
+        self.assertNotIn("[expense:: 1]", self.v.text(NOTE))
+
+    def test_values_out_of_range_are_not_written(self) -> None:
+        before = dict(self.v.files)
+        for op in (
+            {"kind": "task_create", "title": "あ" * 61},
+            {"kind": "task_create", "title": "x", "due": "9999-12-31"},
+            {"kind": "task_create", "title": "x", "due": "２０２６-12-25"},
+            {"kind": "task_create", "title": "x", "start": "2026-12-25"},
+            {"kind": "ledger_expense", "amount": 10**30, "cat": "食費", "pay": "現金"},
+            {
+                "kind": "ledger_expense",
+                "amount": 1,
+                "cat": "食費",
+                "pay": "現金",
+                "date": "2028-01-01",
+            },
+            {"kind": "ledger_expense", "amount": True, "cat": "食費", "pay": "現金"},
+        ):
+            with self.subTest(op=op):
+                done = self.run_ops(op)
+                self.assertEqual(done.outcome, "failed")
+                self.assertIn("何もしていません", done.text)
+                self.assertTrue(all(ord(c) > 127 or not c.isalpha() for c in done.text), done.text)
+                self.assertEqual(self.v.files, before)
+
+    def test_an_undo_while_the_vault_is_down_changes_nothing_and_says_so(self) -> None:
+        done = self.run_ops({"kind": "task_done", "task": 1})
+        self.v.fail = True
+        undone = vault_ask.undo(done.actions, self.v)
+        self.assertEqual(undone.outcome, "undo_failed")
+        self.assertIn("同期先に書けませんでした", undone.text)
 
     def test_an_unreachable_vault_is_a_failure_that_says_so(self) -> None:
         self.v.fail = True

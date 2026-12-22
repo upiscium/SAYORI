@@ -8,15 +8,17 @@ what is still as this module left it.
 Titles, amounts and file contents are never printed or logged.
 """
 
+import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import vault_ledger, vault_tasks
-from .vault_dav import Conflict, Vault, VaultError
+from .vault_dav import Conflict, Unconfirmed, Vault, VaultError
 from .vault_ledger import EXPENSE_HEADING, INCOME_HEADING, Lists
 
 TASK_ROOT = "02-Task"
@@ -26,6 +28,12 @@ SETTINGS = "96-Global/02-ledger/settings.json"
 OPEN = ("todo", "doing")
 MAX_TASKS = 300
 MAX_OPS = 2
+MAX_TITLE = 60  # the file name must stay under 255 bytes, also in Japanese
+MAX_AMOUNT = 100_000_000
+MAX_MEMO = 200
+TASK_DAYS = 366 * 5  # how far from today a task's dates may be
+LEDGER_DAYS = 366  # how far from today a ledger line's date may be
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 TRIES = 3
 KINDS = ("task_create", "task_dates", "task_done", "ledger_expense", "ledger_income")
 VAULT_KINDS = ("task_create", "task_update", "task_done", "ledger_add")
@@ -42,7 +50,8 @@ BUSY = "ほかの端末と書き込みが重なり、書けませんでした。
 PARTLY = "途中で失敗しました。入った分：{done}。Obsidian を確かめてください。"
 SPLIT = "予定と、タスク・家計簿は、分けて頼んでください（タスク・家計簿の分は、何もしていません）。"
 UNDONE = "取り消しました。"
-UNDO_REFUSED = "入れた後に変わっていたので、取り消していません。Obsidian で直してください：{what}"
+UNDO_REFUSED = "取り消していません。Obsidian で直してください：{what}"
+WRONG = "途中で失敗しました。Obsidian を確かめてください。"
 UNDO_PARTLY = "一部だけ取り消しました。取り消していないもの（Obsidian で直してください）：{what}"
 
 SCHEMA: dict[str, Any] = {
@@ -144,6 +153,9 @@ def connect(env: Mapping[str, str]) -> Vault | None:
 
 
 def cache_file(env: Mapping[str, str]) -> Path | None:
+    given = env.get("SAYORI_CACHE_DIR", "").strip()
+    if given:
+        return Path(given) / "vault-tasks.json"
     home = env.get("HOME", "").strip()
     return Path(home) / ".cache" / "sayori" / "vault-tasks.json" if home else None
 
@@ -243,65 +255,136 @@ def wanted(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [op for op in ops if isinstance(op, dict)]
 
 
+class Bad(ValueError):
+    """What the model wants cannot be checked. The message is for the owner."""
+
+
 def _str(op: Mapping[str, Any], key: str) -> str | None:
     value = op.get(key)
     return value.strip() or None if isinstance(value, str) else None
 
 
+def _today(now: datetime) -> date:
+    return now.astimezone(vault_tasks.TOKYO).date()
+
+
+def _date(op: Mapping[str, Any], key: str, now: datetime, days: int) -> str | None:
+    """A real date not too far from today, or None when it is not given."""
+    value = _str(op, key)
+    if value is None:
+        return None
+    try:
+        if not DATE.fullmatch(value):
+            raise ValueError
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise Bad("日付が読み取れない") from None
+    if abs(day - _today(now)) > timedelta(days=days):
+        raise Bad("日付が今日から遠すぎる")
+    return value
+
+
 def _target(op: Mapping[str, Any], ctx: Context) -> OpenTask:
     n = op.get("task")
     if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(ctx.tasks):
-        raise ValueError("タスクの番号が一覧に無い")
+        raise Bad("タスクの番号が一覧に無い")
     return ctx.tasks[n - 1]
 
 
-def _update(vault: Vault, path: str, change: Any) -> tuple[str, str]:
-    """Read, change, write only if nobody wrote in between. Returns (old text, new text)."""
+def _checked(op: Mapping[str, Any], ctx: Context, now: datetime) -> dict[str, Any]:
+    """One wish with every value checked, before anything is written."""
+    kind = op.get("kind")
+    if kind == "task_create":
+        title = _str(op, "title")
+        if title is None or len(title) > MAX_TITLE or len(title.splitlines()) != 1:
+            raise Bad("タスクの題が無いか、長すぎる")
+        start, due = (_date(op, key, now, TASK_DAYS) for key in ("start", "due"))
+        if start and (due is None or start > due):
+            raise Bad("始まりの日が、期限より後か、期限が無い")
+        return {"kind": kind, "title": title, "start": start, "due": due}
+    if kind == "task_dates":
+        task, due = _target(op, ctx), _date(op, "due", now, TASK_DAYS)
+        start = _date(op, "start", now, TASK_DAYS)
+        if due is None or (start and start > due):
+            raise Bad("新しい期限が無いか、始まりの日が期限より後")
+        return {"kind": kind, "task": task, "start": start, "due": due}
+    if kind == "task_done":
+        return {"kind": kind, "task": _target(op, ctx)}
+    if kind in ("ledger_expense", "ledger_income"):
+        expense = kind == "ledger_expense"
+        amount, cat, pay = op.get("amount"), _str(op, "cat"), _str(op, "pay")
+        if not isinstance(amount, int) or isinstance(amount, bool) or not 0 < amount <= MAX_AMOUNT:
+            raise Bad("金額が読み取れない")
+        if cat not in (ctx.lists.expense if expense else ctx.lists.income):
+            raise Bad("カテゴリが一覧に無い")
+        if expense and pay not in ctx.lists.payments:
+            raise Bad("支払い方法が一覧に無い")
+        day = _date(op, "date", now, LEDGER_DAYS) or _today(now).isoformat()
+        memo = " ".join((_str(op, "memo") or "").split())[:MAX_MEMO]
+        return {"kind": kind, "amount": amount, "cat": cat, "pay": pay, "date": day, "memo": memo}
+    raise Bad("知らない種類の操作")
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _create(vault: Vault, path: str, data: bytes) -> None:
+    try:
+        vault.create(path, data)
+    except Unconfirmed:
+        pass  # it was written; the version is read again when it is needed
+
+
+def _replace(vault: Vault, path: str, data: bytes, etag: str) -> None:
+    try:
+        vault.replace(path, data, etag)
+    except Unconfirmed:
+        pass
+
+
+def _update(vault: Vault, path: str, change: Any) -> None:
+    """Read, change, write only if nobody wrote in between."""
     for _ in range(TRIES):
         file = vault.get(path)
         if file is None:
             raise Refused("相手のファイルが見つかりませんでした。")
-        old = _text(file.data)
-        new = change(old)
+        new = change(_text(file.data))
         try:
-            vault.replace(path, new.encode("utf-8"), file.etag)
+            _replace(vault, path, new.encode("utf-8"), file.etag)
         except Conflict:
             continue
-        return old, new
+        return
     raise Refused(BUSY)
 
 
 def _task_create(op: Mapping[str, Any], vault: Vault, now: datetime) -> dict[str, Any]:
-    title, start, due = _str(op, "title"), _str(op, "start"), _str(op, "due")
-    if title is None:
-        raise ValueError("タスクの題が無い")
-    today = f"{now.astimezone(vault_tasks.TOKYO):%Y-%m-%d}"
+    title, start, due = op["title"], op["start"], op["due"]
     template = vault.get(TASK_TEMPLATE)
     if template is None:
         raise Refused("Vault にタスクの雛形が見つかりませんでした。")
-    content = vault_tasks.build_task(title, today, _text(template.data), start, due).encode()
+    text = vault_tasks.build_task(title, _today(now).isoformat(), _text(template.data), start, due)
+    content = text.encode("utf-8")
     path = vault_tasks.task_path(title, now)
     for n in range(1, TRIES + 1):
         target = path if n == 1 else f"{path[:-3]}-{n}.md"
         try:
-            etag = vault.create(target, content)
+            _create(vault, target, content)
         except Conflict:
             continue
         when = f"期限 {due}" if due else "期限なし"
         return {
             "kind": "task_create",
             "target": target,
-            "before": {"etag": etag},
+            # Undo deletes the file only while its content is still this one.
+            "before": {"sha256": _sha(content)},
             "summary": f"タスク『{_one_line(title)}』を入れた（{when}）",
         }
     raise Refused(BUSY)
 
 
-def _task_dates(op: Mapping[str, Any], ctx: Context, vault: Vault) -> dict[str, Any]:
-    task, due = _target(op, ctx), _str(op, "due")
-    if due is None:
-        raise ValueError("新しい期限が無い")
-    asked = _str(op, "start")
+def _task_dates(op: Mapping[str, Any], vault: Vault) -> dict[str, Any]:
+    task, due, asked = op["task"], op["due"], op["start"]
     seen: dict[str, Any] = {}
 
     def change(text: str) -> str:
@@ -323,9 +406,9 @@ def _task_dates(op: Mapping[str, Any], ctx: Context, vault: Vault) -> dict[str, 
     }
 
 
-def _task_done(op: Mapping[str, Any], ctx: Context, vault: Vault, now: datetime) -> dict[str, Any]:
-    task = _target(op, ctx)
-    today = f"{now.astimezone(vault_tasks.TOKYO):%Y-%m-%d}"
+def _task_done(op: Mapping[str, Any], vault: Vault, now: datetime) -> dict[str, Any]:
+    task = op["task"]
+    today = _today(now).isoformat()
     seen: dict[str, Any] = {}
 
     def change(text: str) -> str:
@@ -345,26 +428,17 @@ def _task_done(op: Mapping[str, Any], ctx: Context, vault: Vault, now: datetime)
     }
 
 
-def _ledger(op: Mapping[str, Any], ctx: Context, vault: Vault, now: datetime) -> dict[str, Any]:
-    expense = op.get("kind") == "ledger_expense"
-    date = _str(op, "date") or f"{now.astimezone(vault_tasks.TOKYO):%Y-%m-%d}"
-    amount, cat, pay = op.get("amount"), _str(op, "cat"), _str(op, "pay")
-    memo = _str(op, "memo") or ""
-    if not isinstance(amount, int) or isinstance(amount, bool):
-        raise ValueError("金額が読み取れない")
-    if cat not in (ctx.lists.expense if expense else ctx.lists.income):
-        raise ValueError("カテゴリが一覧に無い")
-    if expense and pay not in ctx.lists.payments:
-        raise ValueError("支払い方法が一覧に無い")
-    if expense:
+def _ledger(op: Mapping[str, Any], vault: Vault) -> dict[str, Any]:
+    day, amount, cat, pay, memo = op["date"], op["amount"], op["cat"], op["pay"], op["memo"]
+    if op["kind"] == "ledger_expense":
         heading = EXPENSE_HEADING
-        line = vault_ledger.expense_line(date, cat, str(pay), amount, memo)
-        summary = f"{date} 支出 {cat} {amount} 円（{pay}）を入れた"
+        line = vault_ledger.expense_line(day, cat, pay, amount, memo)
+        summary = f"{day} 支出 {cat} {amount} 円（{pay}）を入れた"
     else:
         heading = INCOME_HEADING
-        line = vault_ledger.income_line(date, cat, amount, memo)
-        summary = f"{date} 収入 {cat} {amount} 円を入れた"
-    path = vault_ledger.monthly_path(date)
+        line = vault_ledger.income_line(day, cat, amount, memo)
+        summary = f"{day} 収入 {cat} {amount} 円を入れた"
+    path = vault_ledger.monthly_path(day)
     action = {
         "kind": "ledger_add",
         "target": path,
@@ -379,53 +453,56 @@ def _ledger(op: Mapping[str, Any], ctx: Context, vault: Vault, now: datetime) ->
                 if template is None:
                     raise Refused("Vault に月のノートの雛形が見つかりませんでした。")
                 try:
-                    fresh = vault_ledger.new_monthly_note(_text(template.data), date[:7])
+                    fresh = vault_ledger.new_monthly_note(_text(template.data), day[:7])
                 except ValueError as error:
                     raise Refused(
                         "月のノートの雛形に、扱えない記法があります。Obsidian で今月のノートを"
                         "作ってから、もう一度頼んでください。"
                     ) from error
                 data = vault_ledger.add_line(fresh, heading, line)
-                vault.create(path, data.encode("utf-8"))
+                _create(vault, path, data.encode("utf-8"))
             else:
                 data = vault_ledger.add_line(_text(note.data), heading, line)
-                vault.replace(path, data.encode("utf-8"), note.etag)
+                _replace(vault, path, data.encode("utf-8"), note.etag)
         except Conflict:
             continue
         return action
     raise Refused(BUSY)
 
 
+def _write(op: Mapping[str, Any], vault: Vault, now: datetime) -> dict[str, Any]:
+    if op["kind"] == "task_create":
+        return _task_create(op, vault, now)
+    if op["kind"] == "task_dates":
+        return _task_dates(op, vault)
+    if op["kind"] == "task_done":
+        return _task_done(op, vault, now)
+    return _ledger(op, vault)
+
+
 def apply(
     ops: Sequence[Mapping[str, Any]], ctx: Context, vault: Vault, now: datetime, text: str
 ) -> Outcome:
-    """Do what the model wants, after checking it. `text`: the model's words for the owner,
+    """Do what the model wants. Every wish is checked before the first write, so a wish that
+    cannot be checked means that nothing is written. `text`: the model's words for the owner,
     used only when everything was done."""
     if not 1 <= len(ops) <= MAX_OPS:
         return Outcome("failed", BAD.format(why="一度に書けるのは 2 件まで"))
+    try:
+        checked = [_checked(op, ctx, now) for op in ops]
+    except Bad as error:
+        return Outcome("failed", BAD.format(why=error))
     actions: list[dict[str, Any]] = []
     problem = ""
-    for op in ops:
-        kind = op.get("kind")
+    for op in checked:
         try:
-            if kind == "task_create":
-                actions.append(_task_create(op, vault, now))
-            elif kind == "task_dates":
-                actions.append(_task_dates(op, ctx, vault))
-            elif kind == "task_done":
-                actions.append(_task_done(op, ctx, vault, now))
-            elif kind in ("ledger_expense", "ledger_income"):
-                actions.append(_ledger(op, ctx, vault, now))
-            else:
-                raise ValueError("知らない種類の操作")
-        except ValueError as error:
-            # Our own checks speak Japanese; those of the format modules do not.
-            why = str(error) if not str(error).isascii() else "日付・題・金額の形が合わない"
-            problem = BAD.format(why=why)
+            actions.append(_write(op, vault, now))
         except Refused as error:
             problem = str(error)
         except VaultError:
             problem = NO_VAULT
+        except Exception:  # whatever it is: what was written before must stay on record
+            problem = WRONG
         if problem:
             break
     if not problem:
@@ -447,12 +524,12 @@ def _undo_one(action: Mapping[str, Any], vault: Vault) -> None:
         file = vault.get(path)
         if file is None:
             return  # already gone
-        if file.etag != before.get("etag"):
-            raise Refused("中身が変わっていました")
+        if _sha(file.data) != before.get("sha256"):
+            raise Refused("入れた後に、中身が変わっていました")
         try:
             vault.delete(path, file.etag)
         except Conflict as error:
-            raise Refused("中身が変わっていました") from error
+            raise Refused("入れた後に、中身が変わっていました") from error
         return
     if kind == "ledger_add":
         heading, line = before.get("heading"), before.get("line")
@@ -462,7 +539,7 @@ def _undo_one(action: Mapping[str, Any], vault: Vault) -> None:
         def take_out(text: str) -> str:
             left = vault_ledger.remove_line(text, heading, line)
             if left is None:
-                raise Refused("入れた行が見つかりませんでした")
+                raise Refused("入れた行が、そのままの形では見つかりませんでした")
             return left
 
         _update(vault, path, take_out)
@@ -475,7 +552,7 @@ def _undo_one(action: Mapping[str, Any], vault: Vault) -> None:
         def put_back(text: str) -> str:
             now = vault_tasks.read_task(text)
             if now is None or any(getattr(now, key, None) != value for key, value in wrote.items()):
-                raise Refused("その後に変わっていました")
+                raise Refused("その後に、変わっていました")
             try:
                 return vault_tasks.restore(text, fields)
             except ValueError as error:
@@ -495,7 +572,7 @@ def undo(actions: Sequence[Mapping[str, Any]], vault: Vault) -> Outcome:
             undone += 1
         except Refused as error:
             kept.append(f"{action.get('summary')}（{error}）")
-        except (VaultError, ValueError):
+        except Exception:  # the rest must still be tried and told
             kept.append(f"{action.get('summary')}（同期先に書けませんでした）")
     if not kept:
         return Outcome("undone", UNDONE)
