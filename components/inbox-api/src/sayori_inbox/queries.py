@@ -227,9 +227,33 @@ def muse_item(path: str, item_id: int) -> dict[str, Any]:
     }
 
 
-def count_recent(path: str, source: str, after: str) -> int:
+def muse_request(path: str, item_id: int) -> dict[str, Any]:
+    """A request 澪 made (archived or not), with what was asked and answered, oldest first.
+
+    Any other item is not found: she does not see what the human asked for. Comments and the
+    operations are left out.
+    """
     with closing(_connect(path)) as conn:
         row = conn.execute(
-            "SELECT COUNT(*) FROM items WHERE source = ? AND created_at > ?", (source, after)
+            "SELECT id, state, title, created_at, updated_at FROM items"
+            " WHERE id = ? AND kind = 'request' AND source = 'muse'",
+            (item_id,),
+        ).fetchone()
+        if row is None:
+            raise NotFound(item_id)
+        talk = conn.execute(
+            "SELECT type, body, created_at FROM events"
+            " WHERE item_id = ? AND type IN ('asked', 'answered') ORDER BY created_at, id",
+            (item_id,),
+        ).fetchall()
+    return dict(row) | {"talk": [dict(t) for t in talk]}
+
+
+def count_recent(path: str, source: str, after: str) -> int:
+    """Items of `source` made after `after`. Requests are left out: they have their own limit."""
+    with closing(_connect(path)) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM items WHERE source = ? AND kind != 'request' AND created_at > ?",
+            (source, after),
         ).fetchone()
     return int(row[0])
