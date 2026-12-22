@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS request_actions (
     item_id INTEGER NOT NULL REFERENCES items(id),
     seq INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN
-        ('calendar_create', 'calendar_update', 'calendar_delete')),
+        ('calendar_create', 'calendar_update', 'calendar_delete',
+         'task_create', 'task_update', 'task_done', 'ledger_add')),
     target TEXT NOT NULL,
     "before" TEXT,
     summary TEXT NOT NULL,
@@ -173,6 +174,36 @@ def _widen_items(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'items'", last)
 
 
+def _request_actions_table_sql() -> str:
+    start = SCHEMA.index("CREATE TABLE IF NOT EXISTS request_actions")
+    return SCHEMA[start : SCHEMA.index(";", start)]
+
+
+def _widen_request_actions(conn: sqlite3.Connection) -> None:
+    """Rebuild `request_actions` when the file's CHECK on `kind` lacks a value SCHEMA has now.
+
+    Same way as `_widen_event_types`: every row is copied as it is, in `(item_id, seq)` order.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'request_actions'"
+    ).fetchone()
+    if row is None or _allowed(_request_actions_table_sql(), "kind") <= _allowed(row[0], "kind"):
+        return
+    columns = 'item_id, seq, kind, target, "before", summary, state, created_at, updated_at'
+    conn.execute("DROP TABLE IF EXISTS request_actions_new")
+    conn.execute(
+        _request_actions_table_sql().replace(
+            "CREATE TABLE IF NOT EXISTS request_actions", "CREATE TABLE request_actions_new"
+        )
+    )
+    conn.execute(
+        f"INSERT INTO request_actions_new ({columns})"  # noqa: S608
+        f" SELECT {columns} FROM request_actions ORDER BY item_id, seq"
+    )
+    conn.execute("DROP TABLE request_actions")
+    conn.execute("ALTER TABLE request_actions_new RENAME TO request_actions")
+
+
 def _add_archived_at(conn: sqlite3.Connection) -> None:
     """Add `items.archived_at` (NULL for every row) to a file made before archiving."""
     columns = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
@@ -187,6 +218,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _widen_event_types(conn)
         _add_archived_at(conn)
         _widen_items(conn)
+        _widen_request_actions(conn)
     except BaseException:
         conn.execute("ROLLBACK")
         raise

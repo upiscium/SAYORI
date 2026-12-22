@@ -82,7 +82,7 @@ uv run python -m sayori_inbox.passphrase
 
 種類 `request` の項目。状態は `requested`（受け付けた）・`done`・`failed`・`needs_answer`・`awaiting_go`・`go_given`・`undo_requested`・`undone`・`closed`。記録（`events`）の種類に `asked`（本人が書いた文）・`answered`（結果の文）・`undo` がある。用件に対する、読んだ・直接直す・差し戻す・差し戻しの取り消しは 409。
 
-行った操作は表 `request_actions` に持つ：`item_id`・`seq`（用件ごとに 1 から。`(item_id, seq)` は一意）・`kind`（`calendar_create`・`calendar_update`・`calendar_delete`）・`target`（操作した相手）・`before`（変える前の値の JSON。無ければ NULL）・`summary`（人が読む 1 行）・`state`（`done`・`pending`・`undone`・`cancelled`）・`created_at`・`updated_at`。種類も表も無い古いファイルは、起動時に移行する（既存の行は変えない）。
+行った操作は表 `request_actions` に持つ：`item_id`・`seq`（用件ごとに 1 から。`(item_id, seq)` は一意）・`kind`（`calendar_create`・`calendar_update`・`calendar_delete`・`task_create`・`task_update`・`task_done`・`ledger_add`）・`target`（操作した相手）・`before`（変える前の値の JSON。無ければ NULL）・`summary`（人が読む 1 行）・`state`（`done`・`pending`・`undone`・`cancelled`）・`created_at`・`updated_at`。種類も表も無い古いファイルは、起動時に移行する（既存の行は変えない）。
 
 - `GET /internal/requests?state=open`：`requested`・`go_given`・`undo_requested` の用件を、`updated_at` の古い順に返す。各行は、項目の値・`events`・`actions`（`seq`・`kind`・`target`・`before`〔JSON のオブジェクトか `null`〕・`summary`・`state`・`created_at`・`updated_at`）。`state=stale&older_than_seconds=N`（N は 60〜86400、既定 300。範囲の外は 422）は、同じ 3 つの状態のうち、`updated_at` が N 秒より前の用件を、同じ形で返す。
 - `POST /internal/requests/{item_id}/results`：結果を届ける。`expected_state`（`requested`・`go_given`・`undo_requested`）、`outcome`、`text`（1〜4000 字）、`actions`（0〜10 個。各 `kind`・`target`・`summary`〔どちらも 1〜1000 字〕と、任意の `before`〔JSON のオブジェクト〕）。応答は `{"applied": true|false, "item": <項目>}`。用件でない項目は 409、無い項目は 404。
