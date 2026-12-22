@@ -919,9 +919,10 @@ def test_requests_are_not_on_the_muse_routes(db_path, clock, monkeypatch):
         headers=INTERNAL,
     )
     before = snap(db_path)
+    # The human's request is not 澪's: her own request routes do not find it (#73).
     refused = [
-        c.post("/muse/requests", json={"text": "頼む"}, headers=MUSE),
-        c.get("/muse/requests", headers=MUSE),
+        c.get(f"/muse/requests/{i}", headers=MUSE),
+        c.post(f"/muse/requests/{i}/followups", json={"text": "続き"}, headers=MUSE),
         c.post(f"/muse/requests/{i}/results", json=RESULT, headers=MUSE),
         c.post(f"/muse/items/{i}/followups", json={"text": "続き"}, headers=MUSE),
         c.post(f"/muse/items/{i}/undo", headers=MUSE),

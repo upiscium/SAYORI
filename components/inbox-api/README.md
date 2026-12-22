@@ -107,10 +107,17 @@ uv run python -m sayori_inbox.passphrase
 - `GET /muse/items`：アーカイブしていない項目の一覧（`id`・`kind`・`state`・`title`・`source`・`created_at`・`updated_at`）と、`awaiting_go_count`・`unread_count`。
 - `GET /muse/items/{item_id}`：項目 1 件。一覧の値に加えて `body`・`draft`（今の下書きの本文）・`draft_version`・`events`（`type`・`actor`・`created_at` だけ）。アーカイブ済み・無い項目は 404。
 
-用件（`request`）は `/muse/*` に出さない（一覧に入れず、1 件は 404。`awaiting_go_count` にも数えない）。用件を作る・進める経路も `/muse/*` に無い。
+澪 から頼む用件（設計：`docs/ask-muse/DESIGN.md`）：
+- `POST /muse/requests`：澪 が本人の代わりに頼む。`text`（`POST /api/requests` と同じ決まり：前後の空白を除いて 1〜2000 字。それ以外は 422）。種類 `request`・状態 `requested`・`source` が `muse`・`body` が `text`・`title` が最初の行の先頭 40 字の項目を作り、記録 `asked`（`actor=human`）を足す。応答は 201 と、`GET /muse/requests/{item_id}` と同じ形。24 時間に 30 件まで（超えると 429 で、作らない）。この上限は `POST /muse/items` の 50 件とは別に数える（`POST /muse/items` の上限は用件を数えない）。
+- `GET /muse/requests/{item_id}`：澪 から頼んだ用件 1 件（アーカイブ済みも）。`id`・`state`・`title`・`created_at`・`updated_at`・`talk`（記録のうち `asked`・`answered` だけを古い順に。各要素は `type`・`body`・`created_at`）。ほかの記録と行った操作は返さない。本人が頼んだ用件（`source` が `muse` でない）・用件でない項目・無い項目は 404。
+- `POST /muse/requests/{item_id}/followups`：続きを書く。`text` は `POST /muse/requests` と同じ。対象は `GET /muse/requests/{item_id}` と同じ決まり（それ以外は 404）。`done`・`failed`・`needs_answer` のときだけ `requested` に戻して記録 `asked`（`actor=human`）を足し、`GET /muse/requests/{item_id}` と同じ形を返す。それ以外の状態とアーカイブ済みは 409。
 
-澪 用の鍵でできる変更は、項目を入れることと、依頼に返事を届けることだけ。GO・閉じる・直す・アーカイブの経路は `/muse/*` に無い。
+澪 から頼んだ用件は、本人の画面と runner には、ほかの用件と同じ形で出る（`source` が `muse`）。GO・閉じる・取り消すは、ブラウザの経路（`/api/items/{item_id}/…`）だけでできる。
 
-`/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身はログに書かない。
+本人が頼んだ用件は `/muse/*` に出さない（`GET /muse/items` の一覧に入れず、`GET /muse/items/{item_id}`・`/muse/requests/{item_id}` は 404。`awaiting_go_count` にも数えない）。`GET /muse/items` と `GET /muse/items/{item_id}` は、澪 から頼んだ用件も出さない。
+
+澪 用の鍵でできる変更は、項目を入れること、依頼に返事を届けること、用件を頼むこと・その続きを書くことだけ。GO・閉じる・直す・取り消す・アーカイブの経路は `/muse/*` に無い。
+
+`/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身と、用件・結果の文はログに書かない。
 
 状態コード：セッションが無ければ 401、`Origin` が合わなければ 403、無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。

@@ -15,6 +15,10 @@ class Conflict(Exception):
     pass
 
 
+class TooMany(Exception):
+    """Too many requests from one source in a day (answered with 429)."""
+
+
 class Invalid(Exception):
     """A result that does not fit the request as it is stored (answered with 422)."""
 
@@ -283,14 +287,28 @@ def _add_actions(
         )
 
 
-def create_request(path: str, text: str) -> int:
-    """Store what the human asked for. `text` is already trimmed and 1 to 2000 characters."""
+def create_request(
+    path: str, text: str, source: str = "manual", limit: tuple[int, str] | None = None
+) -> int:
+    """Store what the human asked for. `text` is already trimmed and 1 to 2000 characters.
+
+    With `limit` = (count, after): refuse (`TooMany`) when `count` requests of this `source`
+    were made after `after`. The count and the insert share one transaction.
+    """
     with transaction(path) as conn:
+        if limit is not None:
+            made = conn.execute(
+                "SELECT COUNT(*) FROM items"
+                " WHERE kind = 'request' AND source = ? AND created_at > ?",
+                (source, limit[1]),
+            ).fetchone()[0]
+            if made >= limit[0]:
+                raise TooMany(source)
         ts = now()
         cur = conn.execute(
             "INSERT INTO items (kind, state, title, source, body, created_at, updated_at)"
-            " VALUES ('request', 'requested', ?, 'manual', ?, ?, ?)",
-            (text.splitlines()[0][:40], text, ts, ts),
+            " VALUES ('request', 'requested', ?, ?, ?, ?, ?)",
+            (text.splitlines()[0][:40], source, text, ts, ts),
         )
         item_id = cur.lastrowid
         assert item_id is not None
@@ -298,8 +316,13 @@ def create_request(path: str, text: str) -> int:
         return item_id
 
 
-def add_followup(path: str, item_id: int, text: str) -> None:
+def add_followup(path: str, item_id: int, text: str, source: str | None = None) -> None:
+    """Write on. With `source`: a request of another source is `NotFound` (not shown)."""
     with transaction(path) as conn:
+        if source is not None:
+            item = _get(conn, item_id)
+            if item["kind"] != "request" or item["source"] != source:
+                raise NotFound(item_id)
         _request(conn, item_id, FOLLOWUP_STATES)
         _set_state(conn, item_id, "requested")
         _event(conn, item_id, "asked", "human", text)

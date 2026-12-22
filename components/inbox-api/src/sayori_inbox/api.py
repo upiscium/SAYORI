@@ -127,7 +127,8 @@ class ResultIn(_In):
         return self
 
 
-MUSE_ITEMS_PER_DAY = 50
+MUSE_ITEMS_PER_DAY = 50  # notices and approval items; her requests are not counted here
+MUSE_REQUESTS_PER_DAY = 30
 
 
 class MuseItemIn(_In):
@@ -410,3 +411,30 @@ def muse_list_items(request: Request) -> dict[str, Any]:
 @muse.get("/items/{item_id}")
 def muse_get_item(request: Request, item_id: int) -> dict[str, Any]:
     return queries.muse_item(_path(request), item_id)
+
+
+# 澪 asks on the human's behalf: a request like any other, told apart only by its source.
+# She reads and writes on only her own requests; GO, close and undo stay with the browser.
+
+
+@muse.post("/requests", status_code=201)
+def muse_create_request(request: Request, body: RequestIn) -> dict[str, Any]:
+    day_ago = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="microseconds")
+    try:
+        item_id = service.create_request(
+            _path(request), body.text, "muse", (MUSE_REQUESTS_PER_DAY, day_ago)
+        )
+    except service.TooMany:
+        raise HTTPException(429, "too many requests today") from None
+    return queries.muse_request(_path(request), item_id)
+
+
+@muse.get("/requests/{item_id}")
+def muse_get_request(request: Request, item_id: int) -> dict[str, Any]:
+    return queries.muse_request(_path(request), item_id)
+
+
+@muse.post("/requests/{item_id}/followups")
+def muse_followup(request: Request, item_id: int, body: RequestIn) -> dict[str, Any]:
+    service.add_followup(_path(request), item_id, body.text, source="muse")
+    return queries.muse_request(_path(request), item_id)
