@@ -115,7 +115,7 @@ Vault の同期先（Apache の WebDAV）◀──同期──▶ PC・スマホ
 
 - `request_actions` の `kind` に足す：`task_create`・`task_update`・`task_done`・`ledger_add`。`target` は Vault の中のパス、`before` は変える前の値（足した行そのもの／変える前の `start`・`due`・`status`・`completed`）と、書いた後の版の印。
 - 状態・画面・通知は、今のまま（`docs/ask/DESIGN.md` の 4・7・8 節）。**本人のスマホに届くものは変わらない。**
-- 保存形式は変わらない（`kind` は文字の列で、取り得る値を API が確かめているだけ）。
+- 保存形式：`request_actions` の `kind` の値の制限（CHECK）に 4 つを足すので、既存のファイルは起動時に 1 回、今までの移行と同じやり方で表を作り直す。既存の行は変えない（2026-12-22 に訂正。はじめ「変わらない」と書いたのは誤り）。
 
 ## 8. 設定と資格情報
 
