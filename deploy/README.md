@@ -141,6 +141,26 @@ systemctl list-timers 'sayori-*'
 
 トークンを入れ替えるとき：環境ファイルの値を変えて起動し直し、澪 の側で資格情報を登録し直す。
 
+### まとめの Gmail を 澪 に頼む
+
+設計：`docs/gmail-muse/DESIGN.md`。上の手順 6 まで済み、澪 の側の指示文が `gmail_triage` の依頼に答えられるようになってから行う。
+
+1. 環境ファイルに `SAYORI_GMAIL_ACCOUNT=<読ませるアカウント>` と `SAYORI_GMAIL_VIA_MUSE_DIGEST=true` を足す。次のまとめから、Gmail の仕分けは `gmail_triage` の依頼として 澪 に渡る（仕分けの基準 `triage.md` も依頼に入る）。返信の下書きは、今までどおり Claude の CLI が作る。
+2. Slack と Gmail の依頼は先に両方置かれ、合わせて 13 分まで答えを待つ。片方に答えが無くても、もう片方とほかの分は、まとめに載る。答えが無い・検索できなかった・形が違う分は、まとめの先頭に「読めませんでした」と出て、次のまとめが同じ範囲を見る。
+3. `SAYORI_GMAIL_VIA_MUSE_DIGEST` が `true` なのに `SAYORI_GMAIL_ACCOUNT` が無い（または `SAYORI_MUSE_CONNECTOR=true` でない）ときは、澪 に頼まず Gmail の失敗になる。
+
+戻すときは、`SAYORI_GMAIL_VIA_MUSE_DIGEST` の行を消す。
+
+### 急ぎの確認の Gmail を 澪 に頼む
+
+まとめを切り替えて様子を見た後に行う（docs/gmail-muse/DESIGN.md の 7）。
+
+1. 環境ファイルに `SAYORI_GMAIL_VIA_MUSE_URGENT=true` を足す。次の急ぎの確認から、Gmail は `gmail_triage` の依頼として 澪 に渡る。
+2. 見る範囲は、最後に成功した回の 10 分前と、最後のまとめが Gmail を集め終えた時刻の遅いほうから。最後に成功した時刻は、`urgent-failures.json` と同じディレクトリの `urgent-success.json` に残る。
+3. 澪 の答えが無い・検索できなかった・形が違う回は、急ぎの確認の失敗として数え、2 回続けば受信箱の項目と通知で知らせる（1 日 1 回まで）。
+
+戻すときは、`SAYORI_GMAIL_VIA_MUSE_URGENT` の行を消す。
+
 ## 注意
 
 - 届く範囲は LAN と Tailnet だけにする。インターネットには公開しない。
