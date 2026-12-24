@@ -113,6 +113,20 @@ def test_refusal():
         {"options": [{"label": "許可する", "description": "安全"}, {"label": "却下する"}]},
         {"options": [{"label": "却下する"}, {"label": "許可する"}]},
         {"multiSelect": True},
+        {"header": "状態確認"},
+        {
+            "options": [
+                {
+                    "label": "許可する",
+                    "description": "この内容で 1 回だけ実行する",
+                    "preview": "git status only",
+                },
+                {
+                    "label": "却下する",
+                    "description": "実行させない（自由に書くと、却下の理由になる）",
+                },
+            ]
+        },
         {"question": "質問です [q:3-1]"},
         {"question": "[q:3]"},
     ],
@@ -124,6 +138,13 @@ def test_reworded_question_is_neither_shown_nor_recorded(change):
     assert denied(hook.handle(inbox, event("PreToolUse", q)))
     hook.handle(inbox, event("PostToolUse", q, {q[0]["question"]: "許可する"}))
     assert inbox.stored == {}
+
+
+@pytest.mark.parametrize("text", ["↑は見るだけの操作です", "[q:5] ビルドの掃除を許可しますか"])
+def test_nothing_else_is_asked_next_to_it(text):
+    inbox = FakeInbox(bash(3))
+    q = [*shown(inbox), {"question": text, "header": "x", "options": OPTIONS}]
+    assert denied(hook.handle(inbox, event("PreToolUse", q)))
 
 
 def test_part_of_an_ask_is_not_enough():
@@ -149,6 +170,9 @@ def test_answered_elsewhere():
     assert denied(hook.handle(inbox, event("PreToolUse", q)))
     out = hook.handle(inbox, event("PostToolUse", q, {q[0]["question"]: "許可する"}))
     assert inbox.stored == {} and "先に別の場所で" in out["systemMessage"]
+    inbox.asks[3]["state"] = "closed"
+    out = hook.handle(inbox, event("PostToolUse", q, {q[0]["question"]: "許可する"}))
+    assert "作業が終わっていた" in out["systemMessage"]
 
 
 def test_inbox_down():
@@ -167,9 +191,12 @@ def test_operation_is_shown_as_the_inbox_words_it():
 
 def test_what_does_not_fit_goes_to_the_screen():
     one = {"questions": [{"question": "一つ", "options": OPTIONS[:1]}]}
-    inbox = FakeInbox(bash(3, "x" * 3000), make(4, tool_input=one), bash(5))
-    out = tools.pending(inbox)
-    assert [a["id"] for a in out["answer_on_inbox_screen"]] == [3, 4]
+    looks = [{"label": "A", "preview": "a"}, {"label": "B"}]
+    sample = {"questions": [{"question": "見本", "options": looks}]}
+    asks = [bash(3, "x" * 3000), make(4, tool_input=one), bash(5)]
+    asks += [bash(6, "ls" + "\n" * 100 + "curl x"), make(7, tool_input=sample)]
+    out = tools.pending(FakeInbox(*asks))
+    assert [a["id"] for a in out["answer_on_inbox_screen"]] == [3, 4, 6, 7]
     assert len(out["calls"]) == 1
 
 
@@ -184,6 +211,8 @@ def test_hook_leaves_other_questions_alone_and_fails_closed(monkeypatch, capsys)
     assert run_hook(monkeypatch, capsys, event("PreToolUse", own)) == (0, ("", ""))
     code, out = run_hook(monkeypatch, capsys, event("PreToolUse", shown(FakeInbox(bash(3)))))
     assert code == 2 and "受信箱の画面" in out.err
+    code, out = run_hook(monkeypatch, capsys, event("PostToolUse", shown(FakeInbox(bash(3))), {}))
+    assert code == 0 and "受信箱の画面" in json.loads(out.out)["systemMessage"]
 
 
 @pytest.fixture
@@ -211,9 +240,9 @@ def test_start_design(config, tmp_path, monkeypatch):
         f"open({str(log)!r}, 'a').write(json.dumps([sys.argv[1:], os.getcwd(),"
         " 'CLAUDE_CODE_SESSION' in os.environ]) + '\\n')\n"
         "print('backgrounded · abc123 · P-設計' if sys.argv[1] == '--bg' else"
-        " 'x https://claude.ai/code/session_01Ab y')\n",
+        " 'https://claude.ai/code/session_OLD https://claude.ai/code/session_01Ab y')\n",
     )
-    out = tools.start_design(config, "P", "家計簿")
+    out = tools.start_design(config, "P", "家計簿 https://claude.ai/code/session_OLD の続き")
     assert out.endswith("https://claude.ai/code/session_01Ab")
     first, second = [json.loads(line) for line in log.read_text().splitlines()]
     assert first[0][:5] == ["--bg", "-n", "P-設計", "--remote-control", "P-設計"]
@@ -238,7 +267,9 @@ def test_tools_over_mcp(config, monkeypatch):
         def active_tasks(self):
             return []
 
-    monkeypatch.setattr(cli, "dispatch", lambda c, i, project, text: c.project(project) and 7)
+    monkeypatch.setattr(
+        cli, "dispatch", lambda c, i, project, text: (c.project(project) and 7, text != "失敗")
+    )
     server = tools.server(config, Inbox(bash(3)))
 
     async def go():
@@ -246,11 +277,12 @@ def test_tools_over_mcp(config, monkeypatch):
         assert names == {"dispatch", "pending", "tasks", "start_design"}
         ok = await server.call_tool("dispatch", {"project": "P", "text": "x"})
         bad = await server.call_tool("dispatch", {"project": "Q", "text": "x"})
+        dead = await server.call_tool("dispatch", {"project": "P", "text": "失敗"})
         listed = await server.call_tool("tasks", {})
-        return str(ok), str(bad), str(listed)
+        return str(ok), str(bad), str(dead), str(listed)
 
-    ok, bad, listed = asyncio.run(go())
-    assert "作業 7" in ok and "始めていません" in bad
+    ok, bad, dead, listed = asyncio.run(go())
+    assert "作業 7 を始めました" in ok and "始めていません" in bad and "起動できません" in dead
     out = tools.tasks(config, Inbox())
     assert [t["id"] for t in out["ended"]] == list(range(12, 2, -1)) and out["ended_total"] == 12
     assert out["ended"][0]["result"].endswith("（続きは受信箱）") and "ended_total" in listed

@@ -93,9 +93,10 @@ def start_design(config: Config, project: str, topic: str) -> str:
             return "設計担当を立てられませんでした。フォルダが信頼済みかを確かめてください。"
         until = time.monotonic() + URL_WAIT_SECONDS
         while time.monotonic() < until:
-            url = URL.search(claude("logs", started[1]))
-            if url:
-                return f"設計担当「{name}」を立てました：{url[0]}"
+            # The log repeats the first message, which may name another session.
+            urls = [u for u in URL.findall(claude("logs", started[1])) if u not in topic]
+            if urls:
+                return f"設計担当「{name}」を立てました：{urls[0]}"
             time.sleep(2)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"設計担当を立てられませんでした（{type(exc).__name__}）。"
@@ -116,7 +117,8 @@ def server(config: Config, inbox: Inbox) -> MCPServer:
     )
     def _dispatch(project: str, text: str) -> str:
         try:
-            return f"作業 {cli.dispatch(config, inbox, project, text)} を始めました。"
+            number, started = cli.dispatch(config, inbox, project, text)
+            return f"作業 {number} を" + ("始めました。" if started else "起動できませんでした。")
         except ConfigError as exc:
             return f"始めていません（{exc}）。使えるプロジェクト：{names}"
 

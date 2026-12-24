@@ -36,10 +36,11 @@ def _matches(ask: dict[str, Any], shown: list[dict[str, Any]]) -> bool:
 def before(inbox: Inbox, tool_input: dict[str, Any]) -> str | None:
     """Why the question must not be shown, or None."""
     asks = _by_ask(tool_input)
-    if not asks:
-        return "質問の番号の形が違います。pending の返した questions をそのまま渡してください。"
-    if tool_input.get("answers"):
-        return "答えを入れて出すことはできません。"
+    if sum(map(len, asks.values())) != len(tool_input["questions"]):
+        # Next to a question with a number, any other could explain it away or lose its answer.
+        return "pending の返した questions だけを、そのまま渡してください。ほかの質問は別に。"
+    if any(value for key, value in tool_input.items() if key not in ("questions", "metadata")):
+        return "questions だけを渡してください。答えや補足を入れて出すことはできません。"
     for number, shown in asks.items():
         ask = inbox.get_ask(number)
         if ask["state"] not in ("needs_answer", "awaiting_go"):
@@ -59,14 +60,16 @@ def after(inbox: Inbox, tool_input: dict[str, Any], given: dict[str, Any]) -> li
             if stored is None:
                 lines.append(f"質問 {number}：答えを記録していません。{ON_SCREEN}")
             elif not inbox.answer(number, stored):
-                lines.append(f"質問 {number}：先に別の場所で答えていたため、そちらを使います。")
+                closed = inbox.get_ask(number)["state"] == "closed"
+                why = "作業が終わっていたため" if closed else "先に別の場所で答えていたため"
+                lines.append(f"質問 {number}：{why}、今の答えは使いません。")
             elif "allow" in stored:
                 word = "許可" if stored["allow"] else "却下"
                 lines.append(f"質問 {number}：{word}として記録しました。")
             else:
                 lines.append(f"質問 {number}：答えを記録しました。")
         except InboxError:
-            lines.append(f"質問 {number}：受信箱に届かず、記録できていません。{ON_SCREEN}")
+            lines.append(f"質問 {number}：記録できていません。{ON_SCREEN}")
     return lines
 
 
@@ -99,6 +102,7 @@ def handle(inbox: Inbox, event: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> int:
+    event: Any = None
     try:
         event = json.load(sys.stdin)
         if not concerns(event):
@@ -107,7 +111,14 @@ def main() -> int:
         out = handle(Inbox(config.inbox_url, config.inbox_token), event)
     except Exception as exc:  # noqa: BLE001 — 2 stops the question, or shows this to the model
         kind = str(exc) if isinstance(exc, ConfigError) else type(exc).__name__
-        print(f"sayori-worker-hook: {kind}。{ON_SCREEN}", file=sys.stderr)
+        text = f"答えを記録する hook が動きません（{kind}）。{ON_SCREEN}"
+        if isinstance(event, dict) and event.get("hook_event_name") == "PostToolUse":
+            # Too late to stop anything. 0, because the CLI reads this from no other code.
+            more = {"hookEventName": "PostToolUse", "additionalContext": text}
+            out = {"systemMessage": text, "hookSpecificOutput": more}
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        print(text, file=sys.stderr)
         return 2
     if out is not None:
         print(json.dumps(out, ensure_ascii=False))

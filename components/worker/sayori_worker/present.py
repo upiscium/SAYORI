@@ -8,6 +8,7 @@ from typing import Any
 
 ALLOW, REFUSE = "許可する", "却下する"
 MAX_TEXT = 2000  # a longer one is answered on the inbox screen
+MAX_LINES = 30  # so that no line is far below the buttons
 MAX_QUESTIONS = 4  # what AskUserQuestion takes in one call
 TAG = re.compile(r"^\[q:(\d{1,18})-(\d)\]")
 
@@ -39,8 +40,18 @@ def questions(ask: dict[str, Any]) -> list[dict[str, Any]] | None:
             {"label": REFUSE, "description": "実行させない（自由に書くと、却下の理由になる）"},
         ]
         shown = [{"question": text, "header": "許可", "multiSelect": False, "options": options}]
-    fits = len(shown) <= MAX_QUESTIONS and all(
-        len(q["question"]) <= MAX_TEXT and 2 <= len(q["options"]) <= 4 for q in shown
+    previews = any(
+        o.get("preview") for q in worker["input"].get("questions", []) for o in q.get("options", [])
+    )
+    fits = (
+        len(shown) <= MAX_QUESTIONS
+        and not previews
+        and all(
+            len(q["question"]) <= MAX_TEXT
+            and q["question"].count("\n") <= MAX_LINES
+            and 2 <= len(q["options"]) <= 4
+            for q in shown
+        )
     )
     return shown if fits else None
 
@@ -62,13 +73,15 @@ def ask_id(question: Any) -> int | None:
 
 
 def same(shown: list[dict[str, Any]], expected: list[dict[str, Any]]) -> bool:
-    """Whether the owner saw exactly this. The header is a short label and is not compared."""
+    """Whether the owner saw exactly this, with nothing put next to it."""
 
-    def key(q: dict[str, Any]) -> tuple[Any, ...]:
-        options = [(o.get("label"), o.get("description")) for o in q.get("options") or []]
-        return q.get("question"), q.get("multiSelect") is True, options
+    def plain(value: Any) -> Any:
+        """Without the keys that were left empty."""
+        if isinstance(value, dict):
+            return {k: plain(v) for k, v in value.items() if v not in (None, "", False)}
+        return [plain(v) for v in value] if isinstance(value, list) else value
 
-    return [key(q) for q in shown] == [key(q) for q in expected]
+    return plain(shown) == plain(expected)
 
 
 def answer(ask: dict[str, Any], given: dict[str, Any]) -> dict[str, Any] | None:
