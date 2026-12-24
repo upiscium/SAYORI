@@ -29,9 +29,13 @@ sayori-worker tick                                              # 答えの入�
 ```json
 {"hooks": {
   "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "<python> -m sayori_worker.hook"}]}],
-  "PostToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "<python> -m sayori_worker.hook"}]}]
+  "PostToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "<python> -m sayori_worker.hook"}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "<python> -m sayori_worker.handoff"}]}],
+  "SessionStart": [{"matcher": "clear", "hooks": [{"type": "command", "command": "<python> -m sayori_worker.handoff"}]}]
 }}
 ```
+
+`handoff` は、メインの文脈を小さく保つ。文脈が `main_limit`（既定 12 万トークン）を超えると、次の返答の最後に「区切りどきです。/clear と送ってください」と 1 回だけ出させる。`/clear` の後は、直近に届いた文 3 件（12 時間以内、1 件 2000 字まで）を参考として渡す。命令や、ほかのセッションからの文と分かるものは除く（hook には送り主が渡らないので、除ききれないことがある）。文は `data` の `main/` に、本人だけが読める形で控える（古いものは渡さないが、ファイルは残る）。動かなくても、本人の書き込みは止めない。
 
 - 許可になるのは、選択肢「許可する」を選んだときだけ。自由に書くと、それを理由にした却下になる。
 - 長い操作（2000 字か 30 行を超えるもの）、見本（preview）の付いた質問、選択肢の数が合わない質問は、`pending` が番号だけを返す。受信箱の画面で答える。
@@ -44,6 +48,7 @@ sayori-worker tick                                              # 答えの入�
 
 ```toml
 model = "sonnet"
+main_limit = 120000                     # メインが /clear を勧める文脈の量（トークン）
 claude = "claude"                       # 設計担当を立てるコマンド
 data = "~/.local/share/sayori-worker"   # 設定のフォルダの外に置く
 deny_read = ["~/private"]               # 作業役に読ませない場所（SSH の鍵などは、書かなくても入っている）

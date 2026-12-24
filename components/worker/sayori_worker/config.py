@@ -34,6 +34,7 @@ class Config:
     launcher: tuple[str, ...]
     projects: dict[str, Project]
     claude: str = "claude"  # for the design sessions
+    main_limit: int = 120_000  # tokens of context, after which the main session asks for /clear
     path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
     def worktree(self, task_id: int) -> Path:
@@ -82,9 +83,17 @@ def load(path: str | None = None) -> Config:
             ),
             launcher=tuple(raw.get("launcher", ())),
             projects=projects,
+            main_limit=int(raw.get("main_limit", 120_000)),
             claude=raw.get("claude", "claude"),
             path=file,
         )
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError) as exc:
+    except (
+        OSError,
+        tomllib.TOMLDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ) as exc:
         # The message names the kind of error only: the file holds paths and points at the key.
         raise ConfigError(f"cannot read the settings: {type(exc).__name__}") from None
