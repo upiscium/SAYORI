@@ -42,6 +42,30 @@ uv run python -m sayori_inbox.passphrase
 - **項目を作る側**：`/internal/*` は `Authorization: Bearer <鍵>` が要る。鍵なし・違う鍵は 401。
 - セッションは、Cookie の値の SHA-256 だけをデータベース（`sessions` 表）に置く。合言葉・セッションの値・鍵は、ログにも応答にも出さない。
 
+## 稼働の確認（`/healthz` と `/health`）
+
+どちらもログインも鍵も要らない（ゲートの対象の外）。
+
+- `/healthz`（GET）：生きているか。プロセスが応答すれば、中身を確かめずに 200 と `{"status": "ok"}`。Dockerfile の HEALTHCHECK・compose の `service_healthy`・`up --wait` が使う。
+- `/health`（GET）：仕事ができるか。サービスの稼働の一覧が見る。画面のポートの `/health` からも届く（`inbox-web` が中継する）。確かめるのはこのプロセスの中と DB だけで、外（Gmail・GitHub・澪・ntfy）には問い合わせない。
+
+| 状態 | `status` | HTTP |
+|---|---|---|
+| 仕事ができる | `ok` | 200 |
+| 一部だめ | `degraded` | 200 |
+| 仕事ができない | `failed` | 503 |
+
+応答は `status` と `checks` だけ（例 `{"status": "degraded", "checks": {"db": "ok", "config": "ok", "digest": "degraded", "queue": "ok"}}`）。`status` は checks の中でいちばん悪い値。値は `ok`・`degraded`・`failed` だけで、秘密の値・パス・例外の文・項目の題や本文は出さない。
+
+| check | 見るもの | だめなとき |
+|---|---|---|
+| `db` | 読み取り専用の接続（busy timeout 1 秒）で `items` を 1 回読む | 読めない・時間切れ・表が無い → `failed` |
+| `config` | `SAYORI_INBOX_PASSPHRASE_HASH` と `SAYORI_INBOX_INTERNAL_TOKEN` が空でない（澪 の鍵は任意なので見ない） | 空 → `failed` |
+| `digest` | 鍵が `digest:` で始まる項目のうち、最も新しいものの作成時刻 | 15 時間より古い、または 1 件も無い → `degraded` |
+| `queue` | runner を待つ状態（承認の `go_given`、用件の `requested`・`go_given`・`undo_requested`）の項目の更新時刻 | 更新から 60 分を過ぎたものがある → `degraded` |
+
+`failed` にするのは `db` と `config` だけ。外のサービスの不調で起きること（まとめが作れない、GO の後の処理が進まない）は `degraded` にとどめる。時刻は `create_app` の `clock` から取る。
+
 ## API
 
 ブラウザ向け：

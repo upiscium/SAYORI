@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from . import api, auth, jobs, service
 from .config import load_settings
 from .db import init_db, resolve_db_path
+from .health import check as check_health
 from .ratelimit import LoginLimiter
 
 
@@ -42,6 +43,15 @@ def create_app(db_path: str | None = None, clock: Callable[[], float] = time.tim
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/health")
+    def health(request: Request) -> JSONResponse:
+        """Whether the work can be done (`/healthz` only says the process answers)."""
+        status, checks = check_health(
+            request.app.state.db_path, request.app.state.settings, request.app.state.clock()
+        )
+        code = 503 if status == "failed" else 200
+        return JSONResponse({"status": status, "checks": checks}, status_code=code)
 
     app.include_router(auth.router)
     app.include_router(api.browser)

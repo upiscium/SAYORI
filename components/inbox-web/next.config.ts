@@ -16,6 +16,8 @@ const nextConfig: NextConfig = {
     return [
       { source: "/api/:path*", destination: `${inboxApiUrl}/api/:path*` },
       { source: "/muse/:path*", destination: `${inboxApiUrl}/muse/:path*` },
+      // 仕事ができるかの確認（サービスの稼働の一覧が見る。ログインは要らない）。
+      { source: "/health", destination: `${inboxApiUrl}/health` },
     ];
   },
 };
