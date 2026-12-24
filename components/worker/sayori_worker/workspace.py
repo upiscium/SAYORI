@@ -48,6 +48,13 @@ def git(config: Config, task_id: int, *args: str) -> str:
             "core.fsmonitor=false",
             "-c",
             "commit.gpgsign=false",
+            # git runs inside a nested repository to look at it, with the settings found there.
+            "-c",
+            "diff.ignoreSubmodules=all",
+            "-c",
+            "diff.submodule=short",
+            "-c",
+            "submodule.recurse=false",
             *args,
         ],
         tree,
@@ -71,6 +78,7 @@ def prepare(config: Config, project: Project, task_id: int) -> None:
     )
     place = _run(["git", "rev-parse", "--absolute-git-dir"], tree).strip()
     (task / "git-dir").write_text(place, encoding="utf-8")
+    _refuse_nested(config, task_id)
     for command in project.setup:
         _run(["bash", "-c", command], tree, SETUP_TIMEOUT)
     write_test_script(config, project, task_id)
@@ -100,12 +108,27 @@ def test_commands(config: Config, project: Project, task_id: int) -> list[str]:
     return [f"{test_script(config, task_id)} {name}" for name in project.tests]
 
 
-def commit(config: Config, task_id: int, title: str) -> str | None:
-    """Commit what changed, on this host only. Returns the short stat, or None for no change."""
+def _refuse_nested(config: Config, task_id: int) -> None:
+    """Stop at a repository inside the worktree: its settings would run outside the sandbox."""
+    listed = git(config, task_id, "ls-files", "--stage")
+    if any(line.startswith("160000 ") for line in listed.splitlines()):
+        raise WorkspaceError(
+            "作業場所の中に別の git リポジトリがあるため、commit していません"
+            "（submodule は扱えません）"
+        )
+
+
+def commit(config: Config, task_id: int) -> str | None:
+    """Commit what changed, on this host only. Returns the short stat, or None for no change.
+
+    The message says nothing of the request: the branch may go to a public place later.
+    """
+    _refuse_nested(config, task_id)  # `add` looks into the ones git knows already
     git(config, task_id, "add", "--all")
-    if not git(config, task_id, "status", "--porcelain").strip():
+    _refuse_nested(config, task_id)
+    if not git(config, task_id, "diff", "--cached", "--name-only").strip():
         return None
-    message = f"{title}\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+    message = f"作業 {task_id} の変更\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     git(config, task_id, "commit", "-q", "-m", message)
     return git(config, task_id, "show", "--stat", "--format=", "HEAD").strip()
 

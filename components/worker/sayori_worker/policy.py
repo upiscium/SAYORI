@@ -1,5 +1,6 @@
 """What a worker may do without asking (docs/worker/DESIGN.md, section 3.6)."""
 
+import re
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal
@@ -18,6 +19,8 @@ def _inside(value: Any, worktree: Path) -> Path | None:
     """The place `value` names, relative to the worktree, with links and `..` resolved."""
     if not isinstance(value, str) or not value or "\0" in value:
         return None
+    if value != value.strip() or value.startswith("~"):
+        return None  # the CLI trims and expands these, so it would go somewhere else
     root = worktree.resolve()
     try:
         place = (root / value).resolve()
@@ -42,8 +45,8 @@ def decide(
         place = _inside(tool_input.get(WRITE_TOOLS[tool]), worktree)
         if place is None:
             return "ask"
-        # git run by the program outside the sandbox reads this file: never the worker's to write.
-        return "deny" if place.parts[:1] in ((), (".git",)) else "allow"
+        # git run by the program outside the sandbox reads this: never the worker's to write.
+        return "deny" if not place.parts or ".git" in place.parts else "allow"
     if tool == "Bash":
         if tool_input.get("dangerouslyDisableSandbox") or tool_input.get("run_in_background"):
             return "ask"
@@ -52,6 +55,20 @@ def decide(
     return "ask"
 
 
+def pinned(tool: str, tool_input: dict[str, Any], worktree: Path) -> dict[str, Any]:
+    """The input of an allowed file tool, with the place `decide` looked at as a full path.
+
+    What the CLI makes of a path is then what was allowed.
+    """
+    key = (READ_TOOLS | WRITE_TOOLS)[tool]
+    place = _inside(tool_input.get(key) or ".", worktree)
+    assert place is not None
+    return tool_input | {key: str(worktree.resolve() / place)}
+
+
 def _escapes(pattern: Any) -> bool:
     """A pattern that can name something outside the folder it is applied to."""
-    return not isinstance(pattern, str) or pattern.startswith(("/", "~")) or ".." in pattern
+    if not isinstance(pattern, str) or ".." in pattern or "\\" in pattern:
+        return True
+    # A full path or `~`, at the start or as one of several (`{/etc,a}/*`).
+    return re.search(r"(^|[{,(|!\s])[/~]", pattern) is not None

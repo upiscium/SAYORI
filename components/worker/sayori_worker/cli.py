@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,10 +14,12 @@ from .inbox import Conflict, Inbox, InboxError
 from .workspace import WorkspaceError
 
 # A task in `running` with no process for this long has lost its worker.
-LOST_AFTER_SECONDS = 180
+# Long enough for the launcher to build the shell the worker runs in.
+LOST_AFTER_SECONDS = 900
+FINISH_WAITS = (2, 10, 60)
 
 
-def launch(config: Config, project: str, task_id: int) -> None:
+def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> None:
     """Start the run on its own, so it outlives the timer unit that starts it.
 
     `{repo}` in the launcher is the project's own folder: its shell comes from there, never from
@@ -28,16 +31,22 @@ def launch(config: Config, project: str, task_id: int) -> None:
         sys.executable,
         "-m",
         "sayori_worker",
+        # The launcher may not pass the environment on: say which settings, and so which inbox.
+        "--config",
+        str(config.path),
         "run",
         str(task_id),
     ]
-    subprocess.Popen(  # noqa: S603
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    try:
+        subprocess.Popen(  # noqa: S603
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        inbox.finish(task_id, "failed", f"作業役を起動できませんでした（{type(exc).__name__}）。")
 
 
 def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:
@@ -60,7 +69,7 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
             session.clean_environment()
             out = asyncio.run(session.run(config, project, inbox, task, resume))
             if out.kind == "done":
-                stat = workspace.commit(config, task_id, task["title"])
+                stat = workspace.commit(config, task_id)
                 if stat is not None:
                     where = workspace.branch(task_id)
                     out = session.Outcome(
@@ -75,15 +84,32 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
         if out.kind == "stopped":
             return "stopped"
         try:
-            inbox.finish(task_id, out.kind, out.text)
+            _finish(inbox, task_id, out)
         except Conflict:
-            inbox.finish(task_id, "failed", "答えを渡していない質問が残ったまま終わりました。")
+            text = "答えを渡していない質問が残ったまま終わりました。"
+            _finish(inbox, task_id, session.Outcome("failed", text))
             return "failed"
         return out.kind
 
 
+def _finish(inbox: Inbox, task_id: int, out: session.Outcome) -> None:
+    """The work is over and its result is only here: an inbox that restarts must not lose it."""
+    for wait in FINISH_WAITS:
+        try:
+            return inbox.finish(task_id, out.kind, out.text)
+        except Conflict:
+            raise
+        except InboxError:
+            time.sleep(wait)
+    inbox.finish(task_id, out.kind, out.text)
+
+
 def _age(stamp: str) -> float:
     return (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
+
+
+def _lost(task: dict[str, Any]) -> bool:
+    return task["state"] == "running" and _age(task["updated_at"]) > LOST_AFTER_SECONDS
 
 
 def tick(config: Config, inbox: Inbox) -> list[int]:
@@ -103,12 +129,14 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
                 continue
             took = [inbox.resumed(a["id"]) for a in asks if a["state"] == "answered"]
         if any(took):
-            launch(config, task["worker"]["project"], task_id)
+            launch(config, inbox, task["worker"]["project"], task_id)
             started.append(task_id)
-    for task in inbox.active_tasks():
-        if task["state"] == "running" and _age(task["updated_at"]) > LOST_AFTER_SECONDS:
-            with workspace.lock(config, task["id"]) as free:
-                if free:
+    for task in filter(_lost, inbox.active_tasks()):
+        with workspace.lock(config, task["id"]) as free:
+            if free:
+                # Again, now that no worker can be there: it may have stopped at a question.
+                now = _find(inbox.active_tasks(), task["id"])
+                if now is not None and _lost(now):
                     inbox.finish(task["id"], "failed", "作業役が途中で居なくなりました。")
     return started
 
@@ -116,12 +144,13 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
 def dispatch(config: Config, inbox: Inbox, project: str, text: str) -> int:
     config.project(project)
     task_id = inbox.create_task(text, project)["id"]
-    launch(config, project, task_id)
+    launch(config, inbox, project, task_id)
     return task_id
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sayori-worker")
+    parser.add_argument("--config", help="設定のファイル")
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("dispatch", help="作業を 1 つ始める（依頼文は標準入力）")
     new.add_argument("project")
@@ -129,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("tick", help="答えの入った作業を再開する（1 分ごと）")
     args = parser.parse_args(argv)
     try:
-        config = load()
+        config = load(args.config)
         inbox = Inbox(config.inbox_url, config.inbox_token)
         if args.command == "dispatch":
             print(dispatch(config, inbox, args.project, sys.stdin.read().strip()))

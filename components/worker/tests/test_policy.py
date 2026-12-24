@@ -1,6 +1,6 @@
 import pytest
 
-from sayori_worker.policy import decide
+from sayori_worker.policy import decide, pinned
 
 TEST = "/data/tasks/1/worker-test api"
 
@@ -29,6 +29,14 @@ def tree(tmp_path):
         ("Grep", {"pattern": "x"}, "allow"),
         ("Grep", {"pattern": "x", "path": "link"}, "ask"),
         ("Grep", {"pattern": "x", "glob": "../*"}, "ask"),
+        *[("Grep", {"pattern": "x", "path": p}, "ask") for p in ("~", "~/x", " /etc", "/etc ")],
+        *[("Glob", {"pattern": "*", "path": p}, "ask") for p in ("~/x", "\t/etc")],
+        *[("Read", {"file_path": p}, "ask") for p in ("~/.ssh/id", " /etc/passwd")],
+        ("Write", {"file_path": "~/.bashrc"}, "ask"),
+        *[("Glob", {"pattern": p}, "ask") for p in ("~/*", "{/etc,a}/*", "{a,~}/*", " /etc/*")],
+        ("Glob", {"pattern": "{src,tests}/**/*.py"}, "allow"),
+        ("Write", {"file_path": "sub/.git"}, "deny"),
+        ("Write", {"file_path": "sub/.git/config"}, "deny"),
         ("Write", {"file_path": "sub/new.txt"}, "allow"),
         ("Edit", {"file_path": "link/a"}, "ask"),
         ("Write", {"file_path": ".git"}, "deny"),
@@ -57,3 +65,10 @@ def test_decide(tree, tool, tool_input, want):
 
 def test_absolute_path_in_the_worktree_is_inside(tree):
     assert decide("Edit", {"file_path": str(tree / "a")}, tree, []) == "allow"
+
+
+def test_allowed_path_is_handed_on_in_full(tree):
+    (tree / "inner").symlink_to(tree / "sub")
+    root = str(tree.resolve())
+    assert pinned("Grep", {"pattern": "x"}, tree) == {"pattern": "x", "path": root}
+    assert pinned("Read", {"file_path": "inner/a"}, tree)["file_path"] == f"{root}/sub/a"

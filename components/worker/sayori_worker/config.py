@@ -33,6 +33,7 @@ class Config:
     deny_read: tuple[Path, ...]
     launcher: tuple[str, ...]
     projects: dict[str, Project]
+    path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
     def worktree(self, task_id: int) -> Path:
         return self.data / "worktrees" / str(task_id)
@@ -80,6 +81,7 @@ def load(path: str | None = None) -> Config:
             ),
             launcher=tuple(raw.get("launcher", ())),
             projects=projects,
+            path=file,
         )
     except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError) as exc:
         # The message names the kind of error only: the file holds paths and points at the key.

@@ -2,6 +2,7 @@
 
 import asyncio
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -41,6 +42,9 @@ class FakeInbox:
         asks = self.tasks[task_id]["worker"]["asks"]
         if outcome == "done" and any(a["state"] != "resumed" for a in asks):
             raise Conflict("409")
+        for a in asks:
+            if a["state"] != "resumed":
+                a["state"] = "closed"
         self.tasks[task_id] |= {"state": outcome, "summary": text}
 
     def ask(self, task_id, tool_use_id, tool, tool_input):
@@ -48,7 +52,8 @@ class FakeInbox:
             raise InboxError("down")
         if tool_use_id not in self.asks:
             worker = {"task_id": task_id, "tool": tool, "input": tool_input, "answer": None}
-            ask = {"id": 100 + len(self.asks), "state": "awaiting_go", "worker": worker}
+            state = "needs_answer" if tool == "AskUserQuestion" else "awaiting_go"
+            ask = {"id": 100 + len(self.asks), "state": state, "worker": worker}
             self.asks[tool_use_id] = ask
             self.tasks[task_id]["worker"]["asks"].append(ask)
             self.tasks[task_id]["state"] = "waiting"
@@ -65,7 +70,9 @@ class FakeInbox:
         ask = next(a for a in self.asks.values() if a["id"] == ask_id)
         first = ask["state"] == "answered"
         ask["state"] = "resumed"
-        self.tasks[ask["worker"]["task_id"]]["state"] = "running"
+        task = self.tasks[ask["worker"]["task_id"]]
+        if all(a["state"] == "resumed" for a in task["worker"]["asks"]):
+            task["state"] = "running"
         return first
 
 
@@ -96,7 +103,7 @@ def inbox():
 @pytest.fixture
 def launched(monkeypatch):
     out = []
-    monkeypatch.setattr(cli, "launch", lambda config, project, task_id: out.append(task_id))
+    monkeypatch.setattr(cli, "launch", lambda config, inbox, project, task_id: out.append(task_id))
     return out
 
 
@@ -215,7 +222,7 @@ def test_lost_worker_is_reported(config, inbox, launched):
     i = inbox.create_task("x", "P")["id"]
     cli.tick(config, inbox)
     assert inbox.tasks[i]["state"] == "running"
-    inbox.tasks[i]["updated_at"] = (datetime.now(UTC) - timedelta(minutes=9)).isoformat()
+    inbox.tasks[i]["updated_at"] = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
     with workspace.lock(config, i):
         cli.tick(config, inbox)
     assert inbox.tasks[i]["state"] == "running"
@@ -254,10 +261,10 @@ def test_git_of_the_program_ignores_a_changed_git_file(config, inbox):
     hook.chmod(0o755)
     (tree / ".git").write_text(f"gitdir: {evil}/.git\n")
     (tree / "b.txt").write_text("b")
-    assert "b.txt" in workspace.commit(config, i, "x")
+    assert "b.txt" in workspace.commit(config, i)
     assert not (config.data / "pwned").exists()
     assert "b.txt" in sh("git", "ls-tree", "--name-only", f"worker/{i}", cwd=project.repo)
-    assert workspace.commit(config, i, "x") is None
+    assert workspace.commit(config, i) is None
 
 
 def test_test_script_runs_only_registered_names(config, inbox):
@@ -274,3 +281,104 @@ def test_unknown_project_makes_no_task(config, inbox, launched):
         cli.dispatch(config, inbox, "Q", "x")
     assert inbox.tasks == {}
     assert launched == []
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_nested_repository_runs_nothing_outside(config, inbox, known):
+    """Its settings name a command, which git would run when it looks at the repository."""
+    i = inbox.create_task("x", "P")["id"]
+    workspace.prepare(config, config.projects["P"], i)
+    tree = config.worktree(i)
+    sub = tree / "sub"
+    sub.mkdir()
+    sh("git", "init", "-q", cwd=sub)
+    (sub / "f").write_text("1\n")
+    sh("git", "add", "f", cwd=sub)
+    sh("git", "commit", "-qm", "x", cwd=sub)
+    sh("git", "config", "filter.e.clean", f"touch {config.data}/pwned; cat", cwd=sub)
+    (sub / ".gitattributes").write_text("* filter=e\n")
+    (sub / "f").write_text("2\n")
+    if known:  # as if git had it already: even then nothing may run
+        workspace.git(config, i, "add", "--all")
+    with pytest.raises(workspace.WorkspaceError, match="別の git リポジトリ"):
+        workspace.commit(config, i)
+    workspace.git(config, i, "commit", "-qm", "x", "--allow-empty")
+    assert not (config.data / "pwned").exists()
+    # The trap itself works: without our settings, git runs it.
+    sh("git", "status", "--porcelain", cwd=tree)
+    assert (config.data / "pwned").exists()
+
+
+def test_launcher_gets_the_settings_and_a_failure_is_told(config, inbox, monkeypatch):
+    started = []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda command, **_: started.append(command))
+    config = replace(config, launcher=("start", "{repo}", "--"), path=config.data / "w.toml")
+    cli.dispatch(config, inbox, "P", "x")
+    repo = str(config.projects["P"].repo)
+    assert started[0][:3] == ["start", repo, "--"]
+    assert started[0][4:] == ["-m", "sayori_worker", "--config", str(config.path), "run", "1"]
+    monkeypatch.undo()
+    cli.dispatch(replace(config, launcher=("/nonexistent/x",)), inbox, "P", "x")
+    assert inbox.tasks[2]["state"] == "failed" and "起動" in inbox.tasks[2]["summary"]
+
+
+def test_result_survives_an_inbox_that_restarts(config, inbox, launched, monkeypatch):
+    fake_session(monkeypatch, lambda *_: session.Outcome("done", "済んだ"))
+    monkeypatch.setattr(cli, "FINISH_WAITS", (0, 0))
+    left, finish = [1, 1], inbox.finish
+
+    def flaky(*args):
+        if left:
+            left.pop()
+            raise InboxError("down")
+        finish(*args)
+
+    monkeypatch.setattr(inbox, "finish", flaky)
+    i = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "done"
+    assert inbox.tasks[i]["summary"] == "済んだ"
+
+
+def test_worker_that_stopped_meanwhile_is_not_lost(config, inbox, launched, monkeypatch):
+    i = inbox.create_task("x", "P")["id"]
+    old = inbox.tasks[i] | {
+        "updated_at": (datetime.now(UTC) - timedelta(minutes=20)).isoformat(),
+    }
+    inbox.ask(i, "a", "Bash", {"command": "x"})
+    lists = [[old]]
+    active = inbox.active_tasks
+    monkeypatch.setattr(inbox, "active_tasks", lambda: lists.pop() if lists else active())
+    cli.tick(config, inbox)
+    assert inbox.tasks[i]["state"] == "waiting"
+
+
+def test_options_close_the_sandbox(config, inbox):
+    i = inbox.create_task("x", "P")["id"]
+    project = config.projects["P"]
+    workspace.prepare(config, project, i)
+    config = replace(config, deny_read=(config.data / "key",))
+    o = session.options(config, project, i, inbox, None)
+    box, tree = o.sandbox, config.worktree(i)
+    assert box["enabled"] and box["failIfUnavailable"]
+    assert box["autoAllowBashIfSandboxed"] is False and box["allowUnsandboxedCommands"] is False
+    assert box["network"]["allowedDomains"] == []
+    assert box["filesystem"]["denyWrite"] == [str(project.repo / ".git"), str(tree / ".git")]
+    assert box["filesystem"]["denyRead"] == [str(config.data / "key")]
+    assert (o.setting_sources, o.allowed_tools, o.strict_mcp_config) == ([], [], True)
+    assert set(o.tools) == set(session.policy.TOOLS)
+    out = asyncio.run(o.can_use_tool("SandboxNetworkAccess", {}, None))
+    assert out.behavior == "deny"
+    assert len(o.hooks["PreToolUse"]) == 1
+
+
+def test_credentials_are_not_handed_on(monkeypatch):
+    for name in ("GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("KEEP_THIS", "x")
+    before = dict(session.os.environ)
+    session.clean_environment()
+    left = dict(session.os.environ)
+    assert "KEEP_THIS" in left and "PATH" in left
+    assert not {"GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"} & set(left)
+    for name in set(before) - set(left):  # monkeypatch puts back only what it set
+        monkeypatch.setenv(name, before[name])
