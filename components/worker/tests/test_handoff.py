@@ -133,3 +133,17 @@ def test_only_clear_brings_requests_back(config, monkeypatch, capsys):
     assert run(monkeypatch, capsys, start | {"source": "startup"}) == (0, "")
     code, out = run(monkeypatch, capsys, start | {"source": "clear"})
     assert code == 0 and "頼みごと" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_broken_character_does_not_lose_the_others(config, monkeypatch):
+    say(config, "ふつうの依頼")
+    say(config, "壊れた文字 \ud800")
+    monkeypatch.setattr(handoff, "load", lambda: config)
+    event = {"hook_event_name": "SessionStart", "source": "clear", "session_id": "s"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="utf-8"))
+    assert handoff.main() == 0
+    sys.stdout.flush()
+    out = json.loads(raw.getvalue())["hookSpecificOutput"]["additionalContext"]
+    assert "ふつうの依頼" in out

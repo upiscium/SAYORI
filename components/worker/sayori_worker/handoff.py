@@ -137,7 +137,7 @@ def main() -> int:
         return 0
     if text is not None:
         out = {"hookEventName": name, "additionalContext": text}
-        print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
+        print(json.dumps({"hookSpecificOutput": out}))  # ASCII, for the same reason
     return 0
 
 
