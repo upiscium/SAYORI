@@ -167,7 +167,11 @@ function Operation({ item, busy, act }: Props) {
     <>
       <h3 className={styles.sectionTitle}>実行しようとしていること（{item.worker?.tool}）</h3>
       {/* 許可するのは、ここに見えているものの全部。省かずに、そのままの文字で見せる。 */}
-      <pre className={styles.command}>{item.worker?.shown}</pre>
+      {item.worker?.shown ? (
+        <pre className={styles.command}>{item.worker.shown}</pre>
+      ) : (
+        <p className={styles.error}>操作の中身を読めません。中身が見えるまで、許可はできません。</p>
+      )}
       {answer && (
         <p className={styles.waiting}>
           {answer.allow ? "許可しました。" : `却下しました。${answer.reason ?? ""}`}
@@ -179,7 +183,7 @@ function Operation({ item, busy, act }: Props) {
             label="許可する"
             confirmLabel="この内容で 1 回だけ許可する"
             tone="primary"
-            disabled={busy}
+            disabled={busy || !item.worker?.shown}
             onConfirm={() => act(() => send(item, { allow: true }), "許可しました。")}
           />
           <ConfirmButton

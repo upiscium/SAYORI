@@ -79,7 +79,7 @@ test("操作の全文を見て、許可か却下を選べる", async ({ page, re
   await expect(page.getByText('"dangerouslyDisableSandbox": true')).toBeVisible();
   // 文字の向きを変える文字は、番号で見える。
   await expect(page.getByText('"timeout": "⟦U+202E⟧001"')).toBeVisible();
-  await expect(page.getByText("作業役の説明：状態を見るだけ")).toBeVisible();
+  await expect(page.getByText('作業役の説明（正しいとは限りません）："状態を見るだけ"')).toBeVisible();
 
   await page.getByRole("button", { name: "許可する", exact: true }).click();
   expect((await fetchItem(page, id)).state).toBe("awaiting_go"); // 確かめの 1 段を挟む
@@ -138,4 +138,18 @@ test("作業が失敗すると、残った質問は閉じ、片付けられる",
   await expect(page.getByText("作業が終わったため、閉じました。")).toBeVisible();
   await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
   await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeVisible();
+});
+
+test("操作の中身が届いていなければ、許可できない", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("公開して"));
+  const id = await ask(request, t, "Bash", { command: "ls" });
+  await page.route(`**/api/items/${id}`, async (route) => {
+    const response = await route.fetch();
+    const item = await response.json();
+    delete item.worker.shown;
+    await route.fulfill({ response, json: item });
+  });
+  await page.goto(`/?item=${id}`);
+  await expect(page.getByText("操作の中身を読めません")).toBeVisible();
+  await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeDisabled();
 });

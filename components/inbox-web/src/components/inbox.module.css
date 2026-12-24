@@ -498,6 +498,10 @@
   overflow-wrap: anywhere;
 }
 
+.choice .meta {
+  white-space: pre-wrap;
+}
+
 .choice .command {
   display: block;
   margin: 0.4rem 0 0;
