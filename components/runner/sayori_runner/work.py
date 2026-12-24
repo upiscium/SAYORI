@@ -12,6 +12,8 @@ from . import ask_work, claude_cli, gmail_draft, muse, muse_work, reply
 from .claude_cli import ClaudeError
 from .commands import Context
 from .inbox import InboxError
+from .notify import item_url
+from .ntfy import NtfyError
 
 REVISE_FAILED = "直した版を作れませんでした"
 MAX_REVISE_FAILURES = 3
@@ -167,20 +169,20 @@ def _put_out(
         return True
     try:
         if thread_id is None or not isinstance(body, str) or not body:
-            ctx.inbox.mark_send_failed(item_id, "この項目は、Gmail の下書きにできません。")
+            _send_failed(ctx, item_id, "この項目は、Gmail の下書きにできません。")
             return False
         full = ctx.inbox.get_by_key(key)
         if full is None or full.get("id") != item_id:
             return True
         if _comments(_events_since(full, "go"), PLACE_STARTED):
-            ctx.inbox.mark_send_failed(item_id, UNKNOWN_OUTCOME)
+            _send_failed(ctx, item_id, UNKNOWN_OUTCOME)
             print(f"work: unknown outcome for item {item_id}", file=ctx.err)
             return False
         ctx.inbox.add_comment(item_id, PLACE_STARTED)
         try:
             placed = _place(thread_id, body, env, retry)
         except gmail_draft.PlaceError as error:
-            ctx.inbox.mark_send_failed(item_id, MAYBE_PLACED if error.created else NOT_PLACED)
+            _send_failed(ctx, item_id, MAYBE_PLACED if error.created else NOT_PLACED)
             print(f"work: gmail draft failed for item {item_id} ({error.kind})", file=ctx.err)
             return False
         detail = PLACED + (f" {placed.view_url}" if placed.view_url else "")
@@ -191,6 +193,20 @@ def _put_out(
     except InboxError as exc:
         print(f"work: inbox failed for item {item_id} ({exc})", file=ctx.err)
         return False
+
+
+def _send_failed(ctx: Context, item_id: int, detail: str) -> None:
+    """Record send_failed, then tell the phone once (docs/reply/DESIGN.md, section 7).
+
+    Only after the record is made: the item leaves the GO list, so the next round does not
+    come here again until the owner gives GO anew. An InboxError goes to the caller and nothing
+    is sent. The notice carries the item's number and link only, never its title or text.
+    """
+    ctx.inbox.mark_send_failed(item_id, detail)
+    try:
+        ctx.ntfy.send(f"項目 {item_id}", "出せなかった", item_url(ctx.config, item_id))
+    except NtfyError:
+        print(f"work: could not notify about item {item_id}", file=ctx.err)
 
 
 def _place(
