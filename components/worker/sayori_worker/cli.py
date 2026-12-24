@@ -97,7 +97,9 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
         except (WorkspaceError, ConfigError) as exc:
             out = session.Outcome("failed", str(exc))
         except Exception as exc:  # noqa: BLE001 — whatever happened, the owner must hear of it
-            out = session.Outcome("failed", f"作業役が止まりました（{type(exc).__name__}）。")
+            # Not the text of the error: it may repeat what the worker was working on.
+            why = "サンドボックスが使えません" if "sandbox" in str(exc) else type(exc).__name__
+            out = session.Outcome("failed", f"作業役が止まりました（{why}）。")
         if out.kind == "stopped":
             return "stopped"
         try:

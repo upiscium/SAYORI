@@ -23,6 +23,7 @@ model = "sonnet"
 data = "~/.local/share/sayori-worker"   # 設定のフォルダの外に置く
 deny_read = ["~/private"]               # 作業役に読ませない場所（SSH の鍵などは、書かなくても入っている）
 # 作業役を起動するコマンドの前に付けるもの。{repo} は元のリポジトリ。
+# テストの道具のほかに、サンドボックスの bwrap と socat が PATH に要る（SAYORI の devShell には入っている）。
 launcher = ["systemd-run", "--user", "--collect", "--quiet", "nix", "develop", "{repo}", "--command"]
 
 [inbox]

@@ -15,7 +15,9 @@
     flake-utils.lib.eachDefaultSystem (system:
       let pkgs = nixpkgs.legacyPackages.${system}; in {
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ uv python313 nodejs_22 just git gh jq ruff playwright-driver.browsers ];
+          packages = with pkgs; [ uv python313 nodejs_22 just git gh jq ruff playwright-driver.browsers ]
+            # 作業役のサンドボックス（components/worker）。無いと、作業役は動かない。
+            ++ lib.optionals stdenv.isLinux [ bubblewrap socat ];
           shellHook = ''
             export UV_PYTHON=${pkgs.python313}/bin/python3
             export UV_PYTHON_DOWNLOADS=never
