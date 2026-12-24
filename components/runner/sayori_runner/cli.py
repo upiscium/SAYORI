@@ -7,8 +7,19 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TextIO
 
-from . import ask_work, commands, github, gmail_triage, muse, muse_work, slack, urgent, work
-from .collect import Collectors
+from . import (
+    ask_work,
+    commands,
+    github,
+    gmail_muse,
+    gmail_triage,
+    muse,
+    muse_work,
+    slack,
+    urgent,
+    work,
+)
+from .collect import Collector, Collectors
 from .config import Config, ConfigError, load
 from .inbox import InboxClient
 from .ntfy import NtfyClient
@@ -38,13 +49,25 @@ def _parser() -> argparse.ArgumentParser:
 
 def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
     """What `digest` collects from: GitHub with `gh` (no model), Gmail through the Claude CLI,
-    and Slack through 澪 when the way to her is set."""
-    collectors = {
+    and Slack through 澪 when the way to her is set.
+
+    With `SAYORI_GMAIL_VIA_MUSE_DIGEST=true`, Gmail is read by 澪 too: the Gmail and the Slack
+    job are put first and waited for together (docs/gmail-muse/DESIGN.md)."""
+    collectors: dict[str, Collector] = {
         "github": github.collector(config.github_owner),
         "github-oracle": github.oracle_collector(config.github_owner),
         "gmail": gmail_triage.collector(env),
     }
     way = muse.from_env(env)
+    if gmail_muse.enabled(env):
+        group = None
+        if way is not None and way.connector:
+            group = muse.JobGroup(InboxClient(config), way)
+        collectors["gmail"] = gmail_muse.collector(group, env)
+        if group is not None:
+            collectors["slack"] = slack.grouped_collector(group, env)
+            collectors["muse"] = muse_work.collector(InboxClient(config))
+            return collectors
     if way is not None:
         collectors["slack"] = slack.collector(way, env, inbox=InboxClient(config))
         if way.connector:

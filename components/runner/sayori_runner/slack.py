@@ -15,9 +15,9 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from . import muse as muse_client
-from .collect import Collector, Entry, Result, failed
+from .collect import Collector, Entry, Result, TwoStep, failed
 from .inbox import InboxClient
-from .muse import Muse, MuseError
+from .muse import JobGroup, Muse, MuseError
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 MAX_ENTRIES = 30
@@ -199,3 +199,21 @@ def collector(
         return to_result(answer)
 
     return collect
+
+
+def grouped_collector(group: JobGroup, env: Mapping[str, str]) -> TwoStep:
+    """The Slack collector whose job is put with the other jobs of the digest and waited for
+    against the same deadline (with Gmail through 澪, docs/gmail-muse/DESIGN.md 3.3)."""
+
+    def start(since: datetime) -> str:
+        return group.put(JOB_KIND, {"text": build_job_text(since, default_extra_criteria(env))})
+
+    def finish(ref: object) -> Result:
+        assert isinstance(ref, str)
+        try:
+            answer = group.wait(ref)
+        except MuseError as error:
+            return failed(error.kind)
+        return to_result(answer)
+
+    return TwoStep(start, finish)

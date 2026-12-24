@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import TextIO
 
 from . import render, state
-from .collect import Collectors, failed
+from .collect import Collectors, TwoStep, failed
 from .config import Config
 from .inbox import InboxClient, InboxError, InboxUnreachable
 from .notify import item_url, notify_item
@@ -36,6 +36,10 @@ def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) ->
     except InboxError as exc:
         print(f"digest: inbox failed ({exc})", file=ctx.err)
         return 1
+    # Requests that wait for 澪 are all put first, so their answers are waited for together.
+    for source, collect in collectors.items():
+        if isinstance(collect, TwoStep):
+            collect.start(previous.get(source, started - state.DEFAULT_BACK))
     results = {}
     for source, collect in collectors.items():
         since = previous.get(source, started - state.DEFAULT_BACK)

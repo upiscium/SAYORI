@@ -50,6 +50,39 @@ Collector = Callable[[datetime], Result]
 Collectors = Mapping[str, Collector]
 
 
+class TwoStep:
+    """A collector whose request can be put before any collector waits.
+
+    `digest` calls `start(since)` of every such collector first, then each collector as
+    usual; called without `start`, it starts itself. `start` never raises: a failure to put
+    the request is kept and becomes the failed Result.
+    """
+
+    def __init__(
+        self, start: Callable[[datetime], object], finish: Callable[[object], Result]
+    ) -> None:
+        self._start, self._finish = start, finish
+        self._started = False
+        self._handle: object = None
+        self._error: str | None = None
+
+    def start(self, since: datetime) -> None:
+        if self._started:
+            return
+        self._started = True
+        try:
+            self._handle = self._start(since)
+        except Exception as exc:  # noqa: BLE001 - only a fixed word is kept
+            kind = getattr(exc, "kind", None)
+            self._error = kind if isinstance(kind, str) else type(exc).__name__
+
+    def __call__(self, since: datetime) -> Result:
+        self.start(since)
+        if self._error is not None:
+            return failed(self._error)
+        return self._finish(self._handle)
+
+
 def gmail_placeholder(since: datetime) -> Result:
     """A Gmail collector that finds nothing (tests, and runs without the Claude CLI)."""
     return Result(ok=True)
