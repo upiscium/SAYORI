@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
-from . import worker
+from . import shown, worker
 from .api import _path
 
 MAX_INPUT = 200_000  # characters
@@ -28,11 +28,19 @@ def _depth(value: Any) -> int:
     return deepest
 
 
+def _plain(question: dict[str, Any]) -> bool:
+    """A question is shown as it is, and its text is the key of the answer: nothing is rewritten."""
+    texts = [question.get("question"), question.get("header")]
+    for option in question.get("options", []):
+        texts += [option.get(k) for k in ("label", "description", "preview")]
+    return all(shown.title(t) == t for t in texts if isinstance(t, str))
+
+
 def _options_fit(options: Any) -> bool:
     return isinstance(options, list) and all(
         isinstance(o, dict)
         and isinstance(o.get("label"), str)
-        and all(isinstance(o.get(k, ""), str) for k in ("description", "preview"))
+        and all(isinstance(o.get(k), str | None) for k in ("description", "preview"))
         for o in options
     )
 
@@ -81,6 +89,8 @@ class AskIn(_In):
                 raise ValueError("the questions must differ")
             if not all(_options_fit(q.get("options", [])) for q in questions):
                 raise ValueError("each option needs a label")
+            if any(not _plain(q) for q in questions):
+                raise ValueError("the questions have characters nobody sees")
         return self
 
 
