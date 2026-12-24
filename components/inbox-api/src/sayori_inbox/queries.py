@@ -6,7 +6,11 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .service import REQUEST_OPEN_STATES, NotFound
+from . import shown
+from .service import REQUEST_OPEN_STATES, WORKER_KINDS, NotFound
+
+# Kinds with their own routes: their makers' lists and 澪 do not get them with the others.
+OWN_ROUTE_KINDS = ("request", *WORKER_KINDS)
 
 
 def _connect(path: str) -> sqlite3.Connection:
@@ -41,7 +45,7 @@ def list_items(
             "SELECT"
             " COALESCE(SUM(archived_at IS NULL AND state = 'awaiting_go'), 0) AS a,"
             " COALESCE(SUM(archived_at IS NULL AND state = 'unread'), 0) AS u,"
-            " COALESCE(SUM(archived_at IS NULL AND kind = 'request'"
+            " COALESCE(SUM(archived_at IS NULL AND kind IN ('request', 'worker_ask')"
             "   AND state = 'needs_answer'), 0) AS n,"
             " COALESCE(SUM(archived_at IS NOT NULL), 0) AS x FROM items"
         ).fetchone()
@@ -79,7 +83,52 @@ def get_item(path: str, item_id: int) -> dict[str, Any]:
     if item["kind"] == "request":
         # The browser gets what was done, not the target or the old value.
         item["actions"] = [dict(a) for a in actions]
+    if item["kind"] in WORKER_KINDS:
+        with closing(_connect(path)) as conn:
+            item["worker"] = worker_details(conn, item_id, item["kind"])
     return item
+
+
+def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[str, Any]:
+    """What an item of a worker kind has besides the columns of `items`."""
+    if kind == "worker_task":
+        row = conn.execute("SELECT * FROM worker_tasks WHERE item_id = ?", (item_id,)).fetchone()
+        asks = conn.execute(
+            "SELECT i.id, i.state, i.title, i.created_at FROM items i"
+            " JOIN worker_asks a ON a.item_id = i.id WHERE a.task_id = ? ORDER BY i.id",
+            (item_id,),
+        ).fetchall()
+        result = conn.execute(
+            "SELECT body FROM events WHERE item_id = ? AND type = 'answered'"
+            " ORDER BY id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        return {
+            "project": row["project"],
+            "session_id": row["session_id"],
+            "asks": [dict(a) for a in asks],
+            "result": None if result is None else result["body"],
+        }
+    row = conn.execute(
+        "SELECT a.*, t.project, t.session_id, i.title AS task_title FROM worker_asks a"
+        " JOIN worker_tasks t ON t.item_id = a.task_id JOIN items i ON i.id = a.task_id"
+        " WHERE a.item_id = ?",
+        (item_id,),
+    ).fetchone()
+    tool_input = json.loads(row["input"])
+    question = row["tool"] == "AskUserQuestion"
+    return {
+        "task_id": row["task_id"],
+        "task_title": shown.title(row["task_title"]),
+        "project": row["project"],
+        "session_id": row["session_id"],
+        "tool_use_id": row["tool_use_id"],
+        "tool": row["tool"],
+        "input": tool_input,
+        "shown": None if question else shown.operation(row["tool"], tool_input),
+        "answer": None if row["answer"] is None else json.loads(row["answer"]),
+        "answered_via": row["answered_via"],
+    }
 
 
 def open_requests(path: str, older_than_seconds: int | None = None) -> list[dict[str, Any]]:
@@ -169,10 +218,10 @@ def list_filtered(
 ) -> list[dict[str, Any]]:
     """Items for their maker (archived or not), oldest first, each with its current draft.
 
-    Requests are left out: they have no draft to send, and the runner reads them through
-    `open_requests`.
+    Requests and the worker kinds are left out: they have no draft to send, and their makers
+    read them through their own routes.
     """
-    where, args = ["kind != 'request'"], []
+    where, args = ["kind IN ('notice', 'approval')"], []
     for column, value in (("state", state), ("source", source), ("kind", kind)):
         if value is not None:
             where.append(f"{column} = ?")
@@ -201,9 +250,9 @@ MUSE_LIST_FIELDS = ("id", "kind", "state", "title", "source", "created_at", "upd
 
 
 def muse_list(path: str) -> dict[str, Any]:
-    """The list without the requests: what the human asked for is not shown to 澪."""
+    """The list without what the human asked for and the work of the workers."""
     data = list_items(path, None, None)
-    items = [item for item in data["items"] if item["kind"] != "request"]
+    items = [item for item in data["items"] if item["kind"] not in OWN_ROUTE_KINDS]
     return {
         "items": [{k: item[k] for k in MUSE_LIST_FIELDS} for item in items],
         "awaiting_go_count": sum(item["state"] == "awaiting_go" for item in items),
@@ -213,7 +262,7 @@ def muse_list(path: str) -> dict[str, Any]:
 
 def muse_item(path: str, item_id: int) -> dict[str, Any]:
     item = get_item(path, item_id)
-    if item["archived_at"] is not None or item["kind"] == "request":
+    if item["archived_at"] is not None or item["kind"] in OWN_ROUTE_KINDS:
         raise NotFound(item_id)
     return {
         **{k: item[k] for k in MUSE_LIST_FIELDS},

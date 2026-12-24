@@ -13,7 +13,8 @@ DB_ENV = "SAYORI_INBOX_DB"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK (kind IN ('notice', 'approval', 'request')),
+    kind TEXT NOT NULL CHECK (kind IN ('notice', 'approval', 'request',
+        'worker_task', 'worker_ask')),
     state TEXT NOT NULL,
     title TEXT NOT NULL,
     source TEXT NOT NULL CHECK (source IN
@@ -77,6 +78,21 @@ CREATE TABLE IF NOT EXISTS request_actions (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (item_id, seq)
 );
+CREATE TABLE IF NOT EXISTS worker_tasks (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id),
+    project TEXT NOT NULL,
+    session_id TEXT
+);
+CREATE TABLE IF NOT EXISTS worker_asks (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id),
+    task_id INTEGER NOT NULL REFERENCES items(id),
+    tool_use_id TEXT NOT NULL UNIQUE,
+    tool TEXT NOT NULL,
+    input TEXT NOT NULL,
+    answer TEXT,
+    answered_via TEXT CHECK (answered_via IN ('browser', 'main'))
+);
+CREATE INDEX IF NOT EXISTS worker_asks_task ON worker_asks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts
 BEGIN SELECT RAISE(ABORT, 'drafts is append-only'); END;

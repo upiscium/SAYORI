@@ -70,12 +70,12 @@ uv run python -m sayori_inbox.passphrase
 
 ブラウザ向け：
 
-- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`（`notice`・`approval`・`request`）・`state` で絞る（`archived` と併用できる）。アーカイブしていない項目の並びは、`awaiting_go` と `needs_answer` が上、その下は作った時刻の新しい順。応答に `awaiting_go_count`・`unread_count`・`needs_answer_count`（どれも、アーカイブしていない項目だけを数える。`needs_answer_count` は `needs_answer` の用件の数。`unread_count` に用件は入らない）と、`archived_count`（アーカイブした項目の数）。
+- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`（`notice`・`approval`・`request`・`worker_task`・`worker_ask`）・`state` で絞る（`archived` と併用できる）。アーカイブしていない項目の並びは、`awaiting_go` と `needs_answer` が上、その下は作った時刻の新しい順。応答に `awaiting_go_count`・`unread_count`・`needs_answer_count`（どれも、アーカイブしていない項目だけを数える。`needs_answer_count` は `needs_answer` の用件と、作業役の質問の数。`unread_count` に用件は入らない）と、`archived_count`（アーカイブした項目の数）。
 - `GET /api/items/{item_id}`：本文・現在の下書き・`events`（時刻順）・`archived_at`（アーカイブした時刻。していなければ `null`）。アーカイブした項目も返す。用件のときは `actions`（行った操作。`seq`・`kind`・`summary`・`state` だけ）が付く。
-- `POST /api/items/{item_id}/archive`：アーカイブする。応答は項目。知らせはどの状態でも、GO 待ちは `sent`・`closed` のときだけ、用件は `done`・`failed`・`undone`・`closed` のときだけ（それ以外は 409）。`state` は変えず、`events` に記録を 1 つ足す（`type=archived`・`actor=human`）。すでにアーカイブ済みなら、何も変えずに 200。
+- `POST /api/items/{item_id}/archive`：アーカイブする。応答は項目。知らせはどの状態でも、GO 待ちは `sent`・`closed` のときだけ、用件は `done`・`failed`・`undone`・`closed`、作業役の作業は `done`・`failed`、質問は `resumed`・`closed` のときだけ（それ以外は 409）。`state` は変えず、`events` に記録を 1 つ足す（`type=archived`・`actor=human`）。すでにアーカイブ済みなら、何も変えずに 200。
 - `DELETE /api/items/{item_id}/archive`：元に戻す。応答は項目。`state` は変えず、`events` に記録を 1 つ足す（`type=unarchived`・`actor=human`）。アーカイブしていなければ、何も変えずに 200。
 - `POST /api/items/archive`：`ids`（1〜200 個の整数）。アーカイブできるものをアーカイブする（1 つのトランザクション）。応答は `{"archived": [id…], "skipped": [{"id": …, "reason": "not_found" | "not_archivable"}…]}`。すでにアーカイブ済みのものは、どちらにも入れない。
-- `POST /api/items/archive-read`：アーカイブしていない項目のうち、知らせで `read` のものと、GO 待ちで `sent`・`closed` のものと、用件で `done`・`failed`・`undone`・`closed` のものを、すべてアーカイブする（未読の知らせは対象にしない）。応答は `{"archived": [id…]}`。
+- `POST /api/items/archive-read`：アーカイブしていない項目のうち、知らせで `read` のものと、GO 待ちで `sent`・`closed` のものと、用件・作業役の作業と質問で終わったもの（上と同じ状態）を、すべてアーカイブする（未読の知らせは対象にしない）。応答は `{"archived": [id…]}`。
 - `POST /api/items/{item_id}/read`
 - `PUT /api/items/{item_id}/draft`：`base_version`・`body`。
 - `POST /api/items/{item_id}/returns`：`base_version`・`instruction`。
@@ -146,3 +146,22 @@ uv run python -m sayori_inbox.passphrase
 `/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身と、用件・結果の文はログに書かない。
 
 状態コード：セッションが無ければ 401、`Origin` が合わなければ 403、無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。
+
+## 作業役（`/internal/worker/*` と `/api/worker/*`）
+
+作業役の作業（`worker_task`）と、作業役が止まった所の質問・承認（`worker_ask`）。設計は [`docs/worker/DESIGN.md`](../../docs/worker/DESIGN.md)。
+
+- `POST /internal/worker/tasks`：作業を作る（201）。`text`、`project`（プロジェクトの名前。フォルダのパスではない）、任意で `dedupe_key`（同じ値があれば 200 で、作らない）。
+- `GET /internal/worker/tasks`：`state` は `active`（既定。`running`・`waiting`）・`done`・`failed`。結果は `worker.result`。
+- `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
+- `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えが残っていれば 409。`failed` は、残りを `closed` にする。
+- `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
+- `GET /internal/worker/asks`：`state` は `open`（既定。`needs_answer`・`awaiting_go`）・`answered`。
+- `GET /internal/worker/asks/{ask_id}`：質問 1 件（状態によらず返す）。承認の `worker.shown` は、本人に見せる操作の全文（見えない文字は `⟦U+202E⟧` の形。Bash のコマンドは必ず最後に置く）。`worker.task_title` は作業の題。
+- `POST /api/worker/asks/{ask_id}/answer`：画面から答える。
+- `POST /internal/worker/asks/{ask_id}/answer`：メインの hook が、本人の答えを届ける。
+- `POST /internal/worker/asks/{ask_id}/resumed`：答えを作業役に渡した印。応答の `first` が true の呼び出しだけが再開する。
+- 答えは、質問なら `{"answers": {質問の文: 答え}}`、承認なら `{"allow": true}` か `{"allow": false, "reason": "..."}`。先に届いた答えだけが使われ、後の答えは記録に残る（`applied` が false）。
+- 澪 の経路（`/muse/*`）と、項目を作る側の一覧（`/internal/items`）には出ない。
+- 項目の詳細と上の応答には `worker` が付く（作業は `project`・`session_id`・`asks`、質問は `task_id`・`tool`・`input`・`answer`・`answered_via` など）。
+- **前の版に戻すとき**：前の版は、この 2 種類を 澪 の一覧から除かない。作業役の項目が残っている間は、`SAYORI_MUSE_TOKEN` を外してから戻す。

@@ -1,6 +1,7 @@
 """Requests: what the human asks for, and what the runner reports back (#55)."""
 
 import logging
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -730,9 +731,13 @@ def test_archive_read_takes_the_finished_requests(client):
 # --- an old file
 
 
+def without_kinds_since_requests(schema):
+    return re.sub(r"(kind IN \('notice', 'approval')[^)]*\)", r"\1)", schema)
+
+
 def old_schema():
     """SCHEMA as it was before requests: no kind, no record types, no table."""
-    old = db.SCHEMA.replace(", 'request'))", "))")
+    old = without_kinds_since_requests(db.SCHEMA)
     old = old.replace(",\n        'asked', 'answered', 'undo'))", "))")
     start = old.index("CREATE TABLE IF NOT EXISTS request_actions")
     old = old[:start] + old[old.index(";", start) + 1 :]
@@ -830,7 +835,7 @@ def test_old_file_takes_requests_and_keeps_its_rows(db_path, clock):
 
 def test_items_are_rebuilt_when_only_the_kind_is_missing(db_path):
     """The rebuild is decided by the whole list of kinds, with every source already there."""
-    old = db.SCHEMA.replace(", 'request'))", "))")
+    old = without_kinds_since_requests(db.SCHEMA)
     assert old != db.SCHEMA and "'muse'" in old
     c = sqlite3.connect(db_path)
     c.executescript(old)

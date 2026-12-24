@@ -1,0 +1,193 @@
+"""HTTP routes of the worker tasks and asks (docs/worker/DESIGN.md)."""
+
+import json
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
+
+from . import shown, worker
+from .api import _path
+
+MAX_INPUT = 200_000  # characters
+MAX_DEPTH = 50
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+Answer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+def _depth(value: Any) -> int:
+    """How deeply lists and objects are nested, without recursion."""
+    deepest, left = 0, [(value, 1)]
+    while left:
+        node, level = left.pop()
+        if isinstance(node, dict | list):
+            deepest = max(deepest, level)
+            children = node.values() if isinstance(node, dict) else node
+            left.extend((child, level + 1) for child in children)
+    return deepest
+
+
+def _plain(question: dict[str, Any]) -> bool:
+    """A question is shown as it is, and its text is the key of the answer: nothing is rewritten."""
+    texts = [question.get("question"), question.get("header")]
+    for option in question.get("options", []):
+        texts += [option.get(k) for k in ("label", "description", "preview")]
+    return all(shown.title(t) == t for t in texts if isinstance(t, str))
+
+
+def _options_fit(options: Any) -> bool:
+    return isinstance(options, list) and all(
+        isinstance(o, dict)
+        and isinstance(o.get("label"), str)
+        and all(isinstance(o.get(k), str | None) for k in ("description", "preview"))
+        for o in options
+    )
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TaskIn(_In):
+    text: Text
+    # The name of a project, not a path: where it is on the host is the worker's own setting.
+    project: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    dedupe_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+
+
+class SessionIn(_In):
+    session_id: str = Field(pattern=r"^[A-Za-z0-9-]{1,100}$")
+
+
+class FinishIn(_In):
+    outcome: Literal["done", "failed"]
+    text: Text
+
+
+class AskIn(_In):
+    task_id: int = Field(ge=1, le=2**63 - 1)
+    tool_use_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,200}$")
+    tool: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,199}$")
+    input: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _shape(self) -> "AskIn":
+        # What is stored must come back out: a deep or broken value would fail the whole list.
+        if _depth(self.input) > MAX_DEPTH:
+            raise ValueError("input is nested too deeply")
+        if len(json.dumps(self.input, ensure_ascii=False)) > MAX_INPUT:
+            raise ValueError("input is too large")
+        if self.tool == worker.QUESTION_TOOL:
+            questions = self.input.get("questions")
+            if not isinstance(questions, list) or not questions:
+                raise ValueError("a question needs questions")
+            texts = [q.get("question") if isinstance(q, dict) else None for q in questions]
+            if any(not isinstance(t, str) or not t.strip() for t in texts):
+                raise ValueError("each question needs a text")
+            if len(set(texts)) != len(texts):
+                raise ValueError("the questions must differ")
+            if not all(_options_fit(q.get("options", [])) for q in questions):
+                raise ValueError("each option needs a label")
+            if any(not _plain(q) for q in questions):
+                raise ValueError("the questions have characters nobody sees")
+        return self
+
+
+class AskAnswerIn(_In):
+    """Either the answers to the questions, or whether the operation is allowed."""
+
+    answers: dict[str, Answer] | None = None
+    allow: StrictBool | None = None
+    reason: Answer | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> "AskAnswerIn":
+        if (self.answers is None) == (self.allow is None):
+            raise ValueError("give either answers or allow")
+        if self.reason is not None and self.allow is not False:
+            raise ValueError("a reason goes with a refusal only")
+        return self
+
+
+browser = APIRouter(prefix="/api/worker")
+internal = APIRouter(prefix="/internal/worker")
+
+
+def _answer(request: Request, ask_id: int, body: AskAnswerIn, via: str) -> dict[str, Any]:
+    try:
+        applied = worker.answer_ask(_path(request), ask_id, body.model_dump(exclude_none=True), via)
+    except worker.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"applied": applied, "item": worker.get(_path(request), ask_id, "worker_ask")}
+
+
+@browser.post("/asks/{ask_id}/answer")
+def browser_answer(request: Request, ask_id: int, body: AskAnswerIn) -> dict[str, Any]:
+    return _answer(request, ask_id, body, "browser")
+
+
+@internal.post("/asks/{ask_id}/answer")
+def main_answer(request: Request, ask_id: int, body: AskAnswerIn) -> dict[str, Any]:
+    """The answer the human gave in the main session, sent by its hook."""
+    return _answer(request, ask_id, body, "main")
+
+
+@internal.post("/tasks")
+def create_task(request: Request, body: TaskIn, response: Response) -> dict[str, Any]:
+    task_id, created = worker.create_task(_path(request), body.text, body.project, body.dedupe_key)
+    response.status_code = 201 if created else 200
+    return worker.get(_path(request), task_id, "worker_task")
+
+
+@internal.get("/tasks")
+def list_tasks(
+    request: Request, state: Literal["active", "done", "failed"] = "active"
+) -> list[dict[str, Any]]:
+    states = worker.ACTIVE_TASK_STATES if state == "active" else (state,)
+    return worker.list_items(_path(request), "worker_task", states)
+
+
+@internal.put("/tasks/{task_id}/session")
+def set_session(request: Request, task_id: int, body: SessionIn) -> dict[str, Any]:
+    worker.set_session(_path(request), task_id, body.session_id)
+    return worker.get(_path(request), task_id, "worker_task")
+
+
+@internal.post("/tasks/{task_id}/finish")
+def finish_task(request: Request, task_id: int, body: FinishIn) -> dict[str, Any]:
+    worker.finish_task(_path(request), task_id, body.outcome, body.text)
+    return worker.get(_path(request), task_id, "worker_task")
+
+
+@internal.post("/asks")
+def create_ask(request: Request, body: AskIn, response: Response) -> dict[str, Any]:
+    try:
+        json.dumps(body.input, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        # Not in the model: its error answer repeats the input, which cannot be sent back.
+        raise HTTPException(422, "input is not valid text") from None
+    ask_id, created = worker.create_ask(
+        _path(request), body.task_id, body.tool_use_id, body.tool, body.input
+    )
+    response.status_code = 201 if created else 200
+    return worker.get(_path(request), ask_id, "worker_ask")
+
+
+@internal.get("/asks")
+def list_asks(
+    request: Request, state: Literal["open", "answered"] = "open"
+) -> list[dict[str, Any]]:
+    states = worker.OPEN_ASK_STATES if state == "open" else ("answered",)
+    return worker.list_items(_path(request), "worker_ask", states)
+
+
+@internal.get("/asks/{ask_id}")
+def get_ask(request: Request, ask_id: int) -> dict[str, Any]:
+    return worker.get(_path(request), ask_id, "worker_ask")
+
+
+@internal.post("/asks/{ask_id}/resumed")
+def resumed(request: Request, ask_id: int) -> dict[str, Any]:
+    first = worker.mark_resumed(_path(request), ask_id)
+    return {"first": first, "item": worker.get(_path(request), ask_id, "worker_ask")}
