@@ -14,6 +14,7 @@ import {
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { RequestPanel } from "./RequestPanel";
+import { WorkerPanel } from "./WorkerPanel";
 import styles from "./inbox.module.css";
 
 // 本文の中の見出しは、画面の見出し（項目の題が h2）より下の階層にする。
@@ -80,7 +81,10 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     item?.state === "revising" ||
     item?.state === "go_given" ||
     item?.state === "requested" ||
-    item?.state === "undo_requested";
+    item?.state === "undo_requested" ||
+    item?.state === "running" ||
+    item?.state === "waiting" ||
+    item?.state === "answered";
   useEffect(() => {
     if (!waiting || editing) return;
     const timer = setInterval(async () => {
@@ -236,6 +240,8 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
 
       {item.kind === "request" ? (
         <RequestPanel item={item} busy={busy} act={act} />
+      ) : item.worker ? (
+        <WorkerPanel item={item} busy={busy} act={act} />
       ) : (
         <section className={styles.prose} aria-label="本文">
           <Markdown components={proseComponents}>{item.body}</Markdown>

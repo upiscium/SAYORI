@@ -160,7 +160,7 @@ export function Inbox() {
       item.state === "read" ||
       item.state === "sent" ||
       item.state === "closed" ||
-      (item.kind === "request" && isArchivable(item)),
+      (item.kind !== "notice" && isArchivable(item)),
   ).length;
   const asking = list?.needs_answer_count ?? 0;
 
