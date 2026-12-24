@@ -147,11 +147,15 @@ async def _nothing() -> AsyncIterator[dict[str, Any]]:
     yield
 
 
+def of_a_session(name: str) -> bool:
+    """A variable a Claude Code session sets for what it starts."""
+    return name.startswith("CLAUDE_CODE_") or name in SESSION_VARIABLES
+
+
 def clean_environment() -> None:
     """Keep from the worker what names a Claude Code session, and what looks like a credential."""
     for name in list(os.environ):
-        session = name.startswith("CLAUDE_CODE_") or name in SESSION_VARIABLES
-        if session or SECRET.search(name):
+        if of_a_session(name) or SECRET.search(name):
             del os.environ[name]
 
 

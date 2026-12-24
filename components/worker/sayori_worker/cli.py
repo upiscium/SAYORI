@@ -175,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     new.add_argument("project")
     commands.add_parser("run", help="1 回分を動かす（内部用）").add_argument("task", type=int)
     commands.add_parser("tick", help="答えの入った作業を再開する（1 分ごと）")
+    commands.add_parser("mcp", help="メインの道具（MCP、標準入出力）")
     args = parser.parse_args(argv)
     try:
         config = load(args.config)
@@ -183,6 +184,10 @@ def main(argv: list[str] | None = None) -> int:
             print(dispatch(config, inbox, args.project, sys.stdin.read().strip()))
         elif args.command == "run":
             print(run(config, inbox, args.task))
+        elif args.command == "mcp":
+            from .tools import server  # only here: the other commands do not need it
+
+            server(config, inbox).run("stdio")
         else:
             tick(config, inbox)
     except (ConfigError, InboxError, WorkspaceError) as exc:

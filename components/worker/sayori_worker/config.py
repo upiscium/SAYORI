@@ -33,6 +33,7 @@ class Config:
     deny_read: tuple[Path, ...]
     launcher: tuple[str, ...]
     projects: dict[str, Project]
+    claude: str = "claude"  # for the design sessions
     path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
     def worktree(self, task_id: int) -> Path:
@@ -81,6 +82,7 @@ def load(path: str | None = None) -> Config:
             ),
             launcher=tuple(raw.get("launcher", ())),
             projects=projects,
+            claude=raw.get("claude", "claude"),
             path=file,
         )
     except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError) as exc:

@@ -14,12 +14,37 @@ sayori-worker tick                                              # 答えの入�
 - submodule のあるリポジトリは扱えない。作業場所の中に別の git リポジトリができていたら、commit せずに「できなかった」にする。
 - 動いているはずの作業役が 15 分以上居なければ、`tick` が「できなかった」にする。
 
+## メインのセッション
+
+本人が話しかけるセッションは、専用のフォルダで動かす。フォルダに次の 2 つを置く（`<python>` は、このコンポーネントを入れた環境の python）。
+
+`.mcp.json`：道具 `dispatch`・`pending`・`tasks`・`start_design`。振り分けの決まりも、ここから渡る。
+
+```json
+{"mcpServers": {"sayori-worker": {"command": "<python>", "args": ["-m", "sayori_worker", "mcp"]}}}
+```
+
+`.claude/settings.json`：答えを記録する hook。`PreToolUse` は、質問の文と選択肢が `pending` の返したものと同じかを、画面に出す前に確かめる。`PostToolUse` は、本人の答えをそのまま受信箱に書く。モデルは、質問の文も答えも書かない。
+
+```json
+{"hooks": {
+  "PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "<python> -m sayori_worker.hook"}]}],
+  "PostToolUse": [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "<python> -m sayori_worker.hook"}]}]
+}}
+```
+
+- 許可になるのは、選択肢「許可する」を選んだときだけ。自由に書くと、それを理由にした却下になる。
+- 長い操作や、選択肢の数が合わない質問は、`pending` が番号だけを返す。受信箱の画面で答える。
+- 記録できなかったときは、本人の画面にもそう出る。質問は開いたまま残る。
+- メインはサンドボックスの外で動き、受信箱の鍵のファイルを読める。上の決まりは、取り違えを防ぐもので、メインが自分で API を呼ぶことまでは防がない。
+
 ## 設定
 
 `~/.config/sayori/worker.toml`（`SAYORI_WORKER_CONFIG` で変えられる）。このフォルダは作業役から読めない。
 
 ```toml
 model = "sonnet"
+claude = "claude"                       # 設計担当を立てるコマンド
 data = "~/.local/share/sayori-worker"   # 設定のフォルダの外に置く
 deny_read = ["~/private"]               # 作業役に読ませない場所（SSH の鍵などは、書かなくても入っている）
 # 作業役を起動するコマンドの前に付けるもの。{repo} は元のリポジトリ。
