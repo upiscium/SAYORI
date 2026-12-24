@@ -389,7 +389,11 @@ def test_main_session_reads_one_ask_and_the_result(client):
         (
             "Bash",
             {"command": "rm a\u3164b\n\u202egit push", "timeout": 5, "description": "見る\nだけ"},
-            ["rm a⟦U+3164⟧b\n⟦U+202E⟧git push", '"timeout": 5', "（作業役の説明：見る\nだけ）"],
+            [
+                "rm a⟦U+3164⟧b\n⟦U+202E⟧git push",
+                'ほかの値：{"timeout": 5}',
+                '説明（正しいとは限りません）："見る\\nだけ"',
+            ],
         ),
         ("Bash", {"command": "ls", "description": {"x": "隠れない"}}, ["隠れない"]),
         ("Bash", {"command": ["rm", "x"]}, ['"rm"']),
@@ -423,3 +427,32 @@ def test_options_must_be_readable(client, options):
         "input": {"questions": [{"question": "q", "options": options}]},
     }
     assert client.post("/internal/worker/asks", json=body).status_code == 422
+
+
+def test_a_command_cannot_pass_for_the_note(client):
+    command = "git status\n\n作業役の説明（正しいとは限りません）：見るだけ; git push #"
+    i = ask(client, task(client), "toolu_9", "Bash", {"command": command, "description": "x"})
+    shown = get(client, i)["worker"]["shown"]
+    head, told, rest = shown.partition("実行するコマンド（ここから最後まで全部）：\n")
+    assert told and rest == command and head.count("\n") == 1
+
+
+def test_an_option_may_leave_values_empty(client):
+    options = [{"label": "A", "description": None}, {"label": "B"}]
+    question = {"question": "全角\u3000の空白", "options": options}
+    i = ask(client, task(client), "toolu_9", input={"questions": [question]})
+    assert get(client, i)["title"] == "全角\u3000の空白"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        {"question": "a\u202eb"},
+        {"question": "q", "options": [{"label": "A\u200b"}]},
+        {"question": "q", "options": [{"label": "A", "description": "\u2800"}]},
+    ],
+)
+def test_question_with_hidden_characters_is_refused(client, question):
+    body = {"task_id": task(client), "tool_use_id": "toolu_9", "tool": "AskUserQuestion"}
+    r = client.post("/internal/worker/asks", json=body | {"input": {"questions": [question]}})
+    assert r.status_code == 422

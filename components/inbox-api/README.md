@@ -152,12 +152,12 @@ uv run python -m sayori_inbox.passphrase
 作業役の作業（`worker_task`）と、作業役が止まった所の質問・承認（`worker_ask`）。設計は [`docs/worker/DESIGN.md`](../../docs/worker/DESIGN.md)。
 
 - `POST /internal/worker/tasks`：作業を作る（201）。`text`、`project`（プロジェクトの名前。フォルダのパスではない）、任意で `dedupe_key`（同じ値があれば 200 で、作らない）。
-- `GET /internal/worker/tasks`：`state` は `active`（既定。`running`・`waiting`）・`done`・`failed`。
+- `GET /internal/worker/tasks`：`state` は `active`（既定。`running`・`waiting`）・`done`・`failed`。結果は `worker.result`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えが残っていれば 409。`failed` は、残りを `closed` にする。
-- `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
+- `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
 - `GET /internal/worker/asks`：`state` は `open`（既定。`needs_answer`・`awaiting_go`）・`answered`。
-- `GET /internal/worker/asks/{ask_id}`：質問 1 件（状態によらず返す）。承認の `worker.shown` は、本人に見せる操作の全文（見えない文字は `⟦U+202E⟧` の形）。
+- `GET /internal/worker/asks/{ask_id}`：質問 1 件（状態によらず返す）。承認の `worker.shown` は、本人に見せる操作の全文（見えない文字は `⟦U+202E⟧` の形。Bash のコマンドは必ず最後に置く）。`worker.task_title` は作業の題。
 - `POST /api/worker/asks/{ask_id}/answer`：画面から答える。
 - `POST /internal/worker/asks/{ask_id}/answer`：メインの hook が、本人の答えを届ける。
 - `POST /internal/worker/asks/{ask_id}/resumed`：答えを作業役に渡した印。応答の `first` が true の呼び出しだけが再開する。

@@ -119,7 +119,7 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
     question = row["tool"] == "AskUserQuestion"
     return {
         "task_id": row["task_id"],
-        "task_title": shown.visible(row["task_title"]),
+        "task_title": shown.title(row["task_title"]),
         "project": row["project"],
         "session_id": row["session_id"],
         "tool_use_id": row["tool_use_id"],
