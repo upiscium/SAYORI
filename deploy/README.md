@@ -53,6 +53,26 @@ docker compose --env-file sayori.env up -d --build --wait
 再起動の後もデータが残ること、ntfy の権限（runner は書くだけ、phone は読むだけ、認証なしは不可）を確かめる。
 確認用の項目（題 `smoke`）が 1 件残り、ntfy に確認用の通知が 1 件届く。
 
+## 稼働の確認（`/healthz` と `/health`）
+
+- `/healthz`（inbox-api の中だけ）：生きているか。プロセスが応答すれば 200 と `{"status": "ok"}`。
+  HEALTHCHECK・`depends_on: condition: service_healthy`・`up --wait` はこれを見る（まとめの遅れなどで起動を止めない）。
+- `/health`：仕事ができるか。サービスの稼働の一覧からは、画面のポート（`http://<SAYORI_WEB_BIND>:<SAYORI_WEB_PORT>/health`）で見る。
+  `inbox-web` が inbox-api の `/health` に中継する。ログインは要らない。外のサービスには問い合わせない。
+
+| 状態 | `status` | HTTP |
+|---|---|---|
+| 仕事ができる | `ok` | 200 |
+| 一部だめ | `degraded` | 200 |
+| 仕事ができない | `failed` | 503 |
+
+応答は `status`（checks の中でいちばん悪い値）と `checks` の 4 つだけ：
+
+- `db`：DB を読み取り専用で読めるか（1 秒で時間切れ）。だめなら `failed`。
+- `config`：合言葉のハッシュと内部の鍵があるか。無ければ `failed`。
+- `digest`：最も新しいまとめが 15 時間以内か。古い・無いなら `degraded`。
+- `queue`：runner を待つ項目（GO の後など）が 60 分を過ぎて残っていないか。残っていれば `degraded`。
+
 ## systemd で常時動かす
 
 `sayori.service` は、リポジトリを `/opt/sayori`、設定を `/etc/sayori/sayori.env`（モード 0600）に置く前提の例。
