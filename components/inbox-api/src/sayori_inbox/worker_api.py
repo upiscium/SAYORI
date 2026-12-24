@@ -28,6 +28,15 @@ def _depth(value: Any) -> int:
     return deepest
 
 
+def _options_fit(options: Any) -> bool:
+    return isinstance(options, list) and all(
+        isinstance(o, dict)
+        and isinstance(o.get("label"), str)
+        and all(isinstance(o.get(k, ""), str) for k in ("description", "preview"))
+        for o in options
+    )
+
+
 class _In(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -70,6 +79,8 @@ class AskIn(_In):
                 raise ValueError("each question needs a text")
             if len(set(texts)) != len(texts):
                 raise ValueError("the questions must differ")
+            if not all(_options_fit(q.get("options", [])) for q in questions):
+                raise ValueError("each option needs a label")
         return self
 
 
@@ -159,6 +170,11 @@ def list_asks(
 ) -> list[dict[str, Any]]:
     states = worker.OPEN_ASK_STATES if state == "open" else ("answered",)
     return worker.list_items(_path(request), "worker_ask", states)
+
+
+@internal.get("/asks/{ask_id}")
+def get_ask(request: Request, ask_id: int) -> dict[str, Any]:
+    return worker.get(_path(request), ask_id, "worker_ask")
 
 
 @internal.post("/asks/{ask_id}/resumed")

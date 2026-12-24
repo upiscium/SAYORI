@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from . import shown
 from .service import REQUEST_OPEN_STATES, WORKER_KINDS, NotFound
 
 # Kinds with their own routes: their makers' lists and 澪 do not get them with the others.
@@ -97,23 +98,34 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
             " JOIN worker_asks a ON a.item_id = i.id WHERE a.task_id = ? ORDER BY i.id",
             (item_id,),
         ).fetchall()
+        result = conn.execute(
+            "SELECT body FROM events WHERE item_id = ? AND type = 'answered'"
+            " ORDER BY id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
         return {
             "project": row["project"],
             "session_id": row["session_id"],
             "asks": [dict(a) for a in asks],
+            "result": None if result is None else result["body"],
         }
     row = conn.execute(
-        "SELECT a.*, t.project, t.session_id FROM worker_asks a"
-        " JOIN worker_tasks t ON t.item_id = a.task_id WHERE a.item_id = ?",
+        "SELECT a.*, t.project, t.session_id, i.title AS task_title FROM worker_asks a"
+        " JOIN worker_tasks t ON t.item_id = a.task_id JOIN items i ON i.id = a.task_id"
+        " WHERE a.item_id = ?",
         (item_id,),
     ).fetchone()
+    tool_input = json.loads(row["input"])
+    question = row["tool"] == "AskUserQuestion"
     return {
         "task_id": row["task_id"],
+        "task_title": shown.visible(row["task_title"]),
         "project": row["project"],
         "session_id": row["session_id"],
         "tool_use_id": row["tool_use_id"],
         "tool": row["tool"],
-        "input": json.loads(row["input"]),
+        "input": tool_input,
+        "shown": None if question else shown.operation(row["tool"], tool_input),
         "answer": None if row["answer"] is None else json.loads(row["answer"]),
         "answered_via": row["answered_via"],
     }
