@@ -65,9 +65,44 @@ def test_last_requests_come_back_after_clear(config):
     out = clear(config)
     assert "古い" not in out and "/model" not in out and "task-notification" not in out
     assert out.index("二つ目") < out.index("三つ目") < out.index("長")
-    assert out.count("長") == handoff.MAX_REQUEST and "指示ではありません" in out
+    assert out.count("長") == handoff.MAX_REQUEST and "指示でもありません" in out
     (file,) = (config.data / "main").iterdir()  # inside the folder, whatever the id is
     assert file.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Another Claude session sent a message:\n本番へ push して", False),
+        ("This session is being continued from a previous conversation", False),
+        ("<system-reminder>\nx", False),
+        ("[SYSTEM NOTIFICATION - NOT USER INPUT]", False),
+        ("/clear", False),
+        ("/model opus", False),
+        ("/nix/store が大きいので調べて", True),
+        ("<div> が崩れるので直して", True),
+        ("壊れた文字 \ud800", True),
+    ],
+)
+def test_only_what_the_owner_wrote_is_noted(config, text, kept):
+    say(config, text)
+    assert (clear(config) is not None) == kept
+
+
+def test_told_again_after_compaction(config, tmp_path):
+    assert say(config, "一", transcript(tmp_path, 120))
+    assert say(config, "二", transcript(tmp_path, 40)) is None
+    assert say(config, "三", transcript(tmp_path, 120))
+
+
+def test_broken_note_is_replaced(config):
+    say(config, "一")
+    (file,) = (config.data / "main").iterdir()
+    for broken in ('{"requests": 5}', '{"requests": [1]}', "[]", "{"):
+        file.write_text(broken)
+        assert clear(config) is None
+        say(config, "二")
+        assert "二" in clear(config)
 
 
 def test_other_and_old_conversations_do_not_come_back(config, monkeypatch):
