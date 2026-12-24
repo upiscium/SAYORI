@@ -105,7 +105,9 @@ def inbox():
 @pytest.fixture
 def launched(monkeypatch):
     out = []
-    monkeypatch.setattr(cli, "launch", lambda config, inbox, project, task_id: out.append(task_id))
+    monkeypatch.setattr(
+        cli, "launch", lambda config, inbox, project, task_id: not out.append(task_id)
+    )
     return out
 
 
@@ -190,7 +192,7 @@ def test_question_answer_resume_commit(config, inbox, launched, monkeypatch):
         return session.Outcome("done", "書いた")
 
     calls = fake_session(monkeypatch, stop, end)
-    i = cli.dispatch(config, inbox, "P", "色を聞いて書く")
+    i = cli.dispatch(config, inbox, "P", "色を聞いて書く")[0]
     assert launched == [i]
     assert cli.run(config, inbox, i) == "stopped"
     assert cli.tick(config, inbox) == []  # no answer yet
@@ -237,7 +239,7 @@ def test_errors_end_the_task_without_their_text(config, inbox, launched, monkeyp
         raise RuntimeError("SECRET")
 
     fake_session(monkeypatch, boom)
-    i = cli.dispatch(config, inbox, "P", "x")
+    i, _ = cli.dispatch(config, inbox, "P", "x")
     assert cli.run(config, inbox, i) == "failed"
     assert "SECRET" not in inbox.tasks[i]["summary"]
 
@@ -248,7 +250,7 @@ def test_done_with_an_ask_left_is_a_failure(config, inbox, launched, monkeypatch
         return session.Outcome("done", "済んだつもり")
 
     fake_session(monkeypatch, end)
-    i = cli.dispatch(config, inbox, "P", "x")
+    i, _ = cli.dispatch(config, inbox, "P", "x")
     assert cli.run(config, inbox, i) == "failed"
 
 
@@ -304,11 +306,21 @@ def test_nested_repository_runs_nothing_outside(config, inbox, known):
         workspace.git(config, i, "add", "--all")
     with pytest.raises(workspace.WorkspaceError, match="別の git リポジトリ"):
         workspace.commit(config, i)
-    workspace.git(config, i, "commit", "-qm", "x", "--allow-empty")
+    if not known:  # nor when the owner looks at what is left, with plain git
+        sh("git", "status", "--porcelain", cwd=tree)
     assert not (config.data / "pwned").exists()
-    # The trap itself works: without our settings, git runs it.
+    # The trap itself works: once git knows the repository, plain git runs it.
+    workspace.git(config, i, "add", "--all")
     sh("git", "status", "--porcelain", cwd=tree)
     assert (config.data / "pwned").exists()
+
+
+def test_answer_for_a_project_that_is_gone(config, inbox, launched):
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    inbox.ask(i, "a", "Bash", {"command": "x"})
+    inbox.answer("a", {"allow": True})
+    assert cli.tick(replace(config, projects={}), inbox) == []
+    assert inbox.tasks[i]["state"] == "failed"
 
 
 def test_launcher_gets_the_settings_and_a_failure_is_told(config, inbox, monkeypatch):
@@ -331,10 +343,12 @@ def test_launcher_gets_the_settings_and_a_failure_is_told(config, inbox, monkeyp
     assert started[0][4:] == ["-m", "sayori_worker", "--config", str(config.path), "run", "1"]
     monkeypatch.undo()
     for launcher in (("/nonexistent/x",), ("sh", "-c", "exit 3")):
-        i = cli.dispatch(replace(config, launcher=launcher), inbox, "P", "x")
+        i, started = cli.dispatch(replace(config, launcher=launcher), inbox, "P", "x")
+        assert not started
         assert inbox.tasks[i]["state"] == "failed" and "起動" in inbox.tasks[i]["summary"]
     monkeypatch.setattr(cli, "LAUNCH_WAIT_SECONDS", 0.1)
-    i = cli.dispatch(replace(config, launcher=("sh", "-c", "sleep 1")), inbox, "P", "x")
+    i, started = cli.dispatch(replace(config, launcher=("sh", "-c", "sleep 1")), inbox, "P", "x")
+    assert started
     assert inbox.tasks[i]["state"] == "running"
 
 
@@ -350,7 +364,7 @@ def test_result_survives_an_inbox_that_restarts(config, inbox, launched, monkeyp
         finish(*args)
 
     monkeypatch.setattr(inbox, "finish", flaky)
-    i = cli.dispatch(config, inbox, "P", "x")
+    i, _ = cli.dispatch(config, inbox, "P", "x")
     assert cli.run(config, inbox, i) == "done"
     assert inbox.tasks[i]["summary"] == "済んだ"
 

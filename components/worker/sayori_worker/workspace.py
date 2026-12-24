@@ -125,7 +125,12 @@ def commit(config: Config, task_id: int) -> str | None:
     """
     _refuse_nested(config, task_id)  # `add` looks into the ones git knows already
     git(config, task_id, "add", "--all")
-    _refuse_nested(config, task_id)
+    try:
+        _refuse_nested(config, task_id)
+    except WorkspaceError:
+        # Forget it again, or the next plain `git status` of the owner would look into it.
+        git(config, task_id, "read-tree", "HEAD")
+        raise
     if not git(config, task_id, "diff", "--cached", "--name-only").strip():
         return None
     message = f"作業 {task_id} の変更\n\nCo-Authored-By: Claude <noreply@anthropic.com>"

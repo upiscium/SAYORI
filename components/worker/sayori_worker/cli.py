@@ -22,8 +22,8 @@ LAUNCH_WAIT_SECONDS = 3
 FINISH_WAITS = (2, 10, 60)
 
 
-def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> None:
-    """Start the run on its own, so it outlives the timer unit that starts it.
+def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> bool:
+    """Start the run on its own, so it outlives the timer unit that starts it. False: it failed.
 
     `{repo}` in the launcher is the project's own folder: its shell comes from there, never from
     the worktree, which the worker can change.
@@ -54,16 +54,17 @@ def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> None:
             start_new_session=True,
         )
         if started.wait(LAUNCH_WAIT_SECONDS) == 0:
-            return
+            return True
         reason = f"終了コード {started.returncode}"
     except subprocess.TimeoutExpired:
-        return  # it runs
+        return True  # it runs
     except OSError as exc:
         reason = type(exc).__name__
     try:
         inbox.finish(task_id, "failed", f"作業役を起動できませんでした（{reason}）。")
     except Conflict:
-        pass  # it did start, and ended the task itself
+        return True  # it did start, and ended the task itself
+    return False
 
 
 def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:
@@ -143,6 +144,9 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
         asks = task["worker"]["asks"]
         if any(a["state"] in ("needs_answer", "awaiting_go") for a in asks):
             continue
+        if task["worker"]["project"] not in config.projects:
+            inbox.finish(task_id, "failed", "プロジェクトが設定から無くなっています。")
+            continue
         with workspace.lock(config, task_id) as free:
             if not free:  # the worker that asked has not gone yet
                 continue
@@ -160,11 +164,11 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
     return started
 
 
-def dispatch(config: Config, inbox: Inbox, project: str, text: str) -> int:
+def dispatch(config: Config, inbox: Inbox, project: str, text: str) -> tuple[int, bool]:
+    """The number of the task, and whether its worker could be started."""
     config.project(project)
     task_id = inbox.create_task(text, project)["id"]
-    launch(config, inbox, project, task_id)
-    return task_id
+    return task_id, launch(config, inbox, project, task_id)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -181,7 +185,9 @@ def main(argv: list[str] | None = None) -> int:
         config = load(args.config)
         inbox = Inbox(config.inbox_url, config.inbox_token)
         if args.command == "dispatch":
-            print(dispatch(config, inbox, args.project, sys.stdin.read().strip()))
+            task_id, started = dispatch(config, inbox, args.project, sys.stdin.read().strip())
+            print(task_id)
+            return 0 if started else 1
         elif args.command == "run":
             print(run(config, inbox, args.task))
         elif args.command == "mcp":

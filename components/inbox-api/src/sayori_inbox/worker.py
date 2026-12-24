@@ -128,7 +128,7 @@ def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()] or [tool]
     rest = f" …ほか {len(lines) - 1} 行" if len(lines) > 1 else ""
     first = lines[0] if len(lines[0]) <= 80 else lines[0][:79] + "…"
-    return shown.visible(first) + rest
+    return shown.title(first) + rest
 
 
 def create_ask(
