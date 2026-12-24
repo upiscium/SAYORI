@@ -1,0 +1,46 @@
+import pytest
+
+from sayori_worker.config import ConfigError, load
+
+TEXT = """
+data = "{data}"
+deny_read = ["{root}/private"]
+[inbox]
+url = "http://127.0.0.1:1/"
+token_file = "{root}/conf/token"
+[projects.P]
+repo = "{root}/repo"
+tests = {{ ok = "true" }}
+"""
+
+
+def write(tmp_path, data):
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf/token").write_text("KEY-MARKER\n")
+    file = tmp_path / "conf/worker.toml"
+    file.write_text(TEXT.format(root=tmp_path, data=data))
+    return str(file)
+
+
+def test_load(tmp_path):
+    config = load(write(tmp_path, tmp_path / "data"))
+    assert (config.inbox_url, config.inbox_token, config.model) == (
+        "http://127.0.0.1:1",
+        "KEY-MARKER",
+        "sonnet",
+    )
+    assert {tmp_path / "conf", tmp_path / "private"} <= set(config.deny_read)
+    assert config.project("P").base == "main"
+    with pytest.raises(ConfigError):
+        config.project("Q")
+
+
+def test_data_in_the_settings_folder_is_refused(tmp_path):
+    with pytest.raises(ConfigError, match="outside"):
+        load(write(tmp_path, tmp_path / "conf/data"))
+
+
+def test_missing_settings_do_not_show_the_path(tmp_path):
+    with pytest.raises(ConfigError) as exc:
+        load(str(tmp_path / "SECRET.toml"))
+    assert "SECRET" not in str(exc.value)

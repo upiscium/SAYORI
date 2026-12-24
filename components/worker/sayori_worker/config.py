@@ -1,0 +1,86 @@
+"""Settings, from a TOML file outside every worktree."""
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+CONFIG_ENV = "SAYORI_WORKER_CONFIG"
+DEFAULT_CONFIG = "~/.config/sayori/worker.toml"
+# Never readable by a sandboxed command. The settings folder holds the key to the inbox.
+DENY_READ = ("~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.config/sayori", "~/.claude.json")
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Project:
+    name: str
+    repo: Path
+    base: str
+    setup: tuple[str, ...]
+    tests: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Config:
+    inbox_url: str
+    inbox_token: str
+    model: str
+    data: Path
+    deny_read: tuple[Path, ...]
+    launcher: tuple[str, ...]
+    projects: dict[str, Project]
+
+    def worktree(self, task_id: int) -> Path:
+        return self.data / "worktrees" / str(task_id)
+
+    def task_dir(self, task_id: int) -> Path:
+        """What the program keeps about a task: the lock, the test script, the temp folder."""
+        return self.data / "tasks" / str(task_id)
+
+    def project(self, name: str) -> Project:
+        if name not in self.projects:
+            raise ConfigError(f"unknown project: {name}")
+        return self.projects[name]
+
+
+def _path(value: str) -> Path:
+    return Path(value).expanduser().resolve()
+
+
+def load(path: str | None = None) -> Config:
+    file = _path(path or os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG)
+    try:
+        raw = tomllib.loads(file.read_text(encoding="utf-8"))
+        inbox = raw["inbox"]
+        data = _path(raw.get("data", "~/.local/share/sayori-worker"))
+        if data.is_relative_to(file.parent):
+            # The settings folder cannot be read by a worker, so its worktree cannot be there.
+            raise ConfigError("data must be outside the folder of the settings")
+        projects = {
+            name: Project(
+                name=name,
+                repo=_path(p["repo"]),
+                base=p.get("base", "main"),
+                setup=tuple(p.get("setup", ())),
+                tests=dict(p.get("tests", {})),
+            )
+            for name, p in raw.get("projects", {}).items()
+        }
+        return Config(
+            inbox_url=inbox["url"].rstrip("/"),
+            inbox_token=_path(inbox["token_file"]).read_text(encoding="utf-8").strip(),
+            model=raw.get("model", "sonnet"),
+            data=data,
+            deny_read=tuple(
+                _path(p) for p in (*DENY_READ, str(file.parent), *raw.get("deny_read", ()))
+            ),
+            launcher=tuple(raw.get("launcher", ())),
+            projects=projects,
+        )
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError) as exc:
+        # The message names the kind of error only: the file holds paths and points at the key.
+        raise ConfigError(f"cannot read the settings: {type(exc).__name__}") from None
