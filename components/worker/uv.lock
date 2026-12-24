@@ -682,6 +682,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "claude-agent-sdk" },
+    { name = "mcp" },
 ]
 
 [package.dev-dependencies]
@@ -691,7 +692,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "claude-agent-sdk", specifier = "==0.2.204" }]
+requires-dist = [
+    { name = "claude-agent-sdk", specifier = "==0.2.204" },
+    { name = "mcp", specifier = "==2.4.1" },
+]
 
 [package.metadata.requires-dev]
 dev = [

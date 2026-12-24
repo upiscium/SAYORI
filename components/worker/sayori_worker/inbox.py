@@ -45,7 +45,10 @@ class Inbox:
         return self._call("POST", "/tasks", body if key is None else body | {"dedupe_key": key})
 
     def active_tasks(self) -> list[dict[str, Any]]:
-        return self._call("GET", "/tasks?state=active")
+        return self.tasks("active")
+
+    def tasks(self, state: str) -> list[dict[str, Any]]:
+        return self._call("GET", f"/tasks?state={state}")
 
     def set_session(self, task_id: int, session_id: str) -> None:
         self._call("PUT", f"/tasks/{task_id}/session", {"session_id": session_id})
@@ -59,6 +62,16 @@ class Inbox:
     ) -> dict[str, Any]:
         body = {"task_id": task_id, "tool_use_id": tool_use_id, "tool": tool, "input": tool_input}
         return self._call("POST", "/asks", body)
+
+    def open_asks(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/asks?state=open")
+
+    def get_ask(self, ask_id: int) -> dict[str, Any]:
+        return self._call("GET", f"/asks/{ask_id}")
+
+    def answer(self, ask_id: int, answer: dict[str, Any]) -> bool:
+        """False when the ask had an answer already: that one stands."""
+        return bool(self._call("POST", f"/asks/{ask_id}/answer", answer)["applied"])
 
     def answered(self) -> list[dict[str, Any]]:
         return self._call("GET", "/asks?state=answered")

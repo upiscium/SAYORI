@@ -3,10 +3,11 @@ name = "sayori-worker"
 version = "0.1.0"
 description = "SAYORI worker: runs one piece of work in its own worktree and stops at questions"
 requires-python = ">=3.13"
-dependencies = ["claude-agent-sdk==0.2.204"]
+dependencies = ["claude-agent-sdk==0.2.204", "mcp==2.4.1"]
 
 [project.scripts]
 sayori-worker = "sayori_worker.cli:main"
+sayori-worker-hook = "sayori_worker.hook:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
@@ -28,3 +29,4 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "sayori_worker/session.py" = ["E501"]  # 作業役に渡す文
+"sayori_worker/tools.py" = ["E501"]  # メインに渡す文
