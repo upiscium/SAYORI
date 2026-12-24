@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 import subprocess
 import sys
 import time
@@ -16,6 +17,8 @@ from .workspace import WorkspaceError
 # A task in `running` with no process for this long has lost its worker.
 # Long enough for the launcher to build the shell the worker runs in.
 LOST_AFTER_SECONDS = 900
+# A launcher that cannot start says so at once; one that stays is the worker itself.
+LAUNCH_WAIT_SECONDS = 3
 FINISH_WAITS = (2, 10, 60)
 
 
@@ -37,16 +40,30 @@ def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> None:
         "run",
         str(task_id),
     ]
+    env = dict(os.environ)
+    runtime = f"/run/user/{os.getuid()}"
+    if "XDG_RUNTIME_DIR" not in env and os.path.isdir(runtime):
+        env["XDG_RUNTIME_DIR"] = runtime  # systemd-run needs it; a background session has none
     try:
-        subprocess.Popen(  # noqa: S603
+        started = subprocess.Popen(  # noqa: S603
             command,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        if started.wait(LAUNCH_WAIT_SECONDS) == 0:
+            return
+        reason = f"終了コード {started.returncode}"
+    except subprocess.TimeoutExpired:
+        return  # it runs
     except OSError as exc:
-        inbox.finish(task_id, "failed", f"作業役を起動できませんでした（{type(exc).__name__}）。")
+        reason = type(exc).__name__
+    try:
+        inbox.finish(task_id, "failed", f"作業役を起動できませんでした（{reason}）。")
+    except Conflict:
+        pass  # it did start, and ended the task itself
 
 
 def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:

@@ -1,9 +1,11 @@
 """The gate, the runs and the tick, with a real git repository and an inbox in memory."""
 
 import asyncio
+import os
 import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -311,15 +313,29 @@ def test_nested_repository_runs_nothing_outside(config, inbox, known):
 
 def test_launcher_gets_the_settings_and_a_failure_is_told(config, inbox, monkeypatch):
     started = []
-    monkeypatch.setattr(cli.subprocess, "Popen", lambda command, **_: started.append(command))
+
+    class Popen:
+        def __init__(self, command, env, **_):
+            started.append(command)
+            assert "XDG_RUNTIME_DIR" in env or not Path(f"/run/user/{os.getuid()}").is_dir()
+
+        def wait(self, timeout):
+            return 0
+
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(cli.subprocess, "Popen", Popen)
     config = replace(config, launcher=("start", "{repo}", "--"), path=config.data / "w.toml")
     cli.dispatch(config, inbox, "P", "x")
     repo = str(config.projects["P"].repo)
     assert started[0][:3] == ["start", repo, "--"]
     assert started[0][4:] == ["-m", "sayori_worker", "--config", str(config.path), "run", "1"]
     monkeypatch.undo()
-    cli.dispatch(replace(config, launcher=("/nonexistent/x",)), inbox, "P", "x")
-    assert inbox.tasks[2]["state"] == "failed" and "起動" in inbox.tasks[2]["summary"]
+    for launcher in (("/nonexistent/x",), ("sh", "-c", "exit 3")):
+        i = cli.dispatch(replace(config, launcher=launcher), inbox, "P", "x")
+        assert inbox.tasks[i]["state"] == "failed" and "起動" in inbox.tasks[i]["summary"]
+    monkeypatch.setattr(cli, "LAUNCH_WAIT_SECONDS", 0.1)
+    i = cli.dispatch(replace(config, launcher=("sh", "-c", "sleep 1")), inbox, "P", "x")
+    assert inbox.tasks[i]["state"] == "running"
 
 
 def test_result_survives_an_inbox_that_restarts(config, inbox, launched, monkeypatch):
