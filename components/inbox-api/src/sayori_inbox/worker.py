@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import closing
 from typing import Any
 
+from . import shown
 from .db import now, transaction
 from .queries import _connect, worker_details
 from .service import Conflict, Invalid, NotFound, _event, _get, _set_state
@@ -127,7 +128,7 @@ def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()] or [tool]
     rest = f" …ほか {len(lines) - 1} 行" if len(lines) > 1 else ""
     first = lines[0] if len(lines[0]) <= 80 else lines[0][:79] + "…"
-    return first + rest
+    return shown.visible(first) + rest
 
 
 def create_ask(
@@ -183,7 +184,7 @@ def answer_ask(path: str, ask_id: int, answer: dict[str, Any], via: str) -> bool
         item, ask = _ask(conn, ask_id)
         _check_answer(ask["tool"], json.loads(ask["input"]), answer)
         if item["state"] not in OPEN_ASK_STATES:
-            _event(conn, ask_id, "comment", "human", _answer_text(answer))
+            _event(conn, ask_id, "comment", "human", "使わなかった答え：" + _answer_text(answer))
             return False
         conn.execute(
             "UPDATE worker_asks SET answer = ?, answered_via = ? WHERE item_id = ?",
