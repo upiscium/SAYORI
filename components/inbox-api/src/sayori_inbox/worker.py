@@ -92,6 +92,12 @@ def set_session(path: str, task_id: int, session_id: str) -> None:
         ).fetchone()
         if row["session_id"] not in (None, session_id):
             raise Conflict("the task has another session")
+        taken = conn.execute(
+            "SELECT 1 FROM worker_tasks WHERE session_id = ? AND item_id != ?",
+            (session_id, task_id),
+        ).fetchone()
+        if taken is not None:
+            raise Conflict("the session belongs to another task")
         conn.execute(
             "UPDATE worker_tasks SET session_id = ? WHERE item_id = ?", (session_id, task_id)
         )
@@ -116,8 +122,11 @@ def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
         text = tool_input["questions"][0]["question"]
     else:
         detail = tool_input.get("command") or tool_input.get("file_path") or ""
-        text = f"{tool}: {detail}" if isinstance(detail, str) and detail else tool
-    return (text.splitlines() or [tool])[0][:80]
+        text = f"{tool}: {detail.strip()}" if isinstance(detail, str) and detail else tool
+    # The first line with text. More lines are announced, so a title never looks like the whole.
+    lines = [line.strip() for line in text.splitlines() if line.strip()] or [tool]
+    rest = f" …ほか {len(lines) - 1} 行" if len(lines) > 1 else ""
+    return lines[0][:80] + rest
 
 
 def create_ask(

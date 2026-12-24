@@ -9,10 +9,23 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from . import worker
 from .api import _path
 
-MAX_INPUT = 200_000
+MAX_INPUT = 200_000  # characters
+MAX_DEPTH = 50
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 Answer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+def _depth(value: Any) -> int:
+    """How deeply lists and objects are nested, without recursion."""
+    deepest, left = 0, [(value, 1)]
+    while left:
+        node, level = left.pop()
+        if isinstance(node, dict | list):
+            deepest = max(deepest, level)
+            children = node.values() if isinstance(node, dict) else node
+            left.extend((child, level + 1) for child in children)
+    return deepest
 
 
 class _In(BaseModel):
@@ -43,6 +56,9 @@ class AskIn(_In):
 
     @model_validator(mode="after")
     def _shape(self) -> "AskIn":
+        # What is stored must come back out: a deep or broken value would fail the whole list.
+        if _depth(self.input) > MAX_DEPTH:
+            raise ValueError("input is nested too deeply")
         if len(json.dumps(self.input, ensure_ascii=False)) > MAX_INPUT:
             raise ValueError("input is too large")
         if self.tool == worker.QUESTION_TOOL:
@@ -125,6 +141,11 @@ def finish_task(request: Request, task_id: int, body: FinishIn) -> dict[str, Any
 
 @internal.post("/asks")
 def create_ask(request: Request, body: AskIn, response: Response) -> dict[str, Any]:
+    try:
+        json.dumps(body.input, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        # Not in the model: its error answer repeats the input, which cannot be sent back.
+        raise HTTPException(422, "input is not valid text") from None
     ask_id, created = worker.create_ask(
         _path(request), body.task_id, body.tool_use_id, body.tool, body.input
     )

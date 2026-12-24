@@ -173,6 +173,32 @@ def test_one_task_has_one_session(client):
     assert client.put(url, json={"session_id": "s-1"}).status_code == 200
     assert client.put(url, json={"session_id": "s-1"}).status_code == 200
     assert client.put(url, json={"session_id": "s-2"}).status_code == 409
+    other = f"/internal/worker/tasks/{task(client)}/session"
+    assert client.put(other, json={"session_id": "s-1"}).status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("command", "title"),
+    [
+        ("git push", "Bash: git push"),
+        ("\n\n git push", "Bash: git push"),
+        ("git status\ngit push", "Bash: git status …ほか 1 行"),
+    ],
+)
+def test_title_does_not_hide_the_operation(client, command, title):
+    i = ask(client, task(client), tool="Bash", input={"command": command})
+    assert get(client, i)["title"] == title
+
+
+@pytest.mark.parametrize("bad", ["deep", "surrogate"])
+def test_input_that_cannot_come_back_is_refused(client, bad):
+    text = '{"a":' * 300 + "1" + "}" * 300 if bad == "deep" else '{"command": "\\ud800"}'
+    body = f'{{"task_id": {task(client)}, "tool_use_id": "t1", "tool": "Bash", "input": {text}}}'
+    r = client.post(
+        "/internal/worker/asks", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert client.get("/internal/worker/asks").json() == []
 
 
 @pytest.mark.parametrize(
