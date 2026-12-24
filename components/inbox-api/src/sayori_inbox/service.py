@@ -28,6 +28,9 @@ NOTICE_STATES = ("unread", "read")
 ARCHIVABLE_APPROVAL_STATES = ("sent", "closed")
 # A request can be archived only when nothing is left for the runner or the human to do.
 ARCHIVABLE_REQUEST_STATES = ("done", "failed", "undone", "closed")
+# A worker's task or ask can be archived once the worker is through with it.
+ARCHIVABLE_WORKER_STATES = {"worker_task": ("done", "failed"), "worker_ask": ("resumed", "closed")}
+WORKER_KINDS = tuple(ARCHIVABLE_WORKER_STATES)
 # The states a request waits in for the runner. A result is taken only in the one it names.
 REQUEST_OPEN_STATES = ("requested", "go_given", "undo_requested")
 FOLLOWUP_STATES = ("done", "failed", "needs_answer")
@@ -407,6 +410,8 @@ def deliver_result(
 def _archivable(item: sqlite3.Row) -> bool:
     if item["kind"] == "request":
         return item["state"] in ARCHIVABLE_REQUEST_STATES
+    if item["kind"] in WORKER_KINDS:
+        return item["state"] in ARCHIVABLE_WORKER_STATES[item["kind"]]
     return item["kind"] == "notice" or item["state"] in ARCHIVABLE_APPROVAL_STATES
 
 
@@ -465,8 +470,8 @@ def archive_items(path: str, ids: list[int]) -> dict[str, list[Any]]:
 
 
 def archive_read(path: str) -> list[int]:
-    """Archive every item that is done: read notices, sent or closed approval items, and
-    requests with nothing left to do."""
+    """Archive every item that is done: read notices, sent or closed approval items, requests
+    with nothing left to do, and the tasks and asks a worker is through with."""
     approval = ", ".join("?" for _ in ARCHIVABLE_APPROVAL_STATES)
     request = ", ".join("?" for _ in ARCHIVABLE_REQUEST_STATES)
     with transaction(path) as conn:
@@ -474,8 +479,13 @@ def archive_read(path: str) -> list[int]:
             "SELECT id FROM items WHERE archived_at IS NULL AND ("
             " (kind = 'notice' AND state = 'read')"
             f" OR (kind = 'approval' AND state IN ({approval}))"
-            f" OR (kind = 'request' AND state IN ({request}))) ORDER BY id",
-            ARCHIVABLE_APPROVAL_STATES + ARCHIVABLE_REQUEST_STATES,
+            f" OR (kind = 'request' AND state IN ({request}))"
+            " OR (kind = 'worker_task' AND state IN (?, ?))"
+            " OR (kind = 'worker_ask' AND state IN (?, ?))) ORDER BY id",
+            ARCHIVABLE_APPROVAL_STATES
+            + ARCHIVABLE_REQUEST_STATES
+            + ARCHIVABLE_WORKER_STATES["worker_task"]
+            + ARCHIVABLE_WORKER_STATES["worker_ask"],
         ).fetchall()
         ids = [r["id"] for r in rows]
         for item_id in ids:

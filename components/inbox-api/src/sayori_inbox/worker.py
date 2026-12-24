@@ -1,0 +1,221 @@
+"""Worker tasks and their questions (docs/worker/DESIGN.md, sections 3 and 4).
+
+A task is one piece of work a worker does; an ask is one tool call the worker stopped at: a
+question (`needs_answer`) or an operation that needs GO (`awaiting_go`). Every mutation is one
+transaction, like in `service`.
+"""
+
+import json
+import sqlite3
+from contextlib import closing
+from typing import Any
+
+from .db import now, transaction
+from .queries import _connect, worker_details
+from .service import Conflict, Invalid, NotFound, _event, _get, _set_state
+
+QUESTION_TOOL = "AskUserQuestion"
+OPEN_ASK_STATES = ("needs_answer", "awaiting_go")
+# An ask the worker has not taken up yet: the task cannot be done while one is left.
+UNFINISHED_ASK_STATES = (*OPEN_ASK_STATES, "answered")
+ACTIVE_TASK_STATES = ("running", "waiting")
+
+
+def _marks(values: tuple[str, ...]) -> str:
+    return ", ".join("?" for _ in values)
+
+
+def _insert_item(
+    conn: sqlite3.Connection, kind: str, state: str, title: str, body: str, key: str | None
+) -> int:
+    ts = now()
+    cur = conn.execute(
+        "INSERT INTO items (kind, state, title, source, body, dedupe_key, created_at, updated_at)"
+        " VALUES (?, ?, ?, 'sayori', ?, ?, ?, ?)",
+        (kind, state, title, body, key, ts, ts),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def _task(conn: sqlite3.Connection, item_id: int, states: tuple[str, ...]) -> sqlite3.Row:
+    item = _get(conn, item_id)
+    if item["kind"] != "worker_task":
+        raise Conflict("not a worker task")
+    if item["state"] not in states:
+        raise Conflict(f"invalid transition from {item['state']}")
+    return item
+
+
+def _ask(conn: sqlite3.Connection, item_id: int) -> tuple[sqlite3.Row, sqlite3.Row]:
+    item = _get(conn, item_id)
+    if item["kind"] != "worker_ask":
+        raise Conflict("not a worker ask")
+    row = conn.execute("SELECT * FROM worker_asks WHERE item_id = ?", (item_id,)).fetchone()
+    return item, row
+
+
+def _unfinished(conn: sqlite3.Connection, task_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT i.id FROM items i JOIN worker_asks a ON a.item_id = i.id"
+        f" WHERE a.task_id = ? AND i.state IN ({_marks(UNFINISHED_ASK_STATES)}) ORDER BY i.id",  # noqa: S608
+        (task_id, *UNFINISHED_ASK_STATES),
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
+def create_task(path: str, text: str, project: str, key: str | None) -> tuple[int, bool]:
+    """Return (item_id, created). A repeated key returns the task that is there."""
+    dedupe_key = None if key is None else "worker:" + key
+    with transaction(path) as conn:
+        if dedupe_key is not None:
+            row = conn.execute(
+                "SELECT id FROM items WHERE dedupe_key = ?", (dedupe_key,)
+            ).fetchone()
+            if row is not None:
+                return row["id"], False
+        title = text.splitlines()[0][:40]
+        item_id = _insert_item(conn, "worker_task", "running", title, text, dedupe_key)
+        conn.execute(
+            "INSERT INTO worker_tasks (item_id, project) VALUES (?, ?)", (item_id, project)
+        )
+        _event(conn, item_id, "created", "sayori")
+        return item_id, True
+
+
+def set_session(path: str, task_id: int, session_id: str) -> None:
+    """Record the worker's session. One task has one session: another one is refused."""
+    with transaction(path) as conn:
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        row = conn.execute(
+            "SELECT session_id FROM worker_tasks WHERE item_id = ?", (task_id,)
+        ).fetchone()
+        if row["session_id"] not in (None, session_id):
+            raise Conflict("the task has another session")
+        conn.execute(
+            "UPDATE worker_tasks SET session_id = ? WHERE item_id = ?", (session_id, task_id)
+        )
+
+
+def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
+    """`done` needs every ask taken up. `failed` closes what is left: nobody will take it up."""
+    with transaction(path) as conn:
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        left = _unfinished(conn, task_id)
+        if outcome == "done" and left:
+            raise Conflict("the task has unfinished asks")
+        for ask_id in left:
+            _set_state(conn, ask_id, "closed")
+            _event(conn, ask_id, "closed", "sayori", "the task failed")
+        _set_state(conn, task_id, outcome)
+        _event(conn, task_id, "answered", "sayori", text)
+
+
+def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
+    if tool == QUESTION_TOOL:
+        text = tool_input["questions"][0]["question"]
+    else:
+        detail = tool_input.get("command") or tool_input.get("file_path") or ""
+        text = f"{tool}: {detail}" if isinstance(detail, str) and detail else tool
+    return (text.splitlines() or [tool])[0][:80]
+
+
+def create_ask(
+    path: str, task_id: int, tool_use_id: str, tool: str, tool_input: dict[str, Any]
+) -> tuple[int, bool]:
+    """Return (item_id, created). The tool call is the key: the same call is stored once."""
+    with transaction(path) as conn:
+        row = conn.execute(
+            "SELECT item_id, task_id FROM worker_asks WHERE tool_use_id = ?", (tool_use_id,)
+        ).fetchone()
+        if row is not None:
+            if row["task_id"] != task_id:
+                raise Conflict("the tool call belongs to another task")
+            return row["item_id"], False
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        state = "needs_answer" if tool == QUESTION_TOOL else "awaiting_go"
+        item_id = _insert_item(conn, "worker_ask", state, _ask_title(tool, tool_input), "", None)
+        conn.execute(
+            "INSERT INTO worker_asks (item_id, task_id, tool_use_id, tool, input)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (item_id, task_id, tool_use_id, tool, json.dumps(tool_input, ensure_ascii=False)),
+        )
+        _event(conn, item_id, "created", "sayori")
+        _set_state(conn, task_id, "waiting")
+        return item_id, True
+
+
+def _check_answer(tool: str, tool_input: dict[str, Any], answer: dict[str, Any]) -> None:
+    if tool != QUESTION_TOOL:
+        if "allow" not in answer:
+            raise Invalid("this ask takes allow")
+        return
+    if "answers" not in answer:
+        raise Invalid("this ask takes answers")
+    if set(answer["answers"]) != {q["question"] for q in tool_input["questions"]}:
+        raise Invalid("answers do not match the questions")
+
+
+def _answer_text(answer: dict[str, Any]) -> str:
+    if "answers" in answer:
+        return "\n".join(answer["answers"].values())
+    if answer["allow"]:
+        return "許可"
+    return "却下" + (f"：{answer['reason']}" if answer.get("reason") else "")
+
+
+def answer_ask(path: str, ask_id: int, answer: dict[str, Any], via: str) -> bool:
+    """Store the human's answer. False when one was there already: the first one stands.
+
+    A late answer is kept as a comment and changes nothing else.
+    """
+    with transaction(path) as conn:
+        item, ask = _ask(conn, ask_id)
+        _check_answer(ask["tool"], json.loads(ask["input"]), answer)
+        if item["state"] not in OPEN_ASK_STATES:
+            _event(conn, ask_id, "comment", "human", _answer_text(answer))
+            return False
+        conn.execute(
+            "UPDATE worker_asks SET answer = ?, answered_via = ? WHERE item_id = ?",
+            (json.dumps(answer, ensure_ascii=False), via, ask_id),
+        )
+        _set_state(conn, ask_id, "answered")
+        _event(conn, ask_id, "answered", "human", _answer_text(answer))
+        return True
+
+
+def mark_resumed(path: str, ask_id: int) -> bool:
+    """The worker takes the answer up. True only for the call that did it, so it runs once."""
+    with transaction(path) as conn:
+        item, ask = _ask(conn, ask_id)
+        if item["state"] == "resumed":
+            return False
+        if item["state"] != "answered":
+            raise Conflict(f"invalid transition from {item['state']}")
+        _set_state(conn, ask_id, "resumed")
+        if not _unfinished(conn, ask["task_id"]):
+            _set_state(conn, ask["task_id"], "running")
+        return True
+
+
+# --- reading
+
+
+def list_items(path: str, kind: str, states: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Items of one worker kind in these states, the oldest first, with their details."""
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM items WHERE kind = ? AND state IN ({_marks(states)}) ORDER BY id",  # noqa: S608
+            (kind, *states),
+        ).fetchall()
+        return [dict(r) | {"worker": worker_details(conn, r["id"], kind)} for r in rows]
+
+
+def get(path: str, item_id: int, kind: str) -> dict[str, Any]:
+    with closing(_connect(path)) as conn:
+        row = conn.execute(
+            "SELECT * FROM items WHERE id = ? AND kind = ?", (item_id, kind)
+        ).fetchone()
+        if row is None:
+            raise NotFound(item_id)
+        return dict(row) | {"worker": worker_details(conn, item_id, kind)}

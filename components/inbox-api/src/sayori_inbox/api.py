@@ -10,10 +10,11 @@ from . import jobs, queries, service
 
 Kind = Literal["notice", "approval"]
 Source = Literal["gmail", "github", "slack", "discord", "sayori", "manual", "muse"]
-ListKind = Literal["notice", "approval", "request"]
+ListKind = Literal["notice", "approval", "request", "worker_task", "worker_ask"]
 State = Literal[
     "unread", "read", "awaiting_go", "revising", "go_given", "sent", "send_failed", "closed",
     "requested", "done", "failed", "needs_answer", "undo_requested", "undone",
+    "running", "waiting", "answered", "resumed",
 ]  # fmt: skip
 
 

@@ -146,3 +146,19 @@ uv run python -m sayori_inbox.passphrase
 `/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身と、用件・結果の文はログに書かない。
 
 状態コード：セッションが無ければ 401、`Origin` が合わなければ 403、無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。
+
+## 作業役（`/internal/worker/*` と `/api/worker/*`）
+
+作業役の作業（`worker_task`）と、作業役が止まった所の質問・承認（`worker_ask`）。設計は [`docs/worker/DESIGN.md`](../../docs/worker/DESIGN.md)。
+
+| 操作 | メソッドとパス |
+|---|---|
+| 作業を作る・一覧 | `POST`・`GET /internal/worker/tasks`（`state=active`・`done`・`failed`） |
+| セッションの ID を記録する | `PUT /internal/worker/tasks/{id}/session` |
+| 作業を終える | `POST /internal/worker/tasks/{id}/finish`（`done` は、渡していない質問・答えが残っていれば 409） |
+| 質問・承認を入れる・一覧 | `POST`・`GET /internal/worker/asks`（`state=open`・`answered`。同じ道具の呼び出しは 1 件） |
+| 答える | `POST /api/worker/asks/{id}/answer`（画面）、`POST /internal/worker/asks/{id}/answer`（メインの hook） |
+| 答えを作業役に渡した印 | `POST /internal/worker/asks/{id}/resumed`（`first` が true の呼び出しだけが再開する） |
+
+- 答えは、質問なら `{"answers": {質問の文: 答え}}`、承認なら `{"allow": true}` か `{"allow": false, "reason": "..."}`。先に届いた答えだけが使われ、後の答えは記録に残る（`applied` が false）。
+- 澪 の経路（`/muse/*`）と、項目を作る側の一覧（`/internal/items`）には出ない。
