@@ -25,6 +25,10 @@ from .config import Config, Project
 from .inbox import Inbox, InboxError
 
 BASH_TIMEOUT_MS = 600_000
+INBOX_REFUSED = (
+    "質問箱に入れられませんでした。見えない文字、結合した絵文字、CRLF の改行が文にあれば除いて、"
+    "1 度だけ出し直してください。それでもだめなら、別の方法にするか、終えてください。"
+)
 SESSION_VARIABLES = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT")
 SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|^SSH_AUTH_SOCK$", re.IGNORECASE)
 RULES = """あなたは、1 つの作業を任された作業役です。作業場所は今のフォルダ（専用の git worktree）です。
@@ -78,7 +82,7 @@ def make_gate(
             ask = inbox.ask(task_id, tool_use_id, tool, tool_input)
         except InboxError:
             # Not stored, so the owner would never see it: refuse, and never let it through.
-            return _hook("deny", "質問箱に入れられませんでした。別の方法にするか、終えてください。")
+            return _hook("deny", INBOX_REFUSED)
         worker = ask["worker"]
         if ask["state"] != "resumed":
             waiting = tool_use_id

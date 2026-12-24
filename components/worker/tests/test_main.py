@@ -221,7 +221,7 @@ def config(tmp_path):
     repo.mkdir()
     fake = tmp_path / "claude"
     projects = {"P": Project("P", repo, "main", (), {})}
-    return Config("http://x", "k", "sonnet", tmp_path / "data", (), (), projects, str(fake))
+    return Config("http://x", "k", "sonnet", tmp_path / "data", (), (), projects, claude=str(fake))
 
 
 def fake_claude(config, tmp_path, script):
