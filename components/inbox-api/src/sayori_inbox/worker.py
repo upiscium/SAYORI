@@ -126,7 +126,8 @@ def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
     # The first line with text. More lines are announced, so a title never looks like the whole.
     lines = [line.strip() for line in text.splitlines() if line.strip()] or [tool]
     rest = f" …ほか {len(lines) - 1} 行" if len(lines) > 1 else ""
-    return lines[0][:80] + rest
+    first = lines[0] if len(lines[0]) <= 80 else lines[0][:79] + "…"
+    return first + rest
 
 
 def create_ask(

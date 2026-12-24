@@ -183,6 +183,7 @@ def test_one_task_has_one_session(client):
         ("git push", "Bash: git push"),
         ("\n\n git push", "Bash: git push"),
         ("git status\ngit push", "Bash: git status …ほか 1 行"),
+        ("x" * 100 + " && git push", "Bash: " + "x" * 73 + "…"),
     ],
 )
 def test_title_does_not_hide_the_operation(client, command, title):
