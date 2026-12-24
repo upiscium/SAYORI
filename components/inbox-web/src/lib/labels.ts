@@ -4,6 +4,8 @@ export const kindLabel: Record<Kind, string> = {
   notice: "知らせ",
   approval: "GO 待ち",
   request: "頼んだ用件",
+  worker_task: "作業",
+  worker_ask: "作業役の質問",
 };
 
 export const stateLabel: Record<State, string> = {
@@ -21,6 +23,10 @@ export const stateLabel: Record<State, string> = {
   needs_answer: "聞いています",
   undo_requested: "取り消し中",
   undone: "取り消した",
+  running: "作業中",
+  waiting: "答え待ち",
+  answered: "答えた",
+  resumed: "作業役に渡した",
 };
 
 /** 状態の表示。澪 が入れた項目は、出したのが 澪 なので言い方を変える。 */
@@ -64,6 +70,10 @@ const eventLabel: Record<EventType, string> = {
 };
 
 export function describeEvent(event: ItemEvent, source?: string): string {
+  // 作業役の質問では、answered は本人の答え（頼んだ用件では、SAYORI の結果）。
+  if (event.type === "answered" && event.actor === "human") {
+    return "答えた";
+  }
   if (source === "muse" && event.type === "sent") {
     return "澪 が出した（報告）";
   }
@@ -86,6 +96,9 @@ export function isInternalEvent(event: ItemEvent): boolean {
 export function eventBody(event: ItemEvent): string | null {
   if (event.type === "comment" && event.body === "return cancelled") {
     return null;
+  }
+  if (event.type === "closed" && event.body === "the task failed") {
+    return "作業が終わったため";
   }
   return event.body;
 }

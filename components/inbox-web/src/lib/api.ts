@@ -1,6 +1,6 @@
 // inbox-api の応答の形と、呼び出しの共通処理。
 
-export type Kind = "notice" | "approval" | "request";
+export type Kind = "notice" | "approval" | "request" | "worker_task" | "worker_ask";
 export type State =
   | "unread"
   | "read"
@@ -16,7 +16,12 @@ export type State =
   | "failed"
   | "needs_answer"
   | "undo_requested"
-  | "undone";
+  | "undone"
+  // 作業役の作業（worker_task）と質問・承認（worker_ask）の状態
+  | "running"
+  | "waiting"
+  | "answered"
+  | "resumed";
 
 export type EventType =
   | "created"
@@ -73,7 +78,27 @@ export interface RequestAction {
   state: "done" | "pending" | "undone" | "cancelled";
 }
 
+export interface WorkerQuestion {
+  question: string;
+  header?: string;
+  multiSelect?: boolean;
+  options?: { label: string; description?: string; preview?: string }[];
+}
+
+/** 作業役の項目に付く値。作業には asks、質問・承認には tool から下が入る。 */
+export interface WorkerDetails {
+  project: string;
+  asks?: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
+  task_id?: number;
+  tool?: string;
+  /** 許可を求めている操作の全文。見えない文字は、inbox-api が番号に直してある。 */
+  shown?: string | null;
+  input?: Record<string, unknown>;
+  answer?: { answers?: Record<string, string>; allow?: boolean; reason?: string } | null;
+}
+
 export interface Item extends ItemSummary {
+  worker?: WorkerDetails;
   draft: Draft | null;
   events: ItemEvent[];
   actions?: RequestAction[];
@@ -94,9 +119,11 @@ export interface BulkArchiveResult {
 
 const DONE_REQUEST: State[] = ["done", "failed", "undone", "closed"];
 
-/** アーカイブできるのは、知らせ（どの状態でも）、送信済み・閉じた GO 待ち、終わった用件だけ。 */
+/** アーカイブできるのは、知らせ（どの状態でも）、送信済み・閉じた GO 待ち、終わった用件・作業・質問だけ。 */
 export function isArchivable(item: Pick<ItemSummary, "kind" | "state">): boolean {
   if (item.kind === "request") return DONE_REQUEST.includes(item.state);
+  if (item.kind === "worker_task") return item.state === "done" || item.state === "failed";
+  if (item.kind === "worker_ask") return item.state === "resumed" || item.state === "closed";
   return item.kind === "notice" || item.state === "sent" || item.state === "closed";
 }
 

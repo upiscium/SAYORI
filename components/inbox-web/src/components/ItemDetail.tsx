@@ -14,6 +14,7 @@ import {
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { RequestPanel } from "./RequestPanel";
+import { WorkerPanel } from "./WorkerPanel";
 import styles from "./inbox.module.css";
 
 // 本文の中の見出しは、画面の見出し（項目の題が h2）より下の階層にする。
@@ -80,7 +81,10 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     item?.state === "revising" ||
     item?.state === "go_given" ||
     item?.state === "requested" ||
-    item?.state === "undo_requested";
+    item?.state === "undo_requested" ||
+    item?.state === "running" ||
+    item?.state === "waiting" ||
+    item?.state === "answered";
   useEffect(() => {
     if (!waiting || editing) return;
     const timer = setInterval(async () => {
@@ -106,7 +110,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         onChanged();
         setNotice({
           kind: "error",
-          text: "別の版が届いているか、状態が変わっています。読み直したので、内容を確かめてからもう一度操作してください。",
+          text: item?.worker
+            ? "先に答えが入っているか、作業が終わっています。今の答えは使いません。"
+            : "別の版が届いているか、状態が変わっています。読み直したので、内容を確かめてからもう一度操作してください。",
         });
       } else {
         handleError(error, "操作に失敗しました。もう一度試してください。");
@@ -236,6 +242,8 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
 
       {item.kind === "request" ? (
         <RequestPanel item={item} busy={busy} act={act} />
+      ) : item.worker ? (
+        <WorkerPanel item={item} busy={busy} act={act} />
       ) : (
         <section className={styles.prose} aria-label="本文">
           <Markdown components={proseComponents}>{item.body}</Markdown>

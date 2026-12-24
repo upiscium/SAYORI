@@ -101,3 +101,19 @@ export async function deliverResult(
   // 用件が待っている状態と違うと、結果は記録されるだけで状態が変わらない。試験では、それを失敗にする。
   expect((await response.json()).applied).toBe(true);
 }
+
+/** 作業役として、`/internal/worker/*` を呼ぶ。 */
+export async function worker(
+  request: APIRequestContext,
+  method: "GET" | "POST",
+  path: string,
+  data?: Record<string, unknown>,
+) {
+  const response = await request.fetch(`${API_URL}/internal/worker${path}`, {
+    method,
+    headers: internal,
+    data,
+  });
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}

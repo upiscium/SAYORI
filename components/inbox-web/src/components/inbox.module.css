@@ -468,3 +468,41 @@
   flex: 1;
   min-width: 0;
 }
+
+/* 作業役の質問と承認 */
+.question {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.choice {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.6rem 0;
+  cursor: pointer;
+}
+
+.command {
+  margin: 0 0 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+}
+
+.question legend {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.choice .meta {
+  white-space: pre-wrap;
+}
+
+.choice .command {
+  display: block;
+  margin: 0.4rem 0 0;
+}
