@@ -1,19 +1,21 @@
 """`urgent`: mail that should not wait for the next digest (docs/urgent/DESIGN.md).
 
 Started every 30 minutes in working hours. It sorts the unread mail of the last hour or so
-(one Haiku start) and, for what is urgent and not yet in the inbox, makes the item at once
-(with a reply draft when a reply is needed) and notifies.
+(one Haiku start; with `SAYORI_GMAIL_VIA_MUSE_URGENT=true` 澪 reads it, from the last success)
+and, for what is urgent and not yet in the inbox, makes the item at once (with a reply draft
+when a reply is needed) and notifies.
 """
 
 import json
 from collections.abc import Callable, Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import claude_cli, gmail_triage, render
+from . import claude_cli, gmail_muse, gmail_triage, muse, render, state
 from .claude_cli import ClaudeError
-from .commands import Context
+from .commands import DIGEST_PREFIX, Context
+from .gmail_triage import TriageError
 from .inbox import InboxError
 from .notify import notify_item
 from .ntfy import NtfyError
@@ -36,10 +38,98 @@ FAILED_BODY = (
 )
 
 
+# Through 澪 (`SAYORI_GMAIL_VIA_MUSE_URGENT=true`, docs/gmail-muse/DESIGN.md, section 3.2):
+# she cannot be woken for more than 90 minutes at times, so a fixed window would lose mail.
+# The window starts at the later of the last success (less a margin) and the last digest's Gmail.
+URGENT_SWITCH = "SAYORI_GMAIL_VIA_MUSE_URGENT"
+SUCCESS_FILE = "urgent-success.json"
+SUCCESS_MARGIN = timedelta(minutes=10)
+
+
 def failures_file(env: Mapping[str, str]) -> Path | None:
     """Next to the CLI's cache (`SAYORI_CACHE_DIR`, else `~/.cache/sayori`)."""
     path = claude_cli.cache_file(env)
     return path.parent / FAILURES_FILE if path else None
+
+
+def success_file(env: Mapping[str, str]) -> Path | None:
+    """In the same directory as the failures in a row."""
+    path = claude_cli.cache_file(env)
+    return path.parent / SUCCESS_FILE if path else None
+
+
+def via_muse(env: Mapping[str, str]) -> bool:
+    return env.get(URGENT_SWITCH, "").strip().lower() == "true"
+
+
+def last_success(env: Mapping[str, str], now: datetime) -> datetime | None:
+    """When the last round through 澪 that saw everything made its job. None when there is no
+    record, or it cannot be read, is broken, or is later than `now`."""
+    path = success_file(env)
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = data.get("success") if isinstance(data, dict) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed > now:
+        return None
+    return parsed
+
+
+def _record_success(env: Mapping[str, str], at: datetime) -> None:
+    path = success_file(env)
+    if path is None:
+        return
+    text = at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"success": text}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def window_start(ctx: Context, env: Mapping[str, str], now: datetime) -> datetime:
+    """The later of the last success less 10 minutes (when there is one) and the time the
+    last digest collected Gmail up to. Raises InboxError."""
+    digest = state.cursors(ctx.inbox.latest(DIGEST_PREFIX), now, ["gmail"])["gmail"]
+    success = last_success(env, now)
+    if success is None:
+        return digest
+    return max(digest, success - SUCCESS_MARGIN)
+
+
+def _group_from_env(ctx: Context, env: Mapping[str, str]) -> muse.JobGroup | None:
+    way = muse.from_env(env)
+    if way is None or not way.connector:
+        return None
+    return muse.JobGroup(ctx.inbox, way)
+
+
+GroupFor = Callable[[Context, Mapping[str, str]], muse.JobGroup | None]
+
+
+def _ask_muse(
+    ctx: Context, env: Mapping[str, str], since: datetime, group: muse.JobGroup | None
+) -> tuple[gmail_triage.Triage, datetime]:
+    """Her checked answer, and when the job was made. Raises MuseError or TriageError."""
+    account = env.get(gmail_muse.ACCOUNT, "").strip()
+    if not account:
+        raise muse.MuseError("gmail_account_missing")
+    if group is None:
+        raise muse.MuseError("muse_not_connected")
+    criteria = gmail_triage.load_criteria(gmail_triage.default_extra_criteria(env))
+    # The job's time, not the answer's: mail that comes while she works is seen next time.
+    made = datetime.fromtimestamp(group.wall(), UTC)
+    ref = group.put(gmail_muse.JOB_KIND, gmail_muse.build_request(since, account, criteria))
+    return gmail_muse.check(group.wait(ref)), made
 
 
 def _count_failure(env: Mapping[str, str]) -> int | None:
@@ -95,20 +185,35 @@ def urgent(
     env: Mapping[str, str],
     now: datetime,
     sleep: Callable[[float], None] | None = None,
+    group_for: GroupFor = _group_from_env,
 ) -> int:
     retry: dict[str, Any] = {"sleep": sleep} if sleep else {}
-    since = int((now - WINDOW).timestamp())
-    try:
-        triage = claude_cli.with_retry(
-            lambda: gmail_triage.run(
-                since, env=env, extra_criteria=gmail_triage.default_extra_criteria(env)
-            ),
-            **retry,
-        )
-    except ClaudeError as error:
-        print(f"urgent: gmail failed ({error.kind})", file=ctx.err)
-        _tell_failed(ctx, env, now)
-        return 1
+    made_at: datetime | None = None
+    if via_muse(env):
+        try:
+            start = window_start(ctx, env, now)
+        except InboxError as exc:
+            print(f"urgent: inbox failed ({exc})", file=ctx.err)
+            return 1
+        try:
+            triage, made_at = _ask_muse(ctx, env, start, group_for(ctx, env))
+        except (muse.MuseError, TriageError) as error:
+            print(f"urgent: gmail failed ({error.kind})", file=ctx.err)
+            _tell_failed(ctx, env, now)
+            return 1
+    else:
+        since = int((now - WINDOW).timestamp())
+        try:
+            triage = claude_cli.with_retry(
+                lambda: gmail_triage.run(
+                    since, env=env, extra_criteria=gmail_triage.default_extra_criteria(env)
+                ),
+                **retry,
+            )
+        except ClaudeError as error:
+            print(f"urgent: gmail failed ({error.kind})", file=ctx.err)
+            _tell_failed(ctx, env, now)
+            return 1
     _reset_failures(env)
     picked = [t for t in triage.threads if t.urgent and t.category != "drop"]
     usage = triage.usage
@@ -138,6 +243,10 @@ def urgent(
     except NtfyError as exc:
         print(f"urgent: ntfy failed ({exc})", file=ctx.err)
         return 1
+    # Over the limit: the next round looks from the same start again (what is made is not
+    # made twice, by its key).
+    if made_at is not None and not triage.truncated:
+        _record_success(env, made_at)
     seen = f"{len(triage.threads)} unread, {len(picked)} urgent, {made} new"
     line = claude_cli.usage_line(usage)
     print(f"urgent: {seen}" + (f" | {line}" if line else ""), file=ctx.out)
