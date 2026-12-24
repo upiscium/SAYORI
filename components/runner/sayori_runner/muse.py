@@ -193,6 +193,60 @@ def ask_job(
             raise MuseError("no_reply")
 
 
+class JobGroup:
+    """Jobs that are all put first and then waited for against one deadline.
+
+    The digest puts the Slack and the Gmail job before it waits for either, so both answers
+    are waited for within the same `timeout` (docs/gmail-muse/DESIGN.md, section 3.3). The
+    deadline starts with the first job that is put.
+    """
+
+    def __init__(
+        self,
+        inbox: InboxClient,
+        muse: Muse,
+        *,
+        request: Request = transport.request,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        timeout: float = TIMEOUT_SECONDS,
+    ) -> None:
+        self.inbox, self.muse = inbox, muse
+        self.request, self.sleep, self.clock, self.wall = request, sleep, clock, wall
+        self.timeout = timeout
+        self.deadline: float | None = None
+
+    def put(self, kind: str, job_request: dict[str, Any]) -> str:
+        """Put one job and wake 澪; return its ref. Raises MuseError (`inbox_failed`,
+        `send_failed`)."""
+        try:
+            ref = self.inbox.create_job(kind, job_request)["ref"]
+        except InboxError:
+            raise MuseError("inbox_failed") from None
+        wake(self.muse, ref, request=self.request, wall=self.wall)
+        if self.deadline is None:
+            self.deadline = self.clock() + self.timeout
+        return ref
+
+    def wait(self, ref: str) -> dict[str, Any]:
+        """Her answer to the job `ref` (a JSON object). Never sleeps past the shared deadline.
+        Raises MuseError(`no_reply`)."""
+        deadline = self.deadline if self.deadline is not None else self.clock() + self.timeout
+        while True:
+            try:
+                job = self.inbox.get_job(ref)
+            except InboxError:
+                job = {}  # inbox-api may be back before the deadline
+            answer = job.get("answer")
+            if job.get("state") == "answered" and isinstance(answer, dict):
+                return answer
+            left = deadline - self.clock()
+            if job.get("state") == "expired" or left <= 0:
+                raise MuseError("no_reply")
+            self.sleep(min(INTERVAL_SECONDS, left))
+
+
 def _find(body: bytes, ref: str) -> dict[str, Any] | None:
     """The answer to `ref` among the messages (one JSON document per line), if it is there."""
     for line in body.decode("utf-8", "replace").splitlines():
