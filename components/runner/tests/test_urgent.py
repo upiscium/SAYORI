@@ -1,4 +1,5 @@
 import io
+import tempfile
 import unittest
 from datetime import UTC, datetime
 from typing import Any
@@ -7,6 +8,7 @@ from sayori_runner import gmail_triage, reply, urgent
 from sayori_runner.claude_cli import ClaudeError
 from sayori_runner.commands import Context
 from sayori_runner.config import load
+from sayori_runner.inbox import InboxError
 from sayori_runner.ntfy import NtfyError
 
 NOW = datetime(2026, 12, 17, 5, 0, tzinfo=UTC)
@@ -78,6 +80,9 @@ class UrgentTest(unittest.TestCase):
         self.inbox, self.ntfy = Inbox(), Ntfy()
         self.out, self.err = io.StringIO(), io.StringIO()
         self.ctx = Context(load(ENV), self.inbox, self.ntfy, self.out, self.err)  # type: ignore[arg-type]
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        self.env = ENV | {"SAYORI_CACHE_DIR": cache.name}
         self.threads: tuple[gmail_triage.Thread, ...] = ()
         self.since: list[int] = []
         self.fail: Exception | None = None
@@ -99,7 +104,7 @@ class UrgentTest(unittest.TestCase):
         reply.write = fake_write  # type: ignore[assignment]
 
     def run_urgent(self) -> int:
-        return urgent.urgent(self.ctx, ENV, NOW, sleep=lambda _: None)
+        return urgent.urgent(self.ctx, self.env, NOW, sleep=lambda _: None)
 
     def test_looks_back_more_than_twice_the_interval(self) -> None:
         self.run_urgent()
@@ -158,6 +163,135 @@ class UrgentTest(unittest.TestCase):
         # The item is there; the next round finds it and does not notify again. The owner sees
         # it with the next digest at the latest.
         self.assertEqual(len(self.inbox.items), 1)
+
+
+class RecordingInbox(Inbox):
+    """Like the real inbox: `notified` is kept on the item, and creating can fail."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail = False
+
+    def create_notice(self, title, body, key, **_: Any):
+        if self.fail:
+            raise InboxError("status 500")
+        return super().create_notice(title, body, key)
+
+    def mark_notified(self, item_id: int) -> bool:
+        super().mark_notified(item_id)
+        for item in self.items.values():
+            if item["id"] == item_id:
+                item["events"].append({"type": "notified"})
+        return True
+
+
+FAILED_KEY = "urgent-failed:2026-12-17"
+
+
+class UrgentFailedInARowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.inbox, self.ntfy = RecordingInbox(), Ntfy()
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.ctx = Context(load(ENV), self.inbox, self.ntfy, self.out, self.err)  # type: ignore[arg-type]
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        self.cache = cache.name
+        self.env = ENV | {"SAYORI_CACHE_DIR": cache.name}
+        self.fail: Exception | None = ClaudeError("gmail search was not done")
+        self.addCleanup(setattr, gmail_triage, "run", gmail_triage.run)
+
+        def fake_run(since: int, **_: Any) -> gmail_triage.Triage:
+            if self.fail:
+                raise self.fail
+            return gmail_triage.Triage(threads=(), truncated=False, usage=USAGE)
+
+        gmail_triage.run = fake_run  # type: ignore[assignment]
+
+    def run_urgent(self, now: datetime = NOW) -> int:
+        return urgent.urgent(self.ctx, self.env, now, sleep=lambda _: None)
+
+    def test_one_failure_tells_nobody(self) -> None:
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertIn("urgent: gmail failed (", self.err.getvalue())
+        self.assertEqual(self.inbox.items, {})
+        self.assertEqual(self.ntfy.sent, [])
+
+    def test_two_failures_in_a_row_are_told_once(self) -> None:
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertEqual(list(self.inbox.items), [FAILED_KEY])
+        item = self.inbox.items[FAILED_KEY]
+        self.assertEqual(item["kind"], "notice")
+        self.assertEqual(item["title"], "急ぎのメールを確かめられていません")
+        self.assertEqual(
+            item["body"],
+            "急ぎのメールの確認が、2 回以上続けて失敗しています。直るまで、急ぎのメールの通知は"
+            "届きません。急ぎの連絡が無いか、Gmail を直接確かめてください。原因は、ホストの "
+            "sayori-urgent の記録にあります。",
+        )
+        self.assertEqual(len(self.ntfy.sent), 1)
+        self.assertEqual(self.ntfy.sent[0][0], "急ぎのメールを確かめられていません")
+        self.assertNotIn("gmail search", item["body"] + self.ntfy.sent[0][1])
+        self.assertEqual(self.err.getvalue().count("urgent: gmail failed ("), 2)
+
+    def test_at_most_once_a_day_and_again_the_next_day(self) -> None:
+        for _ in range(4):
+            self.assertEqual(self.run_urgent(), 1)
+        self.assertEqual(len(self.inbox.items), 1)
+        self.assertEqual(len(self.ntfy.sent), 1)
+        # 2026-12-17 15:00 UTC is 2026-12-18 00:00 in Japan: a new day.
+        self.assertEqual(self.run_urgent(datetime(2026, 12, 17, 15, 0, tzinfo=UTC)), 1)
+        self.assertEqual(list(self.inbox.items), [FAILED_KEY, "urgent-failed:2026-12-18"])
+        self.assertEqual(len(self.ntfy.sent), 2)
+
+    def test_a_success_between_failures_starts_the_count_again(self) -> None:
+        self.assertEqual(self.run_urgent(), 1)
+        self.fail = None
+        self.assertEqual(self.run_urgent(), 0)
+        self.fail = ClaudeError("gmail search was not done")
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertEqual(self.inbox.items, {})
+        self.assertEqual(self.ntfy.sent, [])
+
+    def test_a_broken_count_is_taken_as_failures_going_on(self) -> None:
+        for broken in ("not json", '{"failures": "x"}', "[1]"):
+            with self.subTest(broken=broken):
+                self.inbox.items.clear()
+                self.ntfy.sent.clear()
+                with open(f"{self.cache}/urgent-failures.json", "w", encoding="utf-8") as f:
+                    f.write(broken)
+                self.assertEqual(self.run_urgent(), 1)
+                self.assertIn(FAILED_KEY, self.inbox.items)
+                self.assertEqual(len(self.ntfy.sent), 1)
+
+    def test_no_place_for_the_count_is_taken_as_failures_going_on(self) -> None:
+        self.env = dict(ENV)  # HOME is /nonexistent and no SAYORI_CACHE_DIR
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertIn(FAILED_KEY, self.inbox.items)
+        self.assertEqual(len(self.ntfy.sent), 1)
+
+    def test_inbox_error_is_reported_and_tried_again(self) -> None:
+        self.run_urgent()
+        self.inbox.fail = True
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertIn("urgent: inbox failed (", self.err.getvalue())
+        self.assertEqual(self.ntfy.sent, [])
+        self.inbox.fail = False
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertIn(FAILED_KEY, self.inbox.items)
+        self.assertEqual(len(self.ntfy.sent), 1)
+
+    def test_ntfy_error_is_reported_and_tried_again(self) -> None:
+        self.run_urgent()
+        self.ntfy.fail = True
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertIn("urgent: ntfy failed (", self.err.getvalue())
+        self.assertEqual(self.inbox.notified, [])
+        self.ntfy.fail = False
+        self.assertEqual(self.run_urgent(), 1)
+        self.assertEqual(len(self.inbox.items), 1)  # the same item, notified this time
+        self.assertEqual(len(self.ntfy.sent), 1)
+        self.assertEqual(len(self.inbox.notified), 1)
 
 
 class UrgentFieldTest(unittest.TestCase):
