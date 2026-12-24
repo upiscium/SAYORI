@@ -1,0 +1,197 @@
+"""sayori-worker: put a task in, run it, and take up the answers (every minute)."""
+
+import argparse
+import asyncio
+import os
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from typing import Any
+
+from . import session, workspace
+from .config import Config, ConfigError, load
+from .inbox import Conflict, Inbox, InboxError
+from .workspace import WorkspaceError
+
+# A task in `running` with no process for this long has lost its worker.
+# Long enough for the launcher to build the shell the worker runs in.
+LOST_AFTER_SECONDS = 900
+# A launcher that cannot start says so at once; one that stays is the worker itself.
+LAUNCH_WAIT_SECONDS = 3
+FINISH_WAITS = (2, 10, 60)
+
+
+def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> bool:
+    """Start the run on its own, so it outlives the timer unit that starts it. False: it failed.
+
+    `{repo}` in the launcher is the project's own folder: its shell comes from there, never from
+    the worktree, which the worker can change.
+    """
+    repo = str(config.project(project).repo)
+    command = [
+        *(part.replace("{repo}", repo) for part in config.launcher),
+        sys.executable,
+        "-m",
+        "sayori_worker",
+        # The launcher may not pass the environment on: say which settings, and so which inbox.
+        "--config",
+        str(config.path),
+        "run",
+        str(task_id),
+    ]
+    env = dict(os.environ)
+    runtime = f"/run/user/{os.getuid()}"
+    if "XDG_RUNTIME_DIR" not in env and os.path.isdir(runtime):
+        env["XDG_RUNTIME_DIR"] = runtime  # systemd-run needs it; a background session has none
+    try:
+        started = subprocess.Popen(  # noqa: S603
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        if started.wait(LAUNCH_WAIT_SECONDS) == 0:
+            return True
+        reason = f"終了コード {started.returncode}"
+    except subprocess.TimeoutExpired:
+        return True  # it runs
+    except OSError as exc:
+        reason = type(exc).__name__
+    try:
+        inbox.finish(task_id, "failed", f"作業役を起動できませんでした（{reason}）。")
+    except Conflict:
+        return True  # it did start, and ended the task itself
+    return False
+
+
+def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:
+    return next((t for t in tasks if t["id"] == task_id), None)
+
+
+def run(config: Config, inbox: Inbox, task_id: int) -> str:
+    """One run. Every way out but a stop for the owner ends the task."""
+    with workspace.lock(config, task_id) as mine:
+        if not mine:
+            return "busy"
+        task = _find(inbox.active_tasks(), task_id)
+        if task is None or task["state"] != "running":
+            return "not running"
+        try:
+            project = config.project(task["worker"]["project"])
+            resume = task["worker"]["session_id"]
+            if resume is None:
+                workspace.prepare(config, project, task_id)
+            session.clean_environment()
+            out = asyncio.run(session.run(config, project, inbox, task, resume))
+            if out.kind == "done":
+                stat = workspace.commit(config, task_id)
+                if stat is not None:
+                    where = workspace.branch(task_id)
+                    out = session.Outcome(
+                        "done",
+                        f"{out.text}\n\n---\n手元のブランチ {where} に commit しました"
+                        f"（push はしていません）。\n\n{stat}",
+                    )
+        except (WorkspaceError, ConfigError) as exc:
+            out = session.Outcome("failed", str(exc))
+        except Exception as exc:  # noqa: BLE001 — whatever happened, the owner must hear of it
+            # Not the text of the error: it may repeat what the worker was working on.
+            why = "サンドボックスが使えません" if "sandbox" in str(exc) else type(exc).__name__
+            out = session.Outcome("failed", f"作業役が止まりました（{why}）。")
+        if out.kind == "stopped":
+            return "stopped"
+        try:
+            _finish(inbox, task_id, out)
+        except Conflict:
+            text = "答えを渡していない質問が残ったまま終わりました。"
+            _finish(inbox, task_id, session.Outcome("failed", text))
+            return "failed"
+        return out.kind
+
+
+def _finish(inbox: Inbox, task_id: int, out: session.Outcome) -> None:
+    """The work is over and its result is only here: an inbox that restarts must not lose it."""
+    for wait in FINISH_WAITS:
+        try:
+            return inbox.finish(task_id, out.kind, out.text)
+        except Conflict:
+            raise
+        except InboxError:
+            time.sleep(wait)
+    inbox.finish(task_id, out.kind, out.text)
+
+
+def _age(stamp: str) -> float:
+    return (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds()
+
+
+def _lost(task: dict[str, Any]) -> bool:
+    return task["state"] == "running" and _age(task["updated_at"]) > LOST_AFTER_SECONDS
+
+
+def tick(config: Config, inbox: Inbox) -> list[int]:
+    """Take up the answers and look for lost workers. Returns the tasks it started."""
+    ready = {ask["worker"]["task_id"] for ask in inbox.answered()}
+    started = []
+    for task_id in sorted(ready):
+        # Resume only when every ask of the task is answered: the session has one next step.
+        task = _find(inbox.active_tasks(), task_id)
+        if task is None:
+            continue
+        asks = task["worker"]["asks"]
+        if any(a["state"] in ("needs_answer", "awaiting_go") for a in asks):
+            continue
+        if task["worker"]["project"] not in config.projects:
+            inbox.finish(task_id, "failed", "プロジェクトが設定から無くなっています。")
+            continue
+        with workspace.lock(config, task_id) as free:
+            if not free:  # the worker that asked has not gone yet
+                continue
+            took = [inbox.resumed(a["id"]) for a in asks if a["state"] == "answered"]
+        if any(took):
+            launch(config, inbox, task["worker"]["project"], task_id)
+            started.append(task_id)
+    for task in filter(_lost, inbox.active_tasks()):
+        with workspace.lock(config, task["id"]) as free:
+            if free:
+                # Again, now that no worker can be there: it may have stopped at a question.
+                now = _find(inbox.active_tasks(), task["id"])
+                if now is not None and _lost(now):
+                    inbox.finish(task["id"], "failed", "作業役が途中で居なくなりました。")
+    return started
+
+
+def dispatch(config: Config, inbox: Inbox, project: str, text: str) -> tuple[int, bool]:
+    """The number of the task, and whether its worker could be started."""
+    config.project(project)
+    task_id = inbox.create_task(text, project)["id"]
+    return task_id, launch(config, inbox, project, task_id)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="sayori-worker")
+    parser.add_argument("--config", help="設定のファイル")
+    commands = parser.add_subparsers(dest="command", required=True)
+    new = commands.add_parser("dispatch", help="作業を 1 つ始める（依頼文は標準入力）")
+    new.add_argument("project")
+    commands.add_parser("run", help="1 回分を動かす（内部用）").add_argument("task", type=int)
+    commands.add_parser("tick", help="答えの入った作業を再開する（1 分ごと）")
+    args = parser.parse_args(argv)
+    try:
+        config = load(args.config)
+        inbox = Inbox(config.inbox_url, config.inbox_token)
+        if args.command == "dispatch":
+            task_id, started = dispatch(config, inbox, args.project, sys.stdin.read().strip())
+            print(task_id)
+            return 0 if started else 1
+        elif args.command == "run":
+            print(run(config, inbox, args.task))
+        else:
+            tick(config, inbox)
+    except (ConfigError, InboxError, WorkspaceError) as exc:
+        print(f"sayori-worker: {exc}", file=sys.stderr)
+        return 1
+    return 0

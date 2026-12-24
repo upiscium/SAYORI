@@ -1,0 +1,67 @@
+"""Calls to inbox-api (`/internal/worker/*`). Errors carry no text of the items."""
+
+import json
+import urllib.error
+import urllib.request
+from typing import Any
+
+
+class InboxError(Exception):
+    pass
+
+
+class Conflict(InboxError):
+    """409: the item is not in a state that allows this."""
+
+
+class Inbox:
+    def __init__(self, url: str, token: str) -> None:
+        self._base = url + "/internal/worker"
+        self._token = token
+        # No proxy: the inbox is on this host.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _call(self, method: str, path: str, payload: Any = None) -> Any:
+        req = urllib.request.Request(  # noqa: S310
+            self._base + path,
+            method=method,
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with self._opener.open(req, timeout=15) as res:
+                return json.loads(res.read())
+        except urllib.error.HTTPError as exc:
+            kind = Conflict if exc.code == 409 else InboxError
+            raise kind(f"{method} status {exc.code}") from None
+        except (OSError, ValueError) as exc:
+            raise InboxError(f"{method} {type(exc).__name__}") from None
+
+    def create_task(self, text: str, project: str, key: str | None = None) -> dict[str, Any]:
+        body = {"text": text, "project": project}
+        return self._call("POST", "/tasks", body if key is None else body | {"dedupe_key": key})
+
+    def active_tasks(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/tasks?state=active")
+
+    def set_session(self, task_id: int, session_id: str) -> None:
+        self._call("PUT", f"/tasks/{task_id}/session", {"session_id": session_id})
+
+    def finish(self, task_id: int, outcome: str, text: str) -> None:
+        body = {"outcome": outcome, "text": text.strip()[:20000] or "（要約なし）"}
+        self._call("POST", f"/tasks/{task_id}/finish", body)
+
+    def ask(
+        self, task_id: int, tool_use_id: str, tool: str, tool_input: dict[str, Any]
+    ) -> dict[str, Any]:
+        body = {"task_id": task_id, "tool_use_id": tool_use_id, "tool": tool, "input": tool_input}
+        return self._call("POST", "/asks", body)
+
+    def answered(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/asks?state=answered")
+
+    def resumed(self, ask_id: int) -> bool:
+        return bool(self._call("POST", f"/asks/{ask_id}/resumed")["first"])

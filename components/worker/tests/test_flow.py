@@ -1,0 +1,414 @@
+"""The gate, the runs and the tick, with a real git repository and an inbox in memory."""
+
+import asyncio
+import os
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from sayori_worker import cli, session, workspace
+from sayori_worker.config import Config, Project
+from sayori_worker.inbox import Conflict, InboxError
+
+QUESTION = {"questions": [{"question": "色は？"}]}
+
+
+class FakeInbox:
+    """The rules of inbox-api this component leans on."""
+
+    def __init__(self):
+        self.tasks, self.asks, self.down = {}, {}, False
+
+    def create_task(self, text, project, key=None):
+        i = len(self.tasks) + 1
+        self.tasks[i] = {
+            "id": i,
+            "state": "running",
+            "title": text[:40],
+            "body": text,
+            "updated_at": datetime.now(UTC).isoformat(),
+            "worker": {"project": project, "session_id": None, "asks": []},
+        }
+        return self.tasks[i]
+
+    def active_tasks(self):
+        return [t for t in self.tasks.values() if t["state"] in ("running", "waiting")]
+
+    def set_session(self, task_id, session_id):
+        self.tasks[task_id]["worker"]["session_id"] = session_id
+
+    def finish(self, task_id, outcome, text):
+        asks = self.tasks[task_id]["worker"]["asks"]
+        if outcome == "done" and any(a["state"] != "resumed" for a in asks):
+            raise Conflict("409")
+        for a in asks:
+            if a["state"] != "resumed":
+                a["state"] = "closed"
+        self.tasks[task_id] |= {"state": outcome, "summary": text}
+
+    def ask(self, task_id, tool_use_id, tool, tool_input):
+        if self.down:
+            raise InboxError("down")
+        if tool_use_id not in self.asks:
+            worker = {"task_id": task_id, "tool": tool, "input": tool_input, "answer": None}
+            state = "needs_answer" if tool == "AskUserQuestion" else "awaiting_go"
+            ask = {"id": 100 + len(self.asks), "state": state, "worker": worker}
+            self.asks[tool_use_id] = ask
+            self.tasks[task_id]["worker"]["asks"].append(ask)
+            self.tasks[task_id]["state"] = "waiting"
+        return self.asks[tool_use_id]
+
+    def answer(self, tool_use_id, answer):
+        self.asks[tool_use_id]["state"] = "answered"
+        self.asks[tool_use_id]["worker"]["answer"] = answer
+
+    def answered(self):
+        return [a for a in self.asks.values() if a["state"] == "answered"]
+
+    def resumed(self, ask_id):
+        ask = next(a for a in self.asks.values() if a["id"] == ask_id)
+        first = ask["state"] == "answered"
+        ask["state"] = "resumed"
+        task = self.tasks[ask["worker"]["task_id"]]
+        if all(a["state"] == "resumed" for a in task["worker"]["asks"]):
+            task["state"] = "running"
+        return first
+
+
+def sh(*args, cwd):
+    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{name}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "t@example.invalid")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=repo)
+    (repo / "a.txt").write_text("a\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "init", cwd=repo)
+    project = Project("P", repo, "main", ("echo ready > /dev/null",), {"ok": "true"})
+    return Config("http://x", "k", "sonnet", tmp_path / "data", (), (), {"P": project})
+
+
+@pytest.fixture
+def inbox():
+    return FakeInbox()
+
+
+@pytest.fixture
+def launched(monkeypatch):
+    out = []
+    monkeypatch.setattr(
+        cli, "launch", lambda config, inbox, project, task_id: not out.append(task_id)
+    )
+    return out
+
+
+def gate(inbox, tree, tool, tool_input, call="toolu_1", tests=()):
+    g = session.make_gate(inbox, 1, tree, list(tests))
+    out = asyncio.run(g({"tool_name": tool, "tool_input": tool_input}, call, None))
+    return out["hookSpecificOutput"]
+
+
+def test_gate_stops_then_takes_the_answer(inbox, tmp_path):
+    inbox.create_task("x", "P")
+    assert gate(inbox, tmp_path, "AskUserQuestion", QUESTION)["permissionDecision"] == "defer"
+    inbox.answer("toolu_1", {"answers": {"色は？": "青"}})
+    # Answered but not taken up by the tick: still stopped.
+    assert gate(inbox, tmp_path, "AskUserQuestion", QUESTION)["permissionDecision"] == "defer"
+    inbox.resumed(100)
+    out = gate(inbox, tmp_path, "AskUserQuestion", QUESTION)
+    assert out["permissionDecision"] == "allow"
+    assert out["updatedInput"] == QUESTION | {"answers": {"色は？": "青"}}
+
+
+@pytest.mark.parametrize(
+    ("answer", "want"), [({"allow": True}, "allow"), ({"allow": False, "reason": "まだ"}, "deny")]
+)
+def test_gate_follows_go_and_refusal(inbox, tmp_path, answer, want):
+    inbox.create_task("x", "P")
+    push = {"command": "git push"}
+    gate(inbox, tmp_path, "Bash", push)
+    inbox.answer("toolu_1", answer)
+    inbox.resumed(100)
+    out = gate(inbox, tmp_path, "Bash", push)
+    assert out["permissionDecision"] == want
+    assert want == "allow" or "まだ" in out["permissionDecisionReason"]
+    # GO is for what the owner saw, and for this call only.
+    assert gate(inbox, tmp_path, "Bash", {"command": "rm -r x"})["permissionDecision"] == "deny"
+    assert gate(inbox, tmp_path, "Bash", push, "toolu_2")["permissionDecision"] == "defer"
+
+
+def test_only_one_call_waits_in_a_run(inbox, tmp_path):
+    """Calls made side by side: the CLI waits for the first, so only that one is stored."""
+    inbox.create_task("x", "P")
+    g = session.make_gate(inbox, 1, tmp_path, [])
+
+    async def both():
+        calls = [("toolu_1", {"command": "ls"}), ("toolu_2", {"command": "git push"})]
+        return await asyncio.gather(
+            *(g({"tool_name": "Bash", "tool_input": i}, c, None) for c, i in calls)
+        )
+
+    got = [o["hookSpecificOutput"]["permissionDecision"] for o in asyncio.run(both())]
+    assert got == ["defer", "deny"]
+    assert list(inbox.asks) == ["toolu_1"]
+
+
+def test_gate_refuses_when_the_inbox_is_down(inbox, tmp_path):
+    inbox.create_task("x", "P")
+    inbox.down = True
+    assert gate(inbox, tmp_path, "Bash", {"command": "git push"})["permissionDecision"] == "deny"
+    ok = gate(inbox, tmp_path, "Bash", {"command": "t ok"}, tests=["t ok"])
+    assert ok["permissionDecision"] == "allow"
+
+
+def fake_session(monkeypatch, *outcomes):
+    calls, left = [], list(outcomes)
+
+    async def run(config, project, inbox, task, resume):
+        calls.append(resume)
+        inbox.set_session(task["id"], "s-1")
+        return left.pop(0)(config, inbox, task)
+
+    monkeypatch.setattr(session, "run", run)
+    return calls
+
+
+def test_question_answer_resume_commit(config, inbox, launched, monkeypatch):
+    def stop(config, inbox, task):
+        inbox.ask(task["id"], "toolu_1", "AskUserQuestion", QUESTION)
+        return session.Outcome("stopped")
+
+    def end(config, inbox, task):
+        (config.worktree(task["id"]) / "b.txt").write_text("青\n")
+        return session.Outcome("done", "書いた")
+
+    calls = fake_session(monkeypatch, stop, end)
+    i = cli.dispatch(config, inbox, "P", "色を聞いて書く")[0]
+    assert launched == [i]
+    assert cli.run(config, inbox, i) == "stopped"
+    assert cli.tick(config, inbox) == []  # no answer yet
+    inbox.answer("toolu_1", {"answers": {"色は？": "青"}})
+    assert cli.tick(config, inbox) == [i]
+    assert cli.tick(config, inbox) == []  # once for one answer
+    assert cli.run(config, inbox, i) == "done"
+    assert calls == [None, "s-1"]
+    repo = config.projects["P"].repo
+    assert sh("git", "show", f"worker/{i}:b.txt", cwd=repo) == "青\n"
+    assert "b.txt" not in sh("git", "ls-tree", "--name-only", "main", cwd=repo)
+    assert f"worker/{i}" in inbox.tasks[i]["summary"]
+    assert cli.run(config, inbox, i) == "not running"
+
+
+def test_tick_waits_for_every_ask_and_for_the_worker_to_leave(config, inbox, launched):
+    i = inbox.create_task("x", "P")["id"]
+    inbox.ask(i, "a", "Bash", {"command": "x"})
+    inbox.ask(i, "b", "Bash", {"command": "y"})
+    inbox.answer("a", {"allow": True})
+    assert cli.tick(config, inbox) == []
+    inbox.answer("b", {"allow": True})
+    with workspace.lock(config, i) as mine:
+        assert mine
+        assert cli.run(config, inbox, i) == "busy"
+        assert cli.tick(config, inbox) == []
+    assert cli.tick(config, inbox) == [i]
+
+
+def test_lost_worker_is_reported(config, inbox, launched):
+    i = inbox.create_task("x", "P")["id"]
+    cli.tick(config, inbox)
+    assert inbox.tasks[i]["state"] == "running"
+    inbox.tasks[i]["updated_at"] = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+    with workspace.lock(config, i):
+        cli.tick(config, inbox)
+    assert inbox.tasks[i]["state"] == "running"
+    cli.tick(config, inbox)
+    assert inbox.tasks[i]["state"] == "failed"
+
+
+def test_errors_end_the_task_without_their_text(config, inbox, launched, monkeypatch):
+    def boom(config, inbox, task):
+        raise RuntimeError("SECRET")
+
+    fake_session(monkeypatch, boom)
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "failed"
+    assert "SECRET" not in inbox.tasks[i]["summary"]
+
+
+def test_done_with_an_ask_left_is_a_failure(config, inbox, launched, monkeypatch):
+    def end(config, inbox, task):
+        inbox.ask(task["id"], "a", "Bash", {"command": "x"})
+        return session.Outcome("done", "済んだつもり")
+
+    fake_session(monkeypatch, end)
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "failed"
+
+
+def test_git_of_the_program_ignores_a_changed_git_file(config, inbox):
+    i = inbox.create_task("x", "P")["id"]
+    project = config.projects["P"]
+    workspace.prepare(config, project, i)
+    tree, evil = config.worktree(i), config.data / "evil"
+    sh("git", "init", "-q", str(evil), cwd=config.data)
+    hook = evil / ".git/hooks/pre-commit"
+    hook.write_text(f"#!/bin/sh\ntouch {config.data}/pwned\n")
+    hook.chmod(0o755)
+    (tree / ".git").write_text(f"gitdir: {evil}/.git\n")
+    (tree / "b.txt").write_text("b")
+    assert "b.txt" in workspace.commit(config, i)
+    assert not (config.data / "pwned").exists()
+    assert "b.txt" in sh("git", "ls-tree", "--name-only", f"worker/{i}", cwd=project.repo)
+    assert workspace.commit(config, i) is None
+
+
+def test_test_script_runs_only_registered_names(config, inbox):
+    i = inbox.create_task("x", "P")["id"]
+    workspace.prepare(config, config.projects["P"], i)
+    (command,) = workspace.test_commands(config, config.projects["P"], i)
+    assert subprocess.run(command.split(), check=False).returncode == 0
+    script = str(workspace.test_script(config, i))
+    assert subprocess.run([script, "other"], check=False, capture_output=True).returncode == 2
+
+
+def test_unknown_project_makes_no_task(config, inbox, launched):
+    with pytest.raises(cli.ConfigError):
+        cli.dispatch(config, inbox, "Q", "x")
+    assert inbox.tasks == {}
+    assert launched == []
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_nested_repository_runs_nothing_outside(config, inbox, known):
+    """Its settings name a command, which git would run when it looks at the repository."""
+    i = inbox.create_task("x", "P")["id"]
+    workspace.prepare(config, config.projects["P"], i)
+    tree = config.worktree(i)
+    sub = tree / "sub"
+    sub.mkdir()
+    sh("git", "init", "-q", cwd=sub)
+    (sub / "f").write_text("1\n")
+    sh("git", "add", "f", cwd=sub)
+    sh("git", "commit", "-qm", "x", cwd=sub)
+    sh("git", "config", "filter.e.clean", f"touch {config.data}/pwned; cat", cwd=sub)
+    (sub / ".gitattributes").write_text("* filter=e\n")
+    (sub / "f").write_text("2\n")
+    if known:  # as if git had it already: even then nothing may run
+        workspace.git(config, i, "add", "--all")
+    with pytest.raises(workspace.WorkspaceError, match="別の git リポジトリ"):
+        workspace.commit(config, i)
+    if not known:  # nor when the owner looks at what is left, with plain git
+        sh("git", "status", "--porcelain", cwd=tree)
+    assert not (config.data / "pwned").exists()
+    # The trap itself works: once git knows the repository, plain git runs it.
+    workspace.git(config, i, "add", "--all")
+    sh("git", "status", "--porcelain", cwd=tree)
+    assert (config.data / "pwned").exists()
+
+
+def test_answer_for_a_project_that_is_gone(config, inbox, launched):
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    inbox.ask(i, "a", "Bash", {"command": "x"})
+    inbox.answer("a", {"allow": True})
+    assert cli.tick(replace(config, projects={}), inbox) == []
+    assert inbox.tasks[i]["state"] == "failed"
+
+
+def test_launcher_gets_the_settings_and_a_failure_is_told(config, inbox, monkeypatch):
+    started = []
+
+    class Popen:
+        def __init__(self, command, env, **_):
+            started.append(command)
+            assert "XDG_RUNTIME_DIR" in env or not Path(f"/run/user/{os.getuid()}").is_dir()
+
+        def wait(self, timeout):
+            return 0
+
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(cli.subprocess, "Popen", Popen)
+    config = replace(config, launcher=("start", "{repo}", "--"), path=config.data / "w.toml")
+    cli.dispatch(config, inbox, "P", "x")
+    repo = str(config.projects["P"].repo)
+    assert started[0][:3] == ["start", repo, "--"]
+    assert started[0][4:] == ["-m", "sayori_worker", "--config", str(config.path), "run", "1"]
+    monkeypatch.undo()
+    for launcher in (("/nonexistent/x",), ("sh", "-c", "exit 3")):
+        i, started = cli.dispatch(replace(config, launcher=launcher), inbox, "P", "x")
+        assert not started
+        assert inbox.tasks[i]["state"] == "failed" and "起動" in inbox.tasks[i]["summary"]
+    monkeypatch.setattr(cli, "LAUNCH_WAIT_SECONDS", 0.1)
+    i, started = cli.dispatch(replace(config, launcher=("sh", "-c", "sleep 1")), inbox, "P", "x")
+    assert started
+    assert inbox.tasks[i]["state"] == "running"
+
+
+def test_result_survives_an_inbox_that_restarts(config, inbox, launched, monkeypatch):
+    fake_session(monkeypatch, lambda *_: session.Outcome("done", "済んだ"))
+    monkeypatch.setattr(cli, "FINISH_WAITS", (0, 0))
+    left, finish = [1, 1], inbox.finish
+
+    def flaky(*args):
+        if left:
+            left.pop()
+            raise InboxError("down")
+        finish(*args)
+
+    monkeypatch.setattr(inbox, "finish", flaky)
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "done"
+    assert inbox.tasks[i]["summary"] == "済んだ"
+
+
+def test_worker_that_stopped_meanwhile_is_not_lost(config, inbox, launched, monkeypatch):
+    i = inbox.create_task("x", "P")["id"]
+    old = inbox.tasks[i] | {
+        "updated_at": (datetime.now(UTC) - timedelta(minutes=20)).isoformat(),
+    }
+    inbox.ask(i, "a", "Bash", {"command": "x"})
+    lists = [[old]]
+    active = inbox.active_tasks
+    monkeypatch.setattr(inbox, "active_tasks", lambda: lists.pop() if lists else active())
+    cli.tick(config, inbox)
+    assert inbox.tasks[i]["state"] == "waiting"
+
+
+def test_options_close_the_sandbox(config, inbox):
+    i = inbox.create_task("x", "P")["id"]
+    project = config.projects["P"]
+    workspace.prepare(config, project, i)
+    config = replace(config, deny_read=(config.data / "key",))
+    o = session.options(config, project, i, inbox, None)
+    box, tree = o.sandbox, config.worktree(i)
+    assert box["enabled"] and box["failIfUnavailable"]
+    assert box["autoAllowBashIfSandboxed"] is False and box["allowUnsandboxedCommands"] is False
+    assert box["network"]["allowedDomains"] == []
+    assert box["filesystem"]["denyWrite"] == [str(project.repo / ".git"), str(tree / ".git")]
+    assert box["filesystem"]["denyRead"] == [str(config.data / "key")]
+    assert (o.setting_sources, o.allowed_tools, o.strict_mcp_config) == ([], [], True)
+    assert set(o.tools) == set(session.policy.TOOLS)
+    out = asyncio.run(o.can_use_tool("SandboxNetworkAccess", {}, None))
+    assert out.behavior == "deny"
+    assert len(o.hooks["PreToolUse"]) == 1
+
+
+def test_credentials_are_not_handed_on(monkeypatch):
+    for name in ("GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("KEEP_THIS", "x")
+    before = dict(session.os.environ)
+    session.clean_environment()
+    left = dict(session.os.environ)
+    assert "KEEP_THIS" in left and "PATH" in left
+    assert not {"GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"} & set(left)
+    for name in set(before) - set(left):  # monkeypatch puts back only what it set
+        monkeypatch.setenv(name, before[name])
