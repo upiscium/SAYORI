@@ -20,11 +20,14 @@ _OTHERS = (
 )
 
 
-def visible(text: str) -> str:
+COMMAND_FOLLOWS = "実行するコマンド（ここから最後まで全部）："
+
+
+def visible(text: str, keep: str = "") -> str:
     """Write what nobody sees, and what turns the text around, as `⟦U+202E⟧`."""
 
     def one(char: str) -> str:
-        if char in " \n\t":
+        if char in " \n\t" or char in keep:
             return char
         hidden = unicodedata.category(char) in _CATEGORIES or ord(char) in _OTHERS
         return f"⟦U+{ord(char):04X}⟧" if hidden else char
@@ -33,14 +36,25 @@ def visible(text: str) -> str:
 
 
 def operation(tool: str, tool_input: dict[str, Any]) -> str:
-    """Bash reads as a command; every other tool as the values it is called with."""
+    """Bash reads as a command; every other tool as the values it is called with.
+
+    The command comes last, under a line that says so: whatever it holds, it cannot pass for a
+    note of ours that follows it. The note goes on one line, in quotes.
+    """
     if tool != "Bash" or not isinstance(tool_input.get("command"), str):
         return visible(json.dumps(tool_input, ensure_ascii=False, indent=2))
     rest = dict(tool_input)
-    parts = [rest.pop("command")]
-    note = rest.pop("description") if isinstance(rest.get("description"), str) else None
+    command = rest.pop("command")
+    parts = []
+    if "description" in rest:
+        note = json.dumps(rest.pop("description"), ensure_ascii=False)
+        parts.append(f"作業役の説明（正しいとは限りません）：{note}")
     if rest:
-        parts.append(json.dumps(rest, ensure_ascii=False, indent=2))
-    if note is not None:
-        parts.append(f"（作業役の説明：{note}）")
-    return visible("\n\n".join(parts))
+        parts.append(f"ほかの値：{json.dumps(rest, ensure_ascii=False)}")
+    parts.append(f"{COMMAND_FOLLOWS}\n{command}")
+    return visible("\n".join(parts))
+
+
+def title(text: str) -> str:
+    """For a title, which allows nothing: the wide space and emoji stay readable."""
+    return visible(text, keep="\u3000\ufe0f")
