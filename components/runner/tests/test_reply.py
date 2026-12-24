@@ -10,8 +10,10 @@ from typing import Any
 from sayori_runner import claude_cli, gmail_draft, reply, work
 from sayori_runner.claude_cli import ClaudeError, Session
 from sayori_runner.commands import Context
+from sayori_runner.config import Config
 from sayori_runner.gmail_draft import PlaceError
-from sayori_runner.inbox import InboxUnreachable
+from sayori_runner.inbox import InboxError, InboxUnreachable
+from sayori_runner.ntfy import NtfyError
 
 THREAD = "1a27996ee215f0ec"
 GET, CREATE = gmail_draft.GET_THREAD, gmail_draft.CREATE_DRAFT
@@ -353,11 +355,32 @@ class StubInbox:
         self.calls.append(("send_failed", item_id, detail))
 
 
+PUBLIC_URL = "http://sayori.example.test"
+CONFIG = Config("http://inbox", PUBLIC_URL, "http://ntfy", "t", "a", "b")
+
+
+class StubNtfy:
+    """Keeps what was sent, and how many inbox calls had been made by then."""
+
+    def __init__(self, inbox: StubInbox) -> None:
+        self.inbox = inbox
+        self.sent: list[tuple[str, str, str]] = []
+        self.after: list[int] = []
+        self.fail = False
+
+    def send(self, title: str, message: str, click: str | None = None) -> None:
+        if self.fail:
+            raise NtfyError("status 500")
+        self.sent.append((title, message, click or ""))
+        self.after.append(len(self.inbox.calls))
+
+
 class WorkTest(unittest.TestCase):
     def setUp(self) -> None:
         self.inbox = StubInbox()
         self.out, self.err = io.StringIO(), io.StringIO()
-        self.ctx = Context(None, self.inbox, None, self.out, self.err)  # type: ignore[arg-type]
+        self.ntfy = StubNtfy(self.inbox)
+        self.ctx = Context(CONFIG, self.inbox, self.ntfy, self.out, self.err)  # type: ignore[arg-type]
         self.started: list[str] = []
         self.next: list[Any] = []
         self.addCleanup(setattr, reply, "revise", reply.revise)
@@ -515,6 +538,92 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(
             self.inbox.calls, [("send_failed", 8, "この項目は、Gmail の下書きにできません。")]
         )
+
+    # GO の後に失敗したら、スマホに 1 回だけ知らせる（Issue #83）。
+
+    def notice(self, item_id: int = 1) -> tuple[str, str, str]:
+        return (f"項目 {item_id}", "出せなかった", f"{PUBLIC_URL}/?item={item_id}")
+
+    def assert_told_once_after_the_record(self, item_id: int = 1) -> None:
+        self.assertEqual(self.ntfy.sent, [self.notice(item_id)])
+        recorded = [i for i, c in enumerate(self.inbox.calls) if c[0] == "send_failed"]
+        self.assertEqual(len(recorded), 1)
+        self.assertGreater(self.ntfy.after[0], recorded[0])  # sent after send_failed
+
+    def test_a_refused_gmail_draft_is_told_once(self) -> None:
+        for created_flag in (True, False):
+            with self.subTest(created=created_flag):
+                self.inbox.__init__()
+                self.ntfy.sent.clear()
+                self.ntfy.after.clear()
+                self.go()
+                self.next = [PlaceError("draft text differs", created=created_flag)]
+                self.assertEqual(self.run_work(), 1)
+                self.assert_told_once_after_the_record()
+
+    def test_an_unknown_outcome_is_told_once(self) -> None:
+        self.go(events=[{"type": "go"}, {"type": "comment", "body": work.PLACE_STARTED}])
+        self.assertEqual(self.run_work(), 1)
+        self.assert_told_once_after_the_record()
+
+    def test_an_item_that_cannot_be_a_gmail_draft_is_told_once(self) -> None:
+        self.inbox.waiting.append({"id": 8, "dedupe_key": "github:pr:o/r#1", "draft": {}})
+        self.assertEqual(self.run_work(), 1)
+        self.assert_told_once_after_the_record(8)
+
+    def test_the_notice_carries_no_title_sender_subject_or_draft(self) -> None:
+        self.go()
+        item = self.inbox.items[f"gmail:{THREAD}"]
+        item |= {"title": "秘密の件名 from alice@example.com", "body": "本文の中身"}
+        self.next = [PlaceError("draft was not created", created=False)]
+        self.run_work()
+        self.assertEqual(len(self.ntfy.sent), 1)
+        title, message, _ = self.ntfy.sent[0]
+        for secret in (BODY, "秘密の件名", "alice@example.com", "本文の中身", "draft was not"):
+            self.assertNotIn(secret, title + message)
+
+    def test_a_new_go_that_fails_again_is_told_again(self) -> None:
+        self.go()
+        self.next = [PlaceError("x", created=False)]
+        self.run_work()
+        # The inbox takes the item off the GO list after send_failed; GO is given again.
+        self.inbox.waiting.clear()
+        self.assertEqual(self.run_work(), 0)
+        self.assertEqual(len(self.ntfy.sent), 1)
+        self.go(events=[{"type": "go"}, {"type": "send_failed"}, {"type": "go"}])
+        self.next = [PlaceError("x", created=False)]
+        self.run_work()
+        self.assertEqual(self.ntfy.sent, [self.notice(), self.notice()])
+
+    def test_ntfy_down_keeps_the_record_and_the_next_item(self) -> None:
+        self.ntfy.fail = True
+        self.go(1)
+        self.go(2)
+        self.next = [
+            PlaceError("x", created=False),
+            gmail_draft.Placed(view_url=None, usage={"models": {}, "cost_usd": 0}),
+        ]
+        self.assertEqual(self.run_work(), 1)
+        self.assertIn(("send_failed", 1, work.NOT_PLACED), self.inbox.calls)
+        self.assertIn("sent", [c[0] for c in self.inbox.calls if c[1] == 2])
+        self.assertIn("work: could not notify about item 1\n", self.err.getvalue())
+
+    def test_no_notice_when_send_failed_cannot_be_recorded(self) -> None:
+        def refuse(item_id: int, detail: str) -> None:
+            raise InboxUnreachable("connection failed")
+
+        self.inbox.mark_send_failed = refuse  # type: ignore[method-assign]
+        self.go()
+        self.next = [PlaceError("x", created=False)]
+        self.assertEqual(self.run_work(), 1)
+        self.assertIsInstance(InboxUnreachable("x"), InboxError)
+        self.assertEqual(self.ntfy.sent, [])
+
+    def test_no_notice_when_the_gmail_draft_was_made(self) -> None:
+        self.go()
+        self.next = [gmail_draft.Placed(view_url=None, usage={"models": {}, "cost_usd": 0})]
+        self.assertEqual(self.run_work(), 0)
+        self.assertEqual(self.ntfy.sent, [])
 
 
 class DraftsInDigestTest(unittest.TestCase):
