@@ -111,7 +111,11 @@ def test_the_first_answer_stands(client):
     assert late["item"]["worker"]["answer"] == {"allow": False}
     assert late["item"]["worker"]["answered_via"] == "browser"
     last = get(client, i)["events"][-1]
-    assert (last["type"], last["actor"], last["body"]) == ("comment", "human", "許可")
+    assert (last["type"], last["actor"], last["body"]) == (
+        "comment",
+        "human",
+        "使わなかった答え：許可",
+    )
 
 
 def test_two_tasks_do_not_mix(client):
@@ -364,3 +368,58 @@ def test_file_of_the_version_before_is_widened_and_keeps_its_rows(db_path, clock
     create_app(db_path, clock=clock)  # a second start changes nothing
     assert state(client, t) == "waiting"
     c.close()
+
+
+def test_main_session_reads_one_ask_and_the_result(client):
+    t = task(client, "表示の不具合を直す")
+    a = ask(client, t)
+    got = client.get(f"/internal/worker/asks/{a}").json()
+    assert (got["state"], got["worker"]["task_title"]) == ("needs_answer", "表示の不具合を直す")
+    assert got["worker"]["shown"] is None
+    assert client.get(f"/internal/worker/asks/{t}").status_code == 404
+    assert client.get("/internal/worker/tasks").json()[0]["worker"]["result"] is None
+    finish(client, t, "failed", "できなかった理由")
+    listed = client.get("/internal/worker/tasks?state=failed").json()
+    assert listed[0]["worker"]["result"] == "できなかった理由"
+
+
+@pytest.mark.parametrize(
+    ("tool", "input", "parts"),
+    [
+        (
+            "Bash",
+            {"command": "rm a\u3164b\n\u202egit push", "timeout": 5, "description": "見る\nだけ"},
+            ["rm a⟦U+3164⟧b\n⟦U+202E⟧git push", '"timeout": 5', "（作業役の説明：見る\nだけ）"],
+        ),
+        ("Bash", {"command": "ls", "description": {"x": "隠れない"}}, ["隠れない"]),
+        ("Bash", {"command": ["rm", "x"]}, ['"rm"']),
+        # Only Bash has a description that is a note. A large number stays exact.
+        (
+            "mcp__mail__create",
+            {"description": "外へ出る本文", "id": 1234567890123456789},
+            ['"description": "外へ出る本文"', "1234567890123456789"],
+        ),
+        (
+            "Bash",
+            {"command": "a\u00a0b\ufe0fc\u2800d⟦U+202E⟧"},
+            ["a⟦U+00A0⟧b⟦U+FE0F⟧c⟦U+2800⟧d⟦U+27E6⟧U+"],
+        ),
+    ],
+)
+def test_the_whole_operation_is_shown(client, tool, input, parts):
+    shown = get(client, ask(client, task(client), "toolu_9", tool, input))["worker"]["shown"]
+    for part in parts:
+        assert part in shown
+
+
+@pytest.mark.parametrize(
+    "options", [{"a": 1}, ["A", "B"], [{"label": 1}], [{"label": "A", "description": {}}], None]
+)
+def test_options_must_be_readable(client, options):
+    body = {
+        "task_id": task(client),
+        "tool_use_id": "toolu_9",
+        "tool": "AskUserQuestion",
+        "input": {"questions": [{"question": "q", "options": options}]},
+    }
+    assert client.post("/internal/worker/asks", json=body).status_code == 422

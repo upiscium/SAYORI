@@ -157,6 +157,7 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えが残っていれば 409。`failed` は、残りを `closed` にする。
 - `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
 - `GET /internal/worker/asks`：`state` は `open`（既定。`needs_answer`・`awaiting_go`）・`answered`。
+- `GET /internal/worker/asks/{ask_id}`：質問 1 件（状態によらず返す）。承認の `worker.shown` は、本人に見せる操作の全文（見えない文字は `⟦U+202E⟧` の形）。
 - `POST /api/worker/asks/{ask_id}/answer`：画面から答える。
 - `POST /internal/worker/asks/{ask_id}/answer`：メインの hook が、本人の答えを届ける。
 - `POST /internal/worker/asks/{ask_id}/resumed`：答えを作業役に渡した印。応答の `first` が true の呼び出しだけが再開する。
