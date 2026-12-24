@@ -6,6 +6,8 @@ import { stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import styles from "./inbox.module.css";
 
+type Answer = NonNullable<NonNullable<Item["worker"]>["answer"]>;
+
 interface Props {
   item: Item;
   busy: boolean;
@@ -13,21 +15,18 @@ interface Props {
 }
 
 /** 答えを送り、項目を読み直す。先に別の場所で答えていたら、食い違い（409）として扱う。 */
-async function send(id: number, json: unknown): Promise<Item> {
-  const { applied } = await api<{ applied: boolean }>(`/worker/asks/${id}/answer`, {
+async function send(item: Item, answer: Answer): Promise<Item> {
+  const { applied } = await api<{ applied: boolean }>(`/worker/asks/${item.id}/answer`, {
     method: "POST",
-    json,
+    json: answer,
   });
   if (!applied) throw new ApiError(409);
-  return api<Item>(`/items/${id}`);
-}
-
-/** 見えない文字と、文字の向きを変える文字を、番号で見せる（実際と違う操作に見せないため）。 */
-function visible(text: string): string {
-  return text.replace(
-    /[\p{Cf}\p{Zl}\p{Zp}]|(?![\n\t])\p{Cc}/gu,
-    (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`,
-  );
+  try {
+    return await api<Item>(`/items/${item.id}`);
+  } catch {
+    // 答えは入っている。読み直しだけの失敗を「操作に失敗」と見せない（10 秒おきの読み直しに任せる）。
+    return { ...item, state: "answered", worker: { ...item.worker!, answer } };
+  }
 }
 
 /** 作業役の作業と、作業役が止まった所の質問・承認。 */
@@ -58,7 +57,10 @@ function Task({ item }: { item: Item }) {
     <section className={styles.decide} aria-label="作業">
       {item.state === "running" && <p className={styles.waiting}>作業役が動いています。</p>}
       {item.state === "waiting" && (
-        <p className={styles.waiting}>下の質問の答えを待っています。</p>
+        <p className={styles.waiting}>{asks.some((ask) => ask.state === "needs_answer" || ask.state === "awaiting_go")
+            ? "下の質問の答えを待っています。"
+            : "答えがそろいました。作業役が続きを始めるのを待っています（1〜2 分）。"}
+        </p>
       )}
       {result?.body && <p className={styles.draftText}>{result.body}</p>}
       <h3 className={styles.sectionTitle}>頼んだこと（{item.worker?.project}）</h3>
@@ -115,7 +117,7 @@ function Questions({ item, busy, act }: Props) {
         event.preventDefault();
         if (!complete || busy) return;
         const answers = Object.fromEntries(questions.map((q, index) => [q.question, answerOf(index)]));
-        void act(() => send(item.id, { answers }), "答えを送りました。");
+        void act(() => send(item, { answers }), "答えを送りました。");
       }}
     >
       {questions.map((q, index) => (
@@ -133,6 +135,7 @@ function Questions({ item, busy, act }: Props) {
               <span>
                 {option.label}
                 {option.description && <span className={styles.meta}>{option.description}</span>}
+                {option.preview && <span className={styles.command}>{option.preview}</span>}
               </span>
             </label>
           ))}
@@ -159,28 +162,12 @@ function Questions({ item, busy, act }: Props) {
 
 function Operation({ item, busy, act }: Props) {
   const [reason, setReason] = useState("");
-  const input = item.worker?.input ?? {};
-  // 文字列の command と description だけを読みやすい形で出し、ほかは全部 JSON で出す。
-  const command = typeof input.command === "string" ? input.command : null;
-  const description = typeof input.description === "string" ? input.description : null;
-  const rest = Object.fromEntries(
-    Object.entries(input).filter(
-      ([key]) =>
-        !(key === "command" && command !== null) && !(key === "description" && description !== null),
-    ),
-  );
   const answer = item.worker?.answer;
   return (
     <>
       <h3 className={styles.sectionTitle}>実行しようとしていること（{item.worker?.tool}）</h3>
       {/* 許可するのは、ここに見えているものの全部。省かずに、そのままの文字で見せる。 */}
-      {command !== null && <pre className={styles.command}>{visible(command)}</pre>}
-      {Object.keys(rest).length > 0 && (
-        <pre className={styles.command}>{visible(JSON.stringify(rest, null, 2))}</pre>
-      )}
-      {description !== null && (
-        <p className={styles.meta}>作業役の説明：{visible(description)}</p>
-      )}
+      <pre className={styles.command}>{item.worker?.shown}</pre>
       {answer && (
         <p className={styles.waiting}>
           {answer.allow ? "許可しました。" : `却下しました。${answer.reason ?? ""}`}
@@ -193,7 +180,7 @@ function Operation({ item, busy, act }: Props) {
             confirmLabel="この内容で 1 回だけ許可する"
             tone="primary"
             disabled={busy}
-            onConfirm={() => act(() => send(item.id, { allow: true }), "許可しました。")}
+            onConfirm={() => act(() => send(item, { allow: true }), "許可しました。")}
           />
           <ConfirmButton
             label="却下する"
@@ -216,7 +203,7 @@ function Operation({ item, busy, act }: Props) {
             }
             onConfirm={() =>
               act(
-                () => send(item.id, { allow: false, ...(reason.trim() && { reason: reason.trim() }) }),
+                () => send(item, { allow: false, ...(reason.trim() && { reason: reason.trim() }) }),
                 "却下しました。",
               )
             }

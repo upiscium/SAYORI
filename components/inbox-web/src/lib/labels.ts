@@ -97,6 +97,9 @@ export function eventBody(event: ItemEvent): string | null {
   if (event.type === "comment" && event.body === "return cancelled") {
     return null;
   }
+  if (event.type === "closed" && event.body === "the task failed") {
+    return "作業が終わったため";
+  }
   return event.body;
 }
 

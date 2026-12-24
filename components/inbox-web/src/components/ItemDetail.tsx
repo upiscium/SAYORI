@@ -110,7 +110,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         onChanged();
         setNotice({
           kind: "error",
-          text: "別の版が届いているか、状態が変わっています。読み直したので、内容を確かめてからもう一度操作してください。",
+          text: item?.worker
+            ? "先に答えが入っているか、作業が終わっています。今の答えは使いません。"
+            : "別の版が届いているか、状態が変わっています。読み直したので、内容を確かめてからもう一度操作してください。",
         });
       } else {
         handleError(error, "操作に失敗しました。もう一度試してください。");

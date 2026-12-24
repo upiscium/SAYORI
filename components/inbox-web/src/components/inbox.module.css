@@ -492,3 +492,13 @@
   font-family: ui-monospace, monospace;
   font-size: 0.9rem;
 }
+
+.question legend {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.choice .command {
+  display: block;
+  margin: 0.4rem 0 0;
+}

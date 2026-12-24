@@ -298,7 +298,7 @@ export function Inbox() {
                   aria-label={`選ぶ：${item.title}`}
                   checked={picked.has(item.id)}
                   disabled={!isArchivable(item)}
-                  title={isArchivable(item) ? undefined : "GO か、閉じるの後に片付けられます"}
+                  title={isArchivable(item) ? undefined : "終わった後に片付けられます"}
                   onChange={() => togglePick(item.id)}
                 />
               )}

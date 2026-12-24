@@ -82,7 +82,7 @@ export interface WorkerQuestion {
   question: string;
   header?: string;
   multiSelect?: boolean;
-  options?: { label: string; description?: string }[];
+  options?: { label: string; description?: string; preview?: string }[];
 }
 
 /** 作業役の項目に付く値。作業には asks、質問・承認には tool から下が入る。 */
@@ -91,6 +91,8 @@ export interface WorkerDetails {
   asks?: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
   task_id?: number;
   tool?: string;
+  /** 許可を求めている操作の全文。見えない文字は、inbox-api が番号に直してある。 */
+  shown?: string | null;
   input?: Record<string, unknown>;
   answer?: { answers?: Record<string, string>; allow?: boolean; reason?: string } | null;
 }

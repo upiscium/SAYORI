@@ -29,7 +29,7 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
   const t = await task(request, text);
   const id = await ask(request, t, "AskUserQuestion", {
     questions: [
-      { question: first, options: [{ label: "表", description: "行と列" }, { label: "箇条書き" }] },
+      { question: first, options: [{ label: "表", description: "行と列", preview: "| a | b |" }, { label: "箇条書き" }] },
       { question: second, options: [{ label: "A" }, { label: "B" }] },
       { question: third, multiSelect: true, options: [{ label: "日付" }, { label: "場所" }] },
     ],
@@ -39,6 +39,7 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
   await expect(page.getByText("聞いています", { exact: true }).filter({ visible: true }).first()).toBeVisible();
   const button = page.getByRole("button", { name: "答える", exact: true });
   await expect(button).toBeDisabled();
+  await expect(page.getByText("| a | b |")).toBeVisible();
   await page.getByRole("group", { name: first }).getByLabel("表").check();
   await page.getByRole("group", { name: second }).getByLabel(/自由に書く/).fill("自分で決めた題");
   await expect(button).toBeDisabled();
@@ -77,7 +78,7 @@ test("操作の全文を見て、許可か却下を選べる", async ({ page, re
   await expect(page.getByText("<b>git push</b> origin main")).toBeVisible();
   await expect(page.getByText('"dangerouslyDisableSandbox": true')).toBeVisible();
   // 文字の向きを変える文字は、番号で見える。
-  await expect(page.getByText('"timeout": "\\u{202e}001"')).toBeVisible();
+  await expect(page.getByText('"timeout": "⟦U+202E⟧001"')).toBeVisible();
   await expect(page.getByText("作業役の説明：状態を見るだけ")).toBeVisible();
 
   await page.getByRole("button", { name: "許可する", exact: true }).click();
@@ -105,7 +106,36 @@ test("先に別の場所で答えていたら、その答えを見せて知ら�
   await page.getByRole("button", { name: "許可する", exact: true }).click();
   await worker(request, "POST", `/asks/${id}/answer`, { allow: false });
   await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
-  await expect(page.getByText("状態が変わっています")).toBeVisible();
+  await expect(page.getByText("今の答えは使いません")).toBeVisible();
   await expect(page.getByText("却下しました。", { exact: true })).toBeVisible();
   expect((await fetchItem(page, id)).worker.answer).toEqual({ allow: false });
+});
+
+test("Bash 以外の道具は、渡す値を全部そのまま見せる", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("Issue を作って"));
+  const id = await ask(request, t, "mcp__x__create", { title: "a", description: "外へ出る本文" });
+  await page.goto(`/?item=${id}`);
+  await expect(page.getByText('"description": "外へ出る本文"')).toBeVisible();
+});
+
+test("答えが入った後の読み直しに失敗しても、失敗とは見せない", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("公開して"));
+  const id = await ask(request, t, "Bash", { command: "ls" });
+  await page.goto(`/?item=${id}`);
+  await page.getByRole("button", { name: "許可する", exact: true }).click();
+  await page.route(`**/api/items/${id}`, (route) => route.abort());
+  await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
+  await expect(page.getByText("許可しました。").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
+  await expect(page.getByText("操作に失敗しました")).toBeHidden();
+});
+
+test("作業が失敗すると、残った質問は閉じ、片付けられる", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("調べて"));
+  const id = await ask(request, t, "Bash", { command: "ls" });
+  await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "failed", text: "できなかった" });
+  await page.goto(`/?item=${id}`);
+  await expect(page.getByText("作業が終わったため、閉じました。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeVisible();
 });
