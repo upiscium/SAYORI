@@ -1,4 +1,6 @@
-"""Command line: `python3 -m sayori_runner digest|watchdog|notify`."""
+"""Command line:
+`python3 -m sayori_runner digest|watchdog|work|urgent|ask-watch|worker-watch|notify`.
+"""
 
 import argparse
 import os
