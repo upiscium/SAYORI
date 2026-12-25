@@ -14,6 +14,14 @@ class Conflict(InboxError):
     """409: the item is not in a state that allows this."""
 
 
+class NeedsGo(InboxError):
+    """The owner must allow this first."""
+
+
+class Refused(InboxError):
+    """The values do not fit."""
+
+
 class Inbox:
     def __init__(self, url: str, token: str) -> None:
         self._base = url + "/internal/worker"
@@ -35,7 +43,7 @@ class Inbox:
             with self._opener.open(req, timeout=15) as res:
                 return json.loads(res.read())
         except urllib.error.HTTPError as exc:
-            kind = Conflict if exc.code == 409 else InboxError
+            kind = {403: NeedsGo, 409: Conflict, 422: Refused}.get(exc.code, InboxError)
             raise kind(f"{method} status {exc.code}") from None
         except (OSError, ValueError) as exc:
             raise InboxError(f"{method} {type(exc).__name__}") from None
@@ -62,6 +70,20 @@ class Inbox:
     ) -> dict[str, Any]:
         body = {"task_id": task_id, "tool_use_id": tool_use_id, "tool": tool, "input": tool_input}
         return self._call("POST", "/asks", body)
+
+    def check(self, task_id: int, tool_use_id: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+        """Schedule a check, or read the one this call made before."""
+        body = tool_input | {"task_id": task_id, "tool_use_id": tool_use_id}
+        return self._call("POST", "/checks", body)
+
+    def due_checks(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/checks/due")
+
+    def take_check(self, check_id: int) -> bool:
+        return bool(self._call("POST", f"/checks/{check_id}/resumed")["first"])
+
+    def finish_check(self, check_id: int) -> None:
+        self._call("POST", f"/checks/{check_id}/done")
 
     def open_asks(self) -> list[dict[str, Any]]:
         return self._call("GET", "/asks?state=open")

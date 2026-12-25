@@ -11,7 +11,7 @@ import pytest
 
 from sayori_worker import cli, session, workspace
 from sayori_worker.config import Config, Project
-from sayori_worker.inbox import Conflict, InboxError
+from sayori_worker.inbox import Conflict, InboxError, NeedsGo, Refused
 
 QUESTION = {"questions": [{"question": "色は？"}]}
 
@@ -20,7 +20,7 @@ class FakeInbox:
     """The rules of inbox-api this component leans on."""
 
     def __init__(self):
-        self.tasks, self.asks, self.down = {}, {}, False
+        self.tasks, self.asks, self.checks, self.down = {}, {}, {}, False
 
     def create_task(self, text, project, key=None):
         i = len(self.tasks) + 1
@@ -47,6 +47,11 @@ class FakeInbox:
         for a in asks:
             if a["state"] != "resumed":
                 a["state"] = "closed"
+        for c in self.tasks[task_id]["worker"].get("checks", []):
+            if c["state"] == "scheduled" and outcome == "done":
+                raise Conflict("409")
+            if c["state"] in ("scheduled", "resumed") and outcome == "failed":
+                text += f"\n確認が抜けています：{c['what']}"
         self.tasks[task_id] |= {"state": outcome, "summary": text}
 
     def ask(self, task_id, tool_use_id, tool, tool_input):
@@ -60,6 +65,43 @@ class FakeInbox:
             self.tasks[task_id]["worker"]["asks"].append(ask)
             self.tasks[task_id]["state"] = "waiting"
         return self.asks[tool_use_id]
+
+    def check(self, task_id, tool_use_id, tool_input):
+        if self.down:
+            raise InboxError("down")
+        if tool_use_id in self.checks:
+            return self.checks[tool_use_id]
+        if tool_input["after_minutes"] < 10:
+            raise Refused("422")
+        command = tool_input.get("command")
+        allowed = [
+            a["worker"]["input"].get("command")
+            for a in self.asks.values()
+            if (a["worker"]["answer"] or {}).get("allow")
+        ]
+        if command is not None and command not in allowed:
+            raise NeedsGo("403")
+        due = datetime.now(UTC) + timedelta(minutes=tool_input["after_minutes"])
+        check = {"id": 500 + len(self.checks), "task_id": task_id, "state": "scheduled"}
+        check |= {"command": None, "due_at": due.isoformat()} | tool_input
+        self.checks[tool_use_id] = check
+        self.tasks[task_id]["worker"].setdefault("checks", []).append(check)
+        self.tasks[task_id]["state"] = "waiting"
+        return check
+
+    def due_checks(self):
+        now = datetime.now(UTC).isoformat()
+        return [c for c in self.checks.values() if c["state"] == "scheduled" and c["due_at"] <= now]
+
+    def take_check(self, check_id):
+        check = next(c for c in self.checks.values() if c["id"] == check_id)
+        first = check["state"] == "scheduled"
+        check["state"] = "resumed"
+        self.tasks[check["task_id"]]["state"] = "running"
+        return first
+
+    def finish_check(self, check_id):
+        next(c for c in self.checks.values() if c["id"] == check_id)["state"] = "done"
 
     def answer(self, tool_use_id, answer):
         self.asks[tool_use_id]["state"] = "answered"
