@@ -17,10 +17,10 @@ class WorkspaceError(Exception):
     """The message is shown to the owner in the inbox: it has no output of commands."""
 
 
-def _run(args: list[str], cwd: Path, timeout: int = 120) -> str:
+def _run(args: list[str], cwd: Path, timeout: int = 120, env: dict[str, str] | None = None) -> str:
     try:
         done = subprocess.run(  # noqa: S603
-            args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+            args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False, env=env
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise WorkspaceError(f"{args[0]} を実行できませんでした（{type(exc).__name__}）") from None
@@ -80,8 +80,28 @@ def prepare(config: Config, project: Project, task_id: int) -> None:
     (task / "git-dir").write_text(place, encoding="utf-8")
     _refuse_nested(config, task_id)
     for command in project.setup:
-        _run(["bash", "-c", command], tree, SETUP_TIMEOUT)
+        # Copies: uv would link its cache in, and a change to such a file changes the cache too.
+        _run(["bash", "-c", command], tree, SETUP_TIMEOUT, os.environ | {"UV_LINK_MODE": "copy"})
+    _refuse_shared(tree)
     write_test_script(config, project, task_id)
+
+
+def _refuse_shared(tree: Path) -> None:
+    """Stop at a file that has another name outside the worktree.
+
+    The sandbox goes by names: writing to such a file here would change it there as well.
+    """
+    seen: dict[tuple[int, int], list[int]] = {}
+    for folder, _, files in os.walk(tree):
+        for name in files:
+            info = os.lstat(os.path.join(folder, name))
+            if info.st_nlink > 1:
+                seen.setdefault((info.st_dev, info.st_ino), [info.st_nlink, 0])[1] += 1
+    if any(links > here for links, here in seen.values()):
+        raise WorkspaceError(
+            "作業の準備で入れた依存が、作業場所の外のファイルとつながっています"
+            "（ハードリンク）。setup のコマンドを、コピーで入れる形にしてください"
+        )
 
 
 def write_test_script(config: Config, project: Project, task_id: int) -> None:

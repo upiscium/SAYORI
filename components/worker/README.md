@@ -10,7 +10,10 @@ sayori-worker tick                                              # 答えの入�
 
 - `run` は内部用（`dispatch` と `tick` が起動する）。
 - 終わった作業は、手元のブランチ `worker/<番号>` に commit する。push はしない（GO の後にプログラムが push する部分は、まだ無い）。worktree とブランチは消さない。
-- 許可したコマンドも、サンドボックスの中で動く（下の確認のコマンドを除く）。通信、worktree の外と `.git` への書き込みは、許可しても失敗する。
+- コマンドは、許可を待たずにサンドボックスの中で動く（下の確認のコマンドを除く）。通信、worktree の外と `.git` への書き込みはできない。ホーム、`/tmp`、`/run/user`、`/mnt`、`/srv`、`/var` などは空に見え、worktree・元の `.git`・作業の一時フォルダだけが読める。ほかに要る場所は `allow_read` に書く。`/etc` など、上に無い場所の、利用者の権限で読めるファイルは読める。
+- `setup` は `UV_LINK_MODE=copy` を付けて動かす。依存の本体が外の保管場所とつながっていると（ハードリンク）、作業場所の中で書き換えただけで外も変わるため。準備の後につながったファイルが残っていれば、作業を始めずに「できなかった」にする。
+- 作業役の worktree の下のフォルダで、中身を見る前に git などの道具を動かさない。作業役が置いた設定に書かれたコマンドが、利用者の権限で動くことがある。
+- 1 つのコマンドは 10 分で止める。メモリとプロセスの数の上限は `launcher` で付ける。
 - submodule のあるリポジトリは扱えない。作業場所の中に別の git リポジトリができていたら、commit せずに「できなかった」にする。
 - 動いているはずの作業役が 15 分以上居なければ、`tick` が「できなかった」にする。起動役（`launcher`）が受け付けた後で失敗したときも、これで分かる。
 
@@ -60,10 +63,12 @@ model = "sonnet"
 main_limit = 120000                     # メインが /clear を勧める文脈の量（トークン）
 claude = "claude"                       # 設計担当を立てるコマンド
 data = "~/.local/share/sayori-worker"   # 設定のフォルダの外に置く
-deny_read = ["~/private"]               # 作業役に読ませない場所（SSH の鍵などは、書かなくても入っている）
+deny_read = ["/data/private"]           # 作業役に読ませない場所（ホームなどは、書かなくても入っている）
+allow_read = ["~/.cache/some-tool"]     # その中で、読ませてよい場所。鍵のある場所は書かない
 # 作業役を起動するコマンドの前に付けるもの。{repo} は元のリポジトリ。
 # テストの道具のほかに、サンドボックスの bwrap と socat が PATH に要る（SAYORI の devShell には入っている）。
-launcher = ["systemd-run", "--user", "--collect", "--quiet", "nix", "develop", "{repo}", "--command"]
+# -p の 3 つは、暴走したコマンドだけを止めて、ホストと作業役を守る上限。
+launcher = ["systemd-run", "--user", "--collect", "--quiet", "-p", "MemoryMax=8G", "-p", "TasksMax=2000", "-p", "OOMPolicy=continue", "nix", "develop", "{repo}", "--command"]
 
 [inbox]
 url = "http://127.0.0.1:8400"
@@ -74,7 +79,7 @@ repo = "~/src/SAYORI"
 base = "main"
 setup = ["cd components/inbox-api && uv sync --locked -q"]   # 作業役の起動の前に、外で 1 回だけ動く
 
-[projects.SAYORI.tests]   # 許可なしで走らせてよいテスト
+[projects.SAYORI.tests]   # テスト（作業役に、このとおりに走らせるよう伝える）
 api = "cd components/inbox-api && exec uv run --no-sync pytest -q"
 runner = "cd components/runner && exec python3 -m unittest discover -s tests -t ."
 ```

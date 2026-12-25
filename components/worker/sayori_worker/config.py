@@ -8,7 +8,10 @@ from pathlib import Path
 CONFIG_ENV = "SAYORI_WORKER_CONFIG"
 DEFAULT_CONFIG = "~/.config/sayori/worker.toml"
 # Never readable by a sandboxed command. The settings folder holds the key to the inbox.
-DENY_READ = ("~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.config/sayori", "~/.claude.json")
+# What a sandboxed command cannot read: where people and other programs keep their files (/var has
+# the journal and the core dumps, which the owner's account can read). What a
+# task needs from there is opened one by one, so a new kind of secret is hidden without a change.
+DENY_READ = ("~", "/tmp", "/var", "/run/user", "/etc/sayori", "/mnt", "/media", "/srv")
 
 
 class ConfigError(Exception):
@@ -35,6 +38,7 @@ class Config:
     projects: dict[str, Project]
     claude: str = "claude"  # for the design sessions
     main_limit: int = 120_000  # tokens of context, after which the main session asks for /clear
+    allow_read: tuple[Path, ...] = ()  # opened again inside what is denied
     path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
     def worktree(self, task_id: int) -> Path:
@@ -81,6 +85,7 @@ def load(path: str | None = None) -> Config:
             deny_read=tuple(
                 _path(p) for p in (*DENY_READ, str(file.parent), *raw.get("deny_read", ()))
             ),
+            allow_read=tuple(_path(p) for p in raw.get("allow_read", ())),
             launcher=tuple(raw.get("launcher", ())),
             projects=projects,
             main_limit=int(raw.get("main_limit", 120_000)),

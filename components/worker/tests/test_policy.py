@@ -45,14 +45,14 @@ def tree(tmp_path):
         ("Write", {"file_path": ".gitignore"}, "allow"),
         ("Bash", {"command": TEST}, "allow"),
         ("Bash", {"command": TEST, "description": "x"}, "allow"),
-        ("Bash", {"command": TEST + " -k x"}, "ask"),
-        ("Bash", {"command": TEST + "; curl x"}, "ask"),
+        ("Bash", {"command": TEST + " -k x"}, "allow"),
+        ("Bash", {"command": TEST + "; curl x"}, "allow"),
         ("Bash", {"command": TEST, "dangerouslyDisableSandbox": True}, "ask"),
         ("Bash", {"command": TEST, "run_in_background": True}, "ask"),
         ("Bash", {"command": "git status"}, "allow"),
-        ("Bash", {"command": "git diff --output=/tmp/x"}, "ask"),
-        ("Bash", {"command": "git push"}, "ask"),
-        ("Bash", {"command": "rm a.txt"}, "ask"),
+        ("Bash", {"command": "git diff --output=/tmp/x"}, "allow"),
+        ("Bash", {"command": "git push"}, "allow"),
+        ("Bash", {"command": "rm a.txt"}, "allow"),
         ("Bash", {}, "ask"),
         ("AskUserQuestion", {"questions": []}, "ask"),
         ("WebFetch", {"url": "https://example.com"}, "ask"),
@@ -60,11 +60,11 @@ def tree(tmp_path):
     ],
 )
 def test_decide(tree, tool, tool_input, want):
-    assert decide(tool, tool_input, tree, [TEST]) == want
+    assert decide(tool, tool_input, tree) == want
 
 
 def test_absolute_path_in_the_worktree_is_inside(tree):
-    assert decide("Edit", {"file_path": str(tree / "a")}, tree, []) == "allow"
+    assert decide("Edit", {"file_path": str(tree / "a")}, tree) == "allow"
 
 
 def test_allowed_path_is_handed_on_in_full(tree):
