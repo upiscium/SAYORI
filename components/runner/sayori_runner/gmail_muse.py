@@ -31,7 +31,8 @@ Gmail（account のアカウント）の受信トレイから、未読のスレ�
 answer に届けてください。既読にする・送る・下書きを作る・その他の変更はしないでください。
 
 1. 検索語「{query}」（{since} 以降の未読）で、未読のスレッドを最大 {limit} 件取得する。
-2. 各スレッドを、criteria の基準で action・info・drop のどれかに分ける。同じスレッドは 1 回だけ載せる。
+2. 各スレッドを、criteria の基準で action・info・drop のどれかに分ける。\
+同じスレッドは 1 回だけ載せる。
 3. 結果を次の形で届ける：
 {{"ok": true, "searched": true, "truncated": 上限を超えていたら true, "threads": [\
 {{"thread_id": 検索の結果にあるスレッドの ID そのまま, "from": 差出人の表示名（無いときだけ\
