@@ -2,7 +2,6 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import Markdown from "react-markdown";
 import { ApiError, api, isArchivable, type Item } from "@/lib/api";
 import {
   describeEvent,
@@ -13,12 +12,10 @@ import {
   stateLabelOf,
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
+import { Prose } from "./Prose";
 import { RequestPanel } from "./RequestPanel";
 import { WorkerPanel } from "./WorkerPanel";
 import styles from "./inbox.module.css";
-
-// 本文の中の見出しは、画面の見出し（項目の題が h2）より下の階層にする。
-const proseComponents = { h1: "h3", h2: "h4", h3: "h5", h4: "h6", h5: "h6" } as const;
 
 interface Props {
   id: number;
@@ -245,9 +242,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       ) : item.worker ? (
         <WorkerPanel item={item} busy={busy} act={act} />
       ) : (
-        <section className={styles.prose} aria-label="本文">
-          <Markdown components={proseComponents}>{item.body}</Markdown>
-        </section>
+        <Prose label="本文">{item.body}</Prose>
       )}
 
       {item.kind === "approval" && item.draft && (
@@ -417,7 +412,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         <h3 className={styles.sectionTitle}>記録</h3>
         <ol className={styles.events}>
           {item.events.filter((event) => !isInternalEvent(event)).map((event, index) => {
-            const body = eventBody(event);
+            // 作業の結果は、上に見せている。
+            const shown = item.kind === "worker_task" && event.type === "answered";
+            const body = shown ? null : eventBody(event);
             return (
               <li key={index} className={styles.event}>
                 <p className={styles.eventHead}>
