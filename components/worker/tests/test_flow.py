@@ -13,6 +13,7 @@ from sayori_worker import cli, session, workspace
 from sayori_worker.config import Config, Project
 from sayori_worker.inbox import Conflict, InboxError, NeedsGo, Refused
 
+OUT = {"dangerouslyDisableSandbox": True}  # what still waits for the owner
 QUESTION = {"questions": [{"question": "色は？"}]}
 
 
@@ -153,8 +154,8 @@ def launched(monkeypatch):
     return out
 
 
-def gate(inbox, tree, tool, tool_input, call="toolu_1", tests=()):
-    g = session.make_gate(inbox, 1, tree, list(tests))
+def gate(inbox, tree, tool, tool_input, call="toolu_1"):
+    g = session.make_gate(inbox, 1, tree)
     out = asyncio.run(g({"tool_name": tool, "tool_input": tool_input}, call, None))
     return out["hookSpecificOutput"]
 
@@ -176,7 +177,7 @@ def test_gate_stops_then_takes_the_answer(inbox, tmp_path):
 )
 def test_gate_follows_go_and_refusal(inbox, tmp_path, answer, want):
     inbox.create_task("x", "P")
-    push = {"command": "git push"}
+    push = {"command": "git push"} | OUT
     gate(inbox, tmp_path, "Bash", push)
     inbox.answer("toolu_1", answer)
     inbox.resumed(100)
@@ -184,17 +185,19 @@ def test_gate_follows_go_and_refusal(inbox, tmp_path, answer, want):
     assert out["permissionDecision"] == want
     assert want == "allow" or "まだ" in out["permissionDecisionReason"]
     # GO is for what the owner saw, and for this call only.
-    assert gate(inbox, tmp_path, "Bash", {"command": "rm -r x"})["permissionDecision"] == "deny"
+    assert (
+        gate(inbox, tmp_path, "Bash", {"command": "rm -r x"} | OUT)["permissionDecision"] == "deny"
+    )
     assert gate(inbox, tmp_path, "Bash", push, "toolu_2")["permissionDecision"] == "defer"
 
 
 def test_only_one_call_waits_in_a_run(inbox, tmp_path):
     """Calls made side by side: the CLI waits for the first, so only that one is stored."""
     inbox.create_task("x", "P")
-    g = session.make_gate(inbox, 1, tmp_path, [])
+    g = session.make_gate(inbox, 1, tmp_path)
 
     async def both():
-        calls = [("toolu_1", {"command": "ls"}), ("toolu_2", {"command": "git push"})]
+        calls = [("toolu_1", {"command": "ls"} | OUT), ("toolu_2", {"command": "git push"} | OUT)]
         return await asyncio.gather(
             *(g({"tool_name": "Bash", "tool_input": i}, c, None) for c, i in calls)
         )
@@ -207,8 +210,10 @@ def test_only_one_call_waits_in_a_run(inbox, tmp_path):
 def test_gate_refuses_when_the_inbox_is_down(inbox, tmp_path):
     inbox.create_task("x", "P")
     inbox.down = True
-    assert gate(inbox, tmp_path, "Bash", {"command": "git push"})["permissionDecision"] == "deny"
-    ok = gate(inbox, tmp_path, "Bash", {"command": "t ok"}, tests=["t ok"])
+    assert (
+        gate(inbox, tmp_path, "Bash", {"command": "git push"} | OUT)["permissionDecision"] == "deny"
+    )
+    ok = gate(inbox, tmp_path, "Bash", {"command": "t ok"})
     assert ok["permissionDecision"] == "allow"
 
 
@@ -428,7 +433,7 @@ def test_options_close_the_sandbox(config, inbox):
     i = inbox.create_task("x", "P")["id"]
     project = config.projects["P"]
     workspace.prepare(config, project, i)
-    config = replace(config, deny_read=(config.data / "key",))
+    config = replace(config, deny_read=(config.data / "key",), allow_read=(Path("/more"),))
     o = session.options(config, project, i, inbox, None)
     box, tree = o.sandbox, config.worktree(i)
     assert box["enabled"] and box["failIfUnavailable"]
@@ -436,6 +441,9 @@ def test_options_close_the_sandbox(config, inbox):
     assert box["network"]["allowedDomains"] == []
     assert box["filesystem"]["denyWrite"] == [str(project.repo / ".git"), str(tree / ".git")]
     assert box["filesystem"]["denyRead"] == [str(config.data / "key")]
+    seen = [str(tree), str(project.repo / ".git"), str(config.task_dir(i)), "/more"]
+    assert box["filesystem"]["allowRead"] == seen
+    assert o.env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
     assert (o.setting_sources, o.allowed_tools, o.strict_mcp_config) == ([], [], True)
     assert set(o.tools) == set(session.policy.TOOLS)
     out = asyncio.run(o.can_use_tool("SandboxNetworkAccess", {}, None))

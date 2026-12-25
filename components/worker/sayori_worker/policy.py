@@ -1,7 +1,6 @@
 """What a worker may do without asking (docs/worker/DESIGN.md, section 3.6)."""
 
 import re
-from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal
 
@@ -12,7 +11,6 @@ WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path"}
 QUESTION_TOOL = "AskUserQuestion"
 # The tools a worker has at all.
 TOOLS = (*READ_TOOLS, *WRITE_TOOLS, "Bash", QUESTION_TOOL)
-READ_ONLY_GIT = ("git status", "git diff", "git log --oneline")
 
 
 def _inside(value: Any, worktree: Path) -> Path | None:
@@ -29,9 +27,7 @@ def _inside(value: Any, worktree: Path) -> Path | None:
     return place.relative_to(root) if place.is_relative_to(root) else None
 
 
-def decide(
-    tool: str, tool_input: dict[str, Any], worktree: Path, test_commands: Collection[str]
-) -> Decision:
+def decide(tool: str, tool_input: dict[str, Any], worktree: Path) -> Decision:
     if tool in READ_TOOLS:
         value = tool_input.get(READ_TOOLS[tool])
         if value is None and tool != "Read":
@@ -50,8 +46,9 @@ def decide(
     if tool == "Bash":
         if tool_input.get("dangerouslyDisableSandbox") or tool_input.get("run_in_background"):
             return "ask"
-        command = tool_input.get("command")
-        return "allow" if command in READ_ONLY_GIT or command in test_commands else "ask"
+        # The sandbox is what holds it, not the text: no network, no writing outside the worktree
+        # and the task's temporary folder, no reading of the owner's files.
+        return "allow" if isinstance(tool_input.get("command"), str) else "ask"
     return "ask"
 
 

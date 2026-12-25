@@ -17,7 +17,7 @@ LOOK = ONCE | {"command": "echo hello"}
 
 
 def gate(inbox, config, tool_input, call="toolu_1", due=None):  # noqa: F811
-    g = session.make_gate(inbox, 1, config.worktree(1), [], config, {} if due is None else due)
+    g = session.make_gate(inbox, 1, config.worktree(1), config, {} if due is None else due)
     out = asyncio.run(g({"tool_name": later.TOOL, "tool_input": tool_input}, call, None))
     return out["hookSpecificOutput"]
 

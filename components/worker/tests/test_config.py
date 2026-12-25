@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from sayori_worker.config import ConfigError, load
@@ -30,6 +32,7 @@ def test_load(tmp_path):
         "sonnet",
     )
     assert {tmp_path / "conf", tmp_path / "private"} <= set(config.deny_read)
+    assert Path.home() in config.deny_read and Path("/tmp") in config.deny_read
     assert config.project("P").base == "main"
     with pytest.raises(ConfigError):
         config.project("Q")
