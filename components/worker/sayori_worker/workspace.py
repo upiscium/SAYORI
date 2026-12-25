@@ -155,7 +155,7 @@ def commit(config: Config, task_id: int) -> str | None:
         return None
     message = f"作業 {task_id} の変更\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     git(config, task_id, "commit", "-q", "-m", message)
-    return git(config, task_id, "show", "--stat", "--format=", "HEAD").strip()
+    return git(config, task_id, "show", "--stat=300,250", "--format=", "HEAD").strip()
 
 
 @contextmanager

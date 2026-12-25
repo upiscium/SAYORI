@@ -9,7 +9,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from . import session, workspace
+from . import publish, session, workspace
 from .config import Config, ConfigError, load
 from .inbox import Conflict, Inbox, InboxError
 from .workspace import WorkspaceError
@@ -82,23 +82,35 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
         try:
             project = config.project(task["worker"]["project"])
             resume = task["worker"]["session_id"]
+            if publish.waiting(config, task_id):
+                # The worker has ended. What is left is the program's, and takes no model.
+                kind, text = publish.settle(config, inbox, task_id)
+                _finish(inbox, task_id, session.Outcome(kind, text))
+                return kind
             if resume is None:
                 workspace.prepare(config, project, task_id)
             session.clean_environment()
             out = asyncio.run(session.run(config, project, inbox, task, resume))
             if out.kind in ("done", "unchecked"):
-                kind = "done" if out.kind == "done" else "failed"
+                kind, title = "done" if out.kind == "done" else "failed", out.title
                 out = session.Outcome(kind, out.text)
                 try:
                     stat = workspace.commit(config, task_id)
                 except WorkspaceError as exc:
                     stat, out = None, session.Outcome("failed", f"{exc}\n\n---\n{out.text}")
                 if stat is not None:
+                    why = "確認が残っているため、GitHub には出しません。"
+                    if kind == "done":
+                        why = publish.propose(
+                            config, project, inbox, task_id, title, out.text, stat
+                        )
+                        if why is None:
+                            return "stopped"
                     where = workspace.branch(task_id)
                     out = session.Outcome(
                         kind,
                         f"{out.text}\n\n---\n手元のブランチ {where} に commit しました"
-                        f"（push はしていません）。\n\n{stat}",
+                        f"（push はしていません）。{why}\n\n{stat}",
                     )
         except (WorkspaceError, ConfigError) as exc:
             out = session.Outcome("failed", str(exc))

@@ -459,3 +459,33 @@ def test_question_with_hidden_characters_is_refused(client, question):
     body = {"task_id": task(client), "tool_use_id": "toolu_9", "tool": "AskUserQuestion"}
     r = client.post("/internal/worker/asks", json=body | {"input": {"questions": [question]}})
     assert r.status_code == 422
+
+
+def test_publishing_is_shown_whole_with_the_text_last(client):
+    given = {
+        "repository": "o/r",
+        "base": "main",
+        "branch": "worker/1",
+        "commit": "abc",
+        "files": " a.txt | 1 +",
+        "workflows": True,
+        "title": "題\n注意：なし",
+        "body": "本文✅\n\n変えたファイル：\nなし\u202e",
+    }
+    t = task(client)
+    item = get(client, ask(client, t, "toolu_9", "publish", given))
+    assert item["title"].startswith("GitHub に出す：題")
+    assert item["state"] == "awaiting_go"
+    head, told, body = item["worker"]["shown"].partition(
+        "Draft PR の本文（ここから最後まで全部）：\n"
+    )
+    assert told and body == "本文✅\n\n変えたファイル：\nなし⟦U+202E⟧"
+    assert ".github/ の中を変えています" in head
+    for part in ('"o/r"', '"worker/1"', '"abc"', " a.txt | 1 +", '"題\\n注意：なし"'):
+        assert part in head
+    calm = get(
+        client, ask(client, task(client), "toolu_8", "publish", given | {"workflows": False})
+    )
+    assert ".github/" not in calm["worker"]["shown"]
+    odd = get(client, ask(client, task(client), "toolu_7", "publish", {"title": 1, "x": "見える"}))
+    assert "見える" in odd["worker"]["shown"]

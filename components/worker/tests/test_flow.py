@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from sayori_worker import cli, session, workspace
+from sayori_worker import cli, publish, session, workspace
 from sayori_worker.config import Config, Project
 from sayori_worker.inbox import Conflict, InboxError, NeedsGo, Refused
 
@@ -481,3 +481,145 @@ def test_credentials_are_not_handed_on(monkeypatch):
     assert not {"SOME_URL", "GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"} & set(left)
     for name in set(before) - set(left):  # monkeypatch puts back only what it set
         monkeypatch.setenv(name, before[name])
+
+
+@pytest.fixture
+def github(config, monkeypatch, tmp_path):
+    """A bare repository in place of GitHub, and a `gh` that notes how it was called."""
+    repo, bare, bin_ = config.projects["P"].repo, tmp_path / "bare.git", tmp_path / "bin"
+    sh("git", "init", "-q", "--bare", str(bare), cwd=tmp_path)
+    sh("git", "remote", "add", "origin", str(bare), cwd=repo)
+    sh("git", "push", "-q", "origin", "main", cwd=repo)
+    bin_.mkdir()
+    gh = bin_ / "gh"
+    gh.write_text(
+        f'#!/bin/sh\n[ -e {bin_}/broken ] && exit 1\nprintf "%s\\n" "$@" > {bin_}/args\n'
+        f"cat > {bin_}/body\necho https://github.example/pull/1\n"
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    monkeypatch.setattr(publish, "url", lambda repository: str(bare))
+    project = replace(config.projects["P"], base="origin/main", github="o/r")
+    return replace(config, projects={"P": project}), bare, bin_
+
+
+def written(name="b.txt"):
+    def end(config, inbox, task):
+        file = config.worktree(task["id"]) / name
+        file.parent.mkdir(exist_ok=True)
+        file.write_text("b\n")
+        return session.Outcome("done", "書いた", "b を\n足す")
+
+    return end
+
+
+def branches(bare):
+    return sh("git", "for-each-ref", "--format=%(refname:short)", cwd=bare).split()
+
+
+def test_go_puts_what_was_shown_on_github(github, inbox, launched, monkeypatch):
+    config, bare, bin_ = github
+    calls = fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "stopped"
+    assert branches(bare) == ["main"]
+    asked = inbox.asks[f"publish-{i}"]["worker"]["input"]
+    assert (asked["repository"], asked["base"], asked["title"]) == ("o/r", "main", "b を 足す")
+    assert asked["body"].startswith("書いた") and "b.txt" in asked["files"]
+    assert asked["workflows"] is False
+    # Changed after the owner saw it: the commit they saw is what goes.
+    (config.worktree(i) / "b.txt").write_text("late\n")
+    sh("git", "commit", "-qam", "late", cwd=config.worktree(i))
+    inbox.answer(f"publish-{i}", {"allow": True})
+    assert cli.tick(config, inbox) == [i]
+    assert cli.run(config, inbox, i) == "done"
+    assert calls == [None]  # no model for this part
+    assert branches(bare) == ["main", f"worker/{i}"]
+    assert sh("git", "rev-parse", f"worker/{i}", cwd=bare).strip() == asked["commit"]
+    args = (bin_ / "args").read_text().splitlines()
+    assert args[:5] == ["pr", "create", "--draft", "--repo", "o/r"]
+    assert args[5:9] == ["--base", "main", "--head", f"worker/{i}"]
+    assert (bin_ / "body").read_text() == asked["body"]
+    assert "https://github.example/pull/1" in inbox.tasks[i]["summary"]
+
+
+def test_refusal_keeps_the_change_here(github, inbox, launched, monkeypatch):
+    config, bare, bin_ = github
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    inbox.answer(f"publish-{i}", {"allow": False, "reason": "まだ"})
+    cli.tick(config, inbox)
+    assert cli.run(config, inbox, i) == "done"
+    assert branches(bare) == ["main"] and not (bin_ / "args").exists()
+    assert "まだ" in inbox.tasks[i]["summary"] and "書いた" in inbox.tasks[i]["summary"]
+
+
+def test_nothing_goes_when_the_ask_is_not_what_was_kept(github, inbox, launched, monkeypatch):
+    config, bare, _ = github
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    ask = inbox.asks[f"publish-{i}"]
+    ask["worker"]["input"] = ask["worker"]["input"] | {"commit": "0" * 40}
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    assert cli.run(config, inbox, i) == "failed"
+    assert branches(bare) == ["main"]
+
+
+@pytest.mark.parametrize("broken", ["push", "gh"])
+def test_a_failure_says_how_far_it_went(github, inbox, launched, monkeypatch, broken):
+    config, bare, bin_ = github
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    if broken == "gh":
+        (bin_ / "broken").touch()
+    else:  # someone else's branch of that name: never written over
+        sh("git", "branch", f"worker/{i}", "main", cwd=bare)
+        tree = sh("git", "rev-parse", "main^{tree}", cwd=bare).strip()
+        other = sh("git", "commit-tree", tree, "-m", "other", cwd=bare).strip()
+        sh("git", "update-ref", f"refs/heads/worker/{i}", other, cwd=bare)
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    assert cli.run(config, inbox, i) == "failed"
+    text = inbox.tasks[i]["summary"]
+    if broken == "gh":
+        assert "GitHub に出しましたが" in text and f"worker/{i}" in branches(bare)
+    else:
+        assert "GitHub に出せませんでした" in text
+        assert sh("git", "rev-parse", f"worker/{i}", cwd=bare).strip() == other
+
+
+def test_commits_github_does_not_have_are_not_taken_along(github, inbox, launched, monkeypatch):
+    config, _, _ = github
+    repo = config.projects["P"].repo
+    (repo / "private.txt").write_text("x\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "not pushed", cwd=repo)
+    config = replace(config, projects={"P": replace(config.projects["P"], base="main")})
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "done"
+    assert inbox.asks == {} and "GitHub に無い commit" in inbox.tasks[i]["summary"]
+
+
+def test_a_change_of_the_workflows_is_marked(github, inbox, launched, monkeypatch):
+    config, _, _ = github
+    fake_session(monkeypatch, written(".github/ci.yml"))
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    assert inbox.asks[f"publish-{i}"]["worker"]["input"]["workflows"] is True
+
+
+def test_an_unchecked_task_is_not_offered(github, inbox, launched, monkeypatch):
+    config, _, _ = github
+
+    def end(*args):
+        return replace(written()(*args), kind="unchecked")
+
+    fake_session(monkeypatch, end)
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "failed"
+    assert inbox.asks == {}

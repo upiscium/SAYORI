@@ -36,6 +36,17 @@ def is_check(tool: str) -> bool:
     return tool.rpartition("__")[2] == CHECK_TOOL
 
 
+PUBLISH_TOOL = "publish"
+PUBLISH = (
+    "作業役の変更を GitHub に出す（ブランチの push と Draft PR の作成）。"
+    "公開のリポジトリなら、誰でも読めるようになる。"
+)
+PUBLISH_WORKFLOWS = (
+    "注意：.github/ の中を変えています。GitHub Actions の設定なら、出した時点で動くことがあります。"
+)
+PUBLISH_BODY = "Draft PR の本文（ここから最後まで全部）："
+
+
 def visible(text: str, keep: str = "") -> str:
     """Write what nobody sees, and what turns the text around, as `⟦U+202E⟧`."""
 
@@ -54,6 +65,8 @@ def operation(tool: str, tool_input: dict[str, Any]) -> str:
     The command comes last, under a line that says so: whatever it holds, it cannot pass for a
     note of ours that follows it. The note goes on one line, in quotes.
     """
+    if tool == PUBLISH_TOOL:
+        return _publish(tool_input)
     if not (tool == "Bash" or is_check(tool)) or not isinstance(tool_input.get("command"), str):
         note = f"{CHECK_MORE}\n" if is_check(tool) else ""
         return note + visible(json.dumps(tool_input, ensure_ascii=False, indent=2))
@@ -67,6 +80,22 @@ def operation(tool: str, tool_input: dict[str, Any]) -> str:
         parts.append(f"ほかの値：{json.dumps(rest, ensure_ascii=False)}")
     parts.append(f"{COMMAND_FOLLOWS}\n{command}")
     return visible("\n".join(parts))
+
+
+def _publish(given: dict[str, Any]) -> str:
+    """The text of the pull request comes last, so it cannot pass for a note of ours."""
+    if any(not isinstance(given.get(k), str) for k in ("body", "title", "files")):
+        return visible(json.dumps(given, ensure_ascii=False, indent=2))
+    rest = {k: v for k, v in given.items() if k not in ("body", "title", "files", "workflows")}
+    parts = [PUBLISH]
+    if given.get("workflows"):
+        parts.append(PUBLISH_WORKFLOWS)
+    parts += [f"{k}：{json.dumps(v, ensure_ascii=False)}" for k, v in rest.items()]
+    parts.append(f"変えたファイル：\n{given['files']}")
+    parts.append(f"題：{json.dumps(given['title'], ensure_ascii=False)}")
+    parts.append(f"{PUBLISH_BODY}\n{given['body']}")
+    # Emoji and the wide space stay: they are readable, and allow nothing here.
+    return visible("\n".join(parts), keep="\u3000\ufe0f")
 
 
 def title(text: str) -> str:

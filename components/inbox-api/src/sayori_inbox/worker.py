@@ -164,6 +164,8 @@ def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
 def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
     if tool == QUESTION_TOOL:
         text = tool_input["questions"][0]["question"]
+    elif tool == shown.PUBLISH_TOOL and isinstance(tool_input.get("title"), str):
+        text = f"GitHub に出す：{tool_input['title']}"
     else:
         detail = tool_input.get("command") or tool_input.get("file_path") or ""
         text = f"{tool}: {detail.strip()}" if isinstance(detail, str) and detail else tool

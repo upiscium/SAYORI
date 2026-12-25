@@ -1,6 +1,7 @@
 """Settings, from a TOML file outside every worktree."""
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,7 @@ class Project:
     base: str
     setup: tuple[str, ...]
     tests: dict[str, str]
+    github: str | None = None  # owner/repo, where a Draft PR may go after the owner's GO
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,12 @@ def _path(value: str) -> Path:
     return Path(value).expanduser().resolve()
 
 
+def _repository(value: str | None) -> str | None:
+    if value is not None and not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", value):
+        raise ValueError("github must be owner/repo")
+    return value
+
+
 def load(path: str | None = None) -> Config:
     file = _path(path or os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG)
     try:
@@ -74,6 +82,7 @@ def load(path: str | None = None) -> Config:
                 base=p.get("base", "main"),
                 setup=tuple(p.get("setup", ())),
                 tests=dict(p.get("tests", {})),
+                github=_repository(p.get("github")),
             )
             for name, p in raw.get("projects", {}).items()
         }
