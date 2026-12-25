@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
     item_id INTEGER PRIMARY KEY REFERENCES items(id),
     project TEXT NOT NULL,
     session_id TEXT,
-    active_at TEXT
+    active_at TEXT,
+    after_task_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS worker_projects (
     name TEXT PRIMARY KEY
@@ -249,6 +250,8 @@ def _add_worker_columns(conn: sqlite3.Connection) -> None:
     columns = [r[1] for r in conn.execute("PRAGMA table_info(worker_tasks)")]
     if columns and "active_at" not in columns:
         conn.execute("ALTER TABLE worker_tasks ADD COLUMN active_at TEXT")
+    if columns and "after_task_id" not in columns:
+        conn.execute("ALTER TABLE worker_tasks ADD COLUMN after_task_id INTEGER")
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

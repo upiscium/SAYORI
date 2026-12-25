@@ -1,7 +1,8 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, ApiError, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
+import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
 import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
@@ -84,6 +85,53 @@ function NextAsk({ id }: { id: number }) {
   );
 }
 
+/** 終わった作業の続きを、新しい作業として頼む。 */
+function FollowUp({ item, busy, act }: Props) {
+  const router = useRouter();
+  const [text, setText] = useState("");
+  const [key] = useState(newKey);
+  const send = async () => {
+    let made = 0;
+    const ok = await act(async () => {
+      const { id } = await api<{ id: number }>("/worker/tasks", {
+        method: "POST",
+        json: { text: text.trim(), project: item.worker?.project, key, after_task_id: item.id },
+      });
+      made = id;
+      return item;
+    }, "受け付けました。");
+    if (ok) router.push(`/?item=${made}`);
+  };
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (text.trim() !== "" && !busy) void send();
+      }}
+    >
+      <label htmlFor="follow-up" className={styles.label}>
+        続きを頼む
+      </label>
+      <textarea
+        id="follow-up"
+        className={styles.textarea}
+        rows={3}
+        value={text}
+        maxLength={TASK_MAX}
+        onChange={(event) => setText(event.target.value)}
+        placeholder="例：ここも直して"
+        aria-describedby="follow-up-note"
+      />
+      <p id="follow-up-note" className={styles.meta}>
+        この作業の変更の上から、新しい作業を始めます。1 行目は題になり、スマホの通知に出ます。
+      </p>
+      <button type="submit" className={styles.button} data-tone="primary" disabled={busy || text.trim() === ""}>
+        続きを頼む
+      </button>
+    </form>
+  );
+}
+
 function Task({ item, busy, act }: Props) {
   const asks = item.worker?.asks ?? [];
   const checks = item.worker?.checks ?? [];
@@ -91,6 +139,11 @@ function Task({ item, busy, act }: Props) {
   const result = [...item.events].reverse().find((event) => event.type === "answered");
   return (
     <section className={styles.decide} aria-label="作業">
+      {item.worker?.after && (
+        <p className={styles.meta}>
+          <a href={`/?item=${item.worker.after.id}`}>{item.worker.after.title}</a> の続き
+        </p>
+      )}
       {item.worker?.check_late && (
         <p className={styles.error} role="alert">
           予約した確認が抜けています。作業役が続きを始めていないか、途中で止まっています。
@@ -137,6 +190,7 @@ function Task({ item, busy, act }: Props) {
           {result.body}
         </Prose>
       )}
+      {(item.state === "done" || item.state === "failed") && <FollowUp item={item} busy={busy} act={act} />}
       <h3 className={styles.sectionTitle}>頼んだこと（{item.worker?.project}）</h3>
       <Prose label="頼んだこと" breaks>
         {item.body}

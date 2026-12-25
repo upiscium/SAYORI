@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import re
 import shlex
 import subprocess
 from collections.abc import Iterator
@@ -11,6 +12,12 @@ from pathlib import Path
 from .config import Config, Project
 
 SETUP_TIMEOUT = 1200
+# What `setup` reads: a change to one of these needs other dependencies than the base has.
+DEPENDENCY_FILES = re.compile(
+    r"(^|/)(pyproject\.toml|uv\.(lock|toml)|setup\.(py|cfg)|\.python-version|[^/]*requirements[^/]*"
+    r"|package(-lock)?\.json|npm-shrinkwrap\.json|\.npmrc|pnpm-lock\.yaml|yarn\.lock"
+    r"|Cargo\.(toml|lock)|go\.(mod|sum)|flake\.(nix|lock))$"
+)
 
 
 class WorkspaceError(Exception):
@@ -71,17 +78,84 @@ def branch(task_id: int) -> str:
     return f"worker/{task_id}"
 
 
-def prepare(config: Config, project: Project, task_id: int) -> None:
-    """Make the worktree and put the dependencies in, once, before the worker runs."""
+def _repo_git(project: Project, *args: str) -> str:
+    return _run(["git", "-c", "core.hooksPath=/dev/null", *args], project.repo)
+
+
+def _refresh(project: Project) -> None:
+    """Bring a base like `origin/main` up to date, or a change merged since is not seen."""
+    remote, _, name = project.base.partition("/")
+    if not name or remote not in _repo_git(project, "remote").split():
+        return
+    what = f"+refs/heads/{name}:refs/remotes/{remote}/{name}"
+    command = ["git", "-c", "core.hooksPath=/dev/null", "fetch", "-q", "--no-tags"]
+    command += ["--no-recurse-submodules", "--no-auto-maintenance", remote, what]
+    try:
+        _run(command, project.repo, env=os.environ | {"GIT_TERMINAL_PROMPT": "0"})
+    except WorkspaceError:
+        pass  # no network: what is here is what the task starts from
+
+
+def _carry(project: Project, base: str, after: int) -> str | None:
+    """The files of `base` with the change of the task before on top, as a git tree.
+
+    None when there is nothing to put on top. Only git's own data is written: nothing of that
+    change is on disk yet, and nothing of it runs.
+    """
+    ref = f"refs/heads/{branch(after)}"
+    if not _repo_git(project, "for-each-ref", "--format=%(refname)", ref).strip():
+        return None
+    count = _repo_git(project, "rev-list", "--count", ref, f"^{base}").strip()
+    if count == "0":
+        return None
+    if count != "1":
+        raise WorkspaceError(
+            f"前の作業のブランチ {branch(after)} に commit が {count} つあるため、"
+            "続きを始めていません。"
+            "先に merge してから、新しい作業として頼んでください"
+        )
+    try:
+        tree = _repo_git(
+            project, "merge-tree", "--write-tree", f"--merge-base={ref}~1", base, ref
+        ).strip()
+    except WorkspaceError:
+        raise WorkspaceError(
+            "前の作業の変更を、今の元のブランチに重ねられませんでした（同じ所が変わっていると起きます）。"
+            "前の変更を先に merge してから、新しい作業として頼んでください"
+        ) from None
+    changed = _repo_git(project, "diff", "--name-only", "--no-renames", "-z", base, tree)
+    names = [n for n in changed.split("\0") if n]
+    if any(DEPENDENCY_FILES.search(n) for n in names):
+        raise WorkspaceError(
+            "前の作業が依存の設定を変えているため、続きを始めていません。先に merge してください"
+        )
+    return tree if names else None
+
+
+def _carried_file(config: Config, task_id: int) -> Path:
+    return config.task_dir(task_id) / "carried"
+
+
+def carried(config: Config, task_id: int) -> int | None:
+    """The task whose change is in this worktree from the start, if any."""
+    file = _carried_file(config, task_id)
+    return int(file.read_text(encoding="utf-8")) if file.exists() else None
+
+
+def prepare(config: Config, project: Project, task_id: int, after: int | None = None) -> None:
+    """Make the worktree and put the dependencies in, once, before the worker runs.
+
+    `after`: the task this one goes on from. Its change comes last: `setup` runs outside the
+    sandbox, so it must never see what a worker wrote.
+    """
+    _refresh(project)
+    base = _repo_git(project, "rev-parse", "--verify", f"{project.base}^{{commit}}").strip()
+    change = None if after is None else _carry(project, base, after)
     tree = config.worktree(task_id)
     task = config.task_dir(task_id)
     tree.parent.mkdir(parents=True, exist_ok=True)
     (task / "tmp").mkdir(parents=True, exist_ok=True)
-    _run(
-        ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q"]
-        + ["-b", branch(task_id), str(tree), project.base],
-        project.repo,
-    )
+    _repo_git(project, "worktree", "add", "-q", "-b", branch(task_id), str(tree), base)
     place = _run(["git", "rev-parse", "--absolute-git-dir"], tree).strip()
     (task / "git-dir").write_text(place, encoding="utf-8")
     _refuse_nested(config, task_id)
@@ -89,6 +163,9 @@ def prepare(config: Config, project: Project, task_id: int) -> None:
         # Copies: uv would link its cache in, and a change to such a file changes the cache too.
         _run(["bash", "-c", command], tree, SETUP_TIMEOUT, os.environ | {"UV_LINK_MODE": "copy"})
     _refuse_shared(tree)
+    if change is not None:
+        git(config, task_id, "read-tree", "-m", "-u", base, change)
+        _carried_file(config, task_id).write_text(str(after), encoding="utf-8")
     write_test_script(config, project, task_id)
 
 

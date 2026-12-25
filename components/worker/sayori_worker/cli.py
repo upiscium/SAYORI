@@ -93,7 +93,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                     return "later"  # what was done is noted: the tick takes the task up again
                 return ended[0]
             if resume is None:
-                workspace.prepare(config, project, task_id)
+                before = task["worker"].get("after")
+                workspace.prepare(config, project, task_id, before and before["id"])
             session.clean_environment()
             out = asyncio.run(session.run(config, project, inbox, task, resume))
             if out.kind in ("done", "unchecked"):
@@ -103,6 +104,13 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                     stat = workspace.commit(config, task_id)
                 except WorkspaceError as exc:
                     stat, out = None, session.Outcome("failed", f"{exc}\n\n---\n{out.text}")
+                before_id = workspace.carried(config, task_id)
+                if stat is not None and before_id is not None:
+                    out = session.Outcome(
+                        out.kind,
+                        f"作業 {before_id} の変更も含みます（前の Draft PR があれば、"
+                        f"merge するのはどちらか一方だけです）。\n\n{out.text}",
+                    )
                 if stat is not None:
                     why = "確認が残っているため、GitHub には出しません。"
                     if kind == "done":

@@ -806,3 +806,103 @@ def test_the_screen_hears_that_the_worker_goes_on(inbox, tmp_path, monkeypatch):
     clock[0] += 60
     inbox.down = True
     assert call() == "allow"
+
+
+def follow(config, inbox, before, text="ここも"):
+    """A task ordered on the screen that goes on from `before`, and what its run ends with."""
+    i = inbox.create_task(text, "P")["id"]
+    old = inbox.tasks[before]
+    after = {"id": before, "title": old["title"], "body": old["body"]}
+    inbox.tasks[i]["worker"]["after"] = after | {"result": old.get("summary")}
+    return i, cli.run(config, inbox, i)
+
+
+def test_a_follow_up_starts_from_the_change_before(config, inbox, launched, monkeypatch):
+    repo, seen = config.projects["P"].repo, []
+
+    def more(config, inbox, task):
+        tree = config.worktree(task["id"])
+        seen.append(((tree / "b.txt").exists(), session.first_prompt(config, task)))
+        (tree / "c.txt").write_text("c\n")
+        return session.Outcome("done", "足した")
+
+    fake_session(monkeypatch, written(), more, more)
+    first, _ = cli.dispatch(config, inbox, "P", "b を書いて")
+    assert cli.run(config, inbox, first) == "done"
+    # The base went on in the meantime: that stays.
+    (repo / "a.txt").write_text("new\n")
+    sh("git", "commit", "-qam", "on", cwd=repo)
+    # Outside the sandbox, `setup` sees the base only.
+    project = replace(config.projects["P"], setup=("test ! -e b.txt",))
+    strict = replace(config, projects={"P": project})
+    second, ended = follow(strict, inbox, first)
+    assert ended == "done"
+    there, prompt = seen[0]
+    assert there and session.CARRIED in prompt
+    assert "b を書いて" in prompt and "書いた" in prompt and prompt.endswith("ここも")
+    tip = f"worker/{second}"
+    assert sh("git", "rev-list", "--count", tip, "^main", cwd=repo).strip() == "1"
+    assert sh("git", "show", f"{tip}:a.txt", cwd=repo) == "new\n"
+    assert {"b.txt", "c.txt"} <= set(sh("git", "ls-tree", "--name-only", tip, cwd=repo).split())
+    assert inbox.tasks[second]["summary"].startswith(f"作業 {first} の変更も含みます")
+    # Taken in by a squash: nothing is left to put on top, and the report does not say so.
+    sh("git", "merge", "-q", "--squash", f"worker/{second}", cwd=repo)
+    sh("git", "commit", "-qm", "squash", cwd=repo)
+    third, ended = follow(config, inbox, second)
+    assert session.NOT_CARRIED in seen[1][1] and workspace.carried(config, third) is None
+
+
+@pytest.mark.parametrize("name", ["pyproject.toml", "web/package-lock.json", "flake.nix"])
+def test_no_follow_up_on_changed_dependencies(config, inbox, launched, monkeypatch, name):
+    calls = fake_session(monkeypatch, written(name))
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, first)
+    mark = config.data / "ran"
+    project = replace(config.projects["P"], setup=(f"touch {mark}",))
+    config = replace(config, projects={"P": project})
+    second, ended = follow(config, inbox, first)
+    assert ended == "failed" and "先に merge" in inbox.tasks[second]["summary"]
+    assert calls == [None] and not mark.exists() and not config.worktree(second).exists()
+
+
+def test_no_follow_up_on_a_change_that_does_not_fit(config, inbox, launched, monkeypatch):
+    repo = config.projects["P"].repo
+    fake_session(monkeypatch, written("a.txt"))
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, first)
+    (repo / "a.txt").write_text("other\n")
+    sh("git", "commit", "-qam", "on", cwd=repo)
+    second, ended = follow(config, inbox, first)
+    assert ended == "failed" and "重ねられません" in inbox.tasks[second]["summary"]
+    tree = config.worktree(first)
+    sh("git", "commit", "-q", "--allow-empty", "-m", "more", cwd=tree)
+    second, ended = follow(config, inbox, first)
+    assert ended == "failed" and "2 つ" in inbox.tasks[second]["summary"]
+
+
+def test_a_follow_up_without_the_branch_before_starts_from_the_base(
+    config, inbox, launched, monkeypatch
+):
+    fake_session(monkeypatch, written())
+    first = inbox.create_task("x", "P")["id"]
+    second, ended = follow(config, inbox, first)
+    assert ended == "done" and workspace.carried(config, second) is None
+    assert "変更も含みます" not in inbox.tasks[second]["summary"]
+
+
+def test_a_follow_up_goes_on_once_the_change_is_merged(github, inbox, launched, monkeypatch):
+    config, bare, _ = github
+    repo = config.projects["P"].repo
+    fake_session(monkeypatch, written("pyproject.toml"), written())
+    config = replace(config, projects={"P": replace(config.projects["P"], github=None)})
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, first)
+    assert follow(config, inbox, first)[1] == "failed"
+    # Merged on GitHub, and nobody fetched here.
+    sh("git", "push", "-q", str(bare), f"worker/{first}:main", cwd=repo)
+    second, ended = follow(config, inbox, first)
+    assert ended == "done" and workspace.carried(config, second) is None
+    sh("git", "remote", "set-url", "origin", "/nowhere", cwd=repo)
+    third = inbox.create_task("y", "P")["id"]
+    workspace.prepare(config, config.projects["P"], third)  # and not without the network
+    assert (config.worktree(third) / "pyproject.toml").exists()

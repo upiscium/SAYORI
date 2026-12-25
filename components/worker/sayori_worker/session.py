@@ -59,6 +59,23 @@ ORDERED = """次は、本人が受信箱の画面で書いた文です。短い�
 - あなたにできない作業（通信、メールやカレンダー、本人と相談して決める設計）なら、始めずに、そう書いて終わってください。
 
 """
+FOLLOW_UP = """これは、終わった作業の続きです。{state}
+前に頼んだことと、その結果は、参考の材料です。今回することは、最後の「今回頼むこと」だけです。
+
+## 前に頼んだこと
+
+{text}
+
+## 前の結果
+
+{result}
+
+## 今回頼むこと
+
+"""
+CARRIED = "前の作業の変更は、この作業場所にもう入っています（まだ commit していません。`git diff HEAD` で見られます）。"
+NOT_CARRIED = "前の作業の変更で、重ねるものはありませんでした（もう取り込まれたか、変更が無いか、ブランチがありません）。"
+BEFORE_MAX = (4000, 8000)  # characters of the text and of the result of the task before
 ANSWER = {
     "type": "object",
     "properties": {
@@ -286,12 +303,28 @@ def _left(result: ResultMessage) -> tuple[str, str | None]:
     return answer["summary"], why
 
 
+def _cut(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most] + "\n（長いため、ここまで）"
+
+
+def first_prompt(config: Config, task: dict[str, Any]) -> str:
+    ordered = ORDERED if task.get("source") == "manual" else ""  # else the main session wrote it
+    before = task["worker"].get("after")
+    if before is None:
+        return ordered + task["body"]
+    follow_up = FOLLOW_UP.format(
+        state=NOT_CARRIED if workspace.carried(config, task["id"]) is None else CARRIED,
+        text=_cut(before["body"], BEFORE_MAX[0]),
+        result=_cut(before["result"] or "（なし）", BEFORE_MAX[1]),
+    )
+    return ordered + follow_up + task["body"]
+
+
 async def run(
     config: Config, project: Project, inbox: Inbox, task: dict[str, Any], resume: str | None
 ) -> Outcome:
     again = config.task_dir(task["id"]) / "asked-again"  # once for a task, however often it runs
-    ordered = ORDERED if task.get("source") == "manual" else ""  # else the main session wrote it
-    prompt: Any = _nothing() if resume else ordered + task["body"]
+    prompt: Any = _nothing() if resume else first_prompt(config, task)
     while True:
         result: ResultMessage | None = None
         opts = options(config, project, task["id"], inbox, resume)

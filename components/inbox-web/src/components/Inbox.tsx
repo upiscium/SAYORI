@@ -9,6 +9,8 @@ import {
   type BulkArchiveResult,
   type ItemList,
   type ItemSummary,
+  newKey,
+  TASK_MAX,
 } from "@/lib/api";
 import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
@@ -17,9 +19,6 @@ import styles from "./inbox.module.css";
 
 const REFRESH_MS = 60_000;
 const ASK_MAX = 2000;
-const TASK_MAX = 4000;
-
-const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 export function Inbox() {
   const router = useRouter();

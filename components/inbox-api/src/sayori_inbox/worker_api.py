@@ -61,6 +61,7 @@ class OrderIn(_In):
     text: Answer
     project: ProjectName
     key: str = Field(pattern=r"^[A-Za-z0-9._:-]{8,100}$")  # one for one press of the button
+    after_task_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
 
 class ProjectsIn(_In):
@@ -162,7 +163,9 @@ def list_projects(request: Request) -> list[str]:
 @browser.post("/tasks")
 def order_task(request: Request, body: OrderIn, response: Response) -> dict[str, Any]:
     try:
-        task_id, created = worker.order_task(_path(request), body.text, body.project, body.key)
+        task_id, created = worker.order_task(
+            _path(request), body.text, body.project, body.key, body.after_task_id
+        )
     except worker.Invalid as exc:
         raise HTTPException(422, str(exc)) from None
     response.status_code = 201 if created else 200

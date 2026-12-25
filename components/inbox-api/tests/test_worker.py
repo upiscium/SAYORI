@@ -580,12 +580,43 @@ def test_progress_says_what_a_task_is_at(client, projects):
 
 
 def test_a_file_without_the_new_column_gets_it(db_path, clock):
-    old = db.SCHEMA.replace(",\n    active_at TEXT", "")
-    assert "active_at" not in old
+    old = db.SCHEMA.replace(",\n    active_at TEXT,\n    after_task_id INTEGER", "")
+    assert "active_at" not in old and "after_task_id" not in old
     with sqlite3.connect(db_path) as c:
         c.executescript(old)
         c.execute("INSERT INTO worker_tasks (item_id, project) VALUES (1, 'P')")
     create_app(db_path, clock=clock)
     create_app(db_path, clock=clock)  # and once is enough
     with sqlite3.connect(db_path) as c:
-        assert c.execute("SELECT project, active_at FROM worker_tasks").fetchall() == [("P", None)]
+        assert c.execute(
+            "SELECT project, active_at, after_task_id FROM worker_tasks"
+        ).fetchall() == [("P", None, None)]
+
+
+def test_a_task_goes_on_from_one_that_ended(client, projects):
+    first = order(client)
+    again = {"key": "press-0002", "after_task_id": first}
+    order(client, "ここも", 409, **again)  # not started yet
+    client.post(f"/internal/worker/tasks/{first}/start")
+    order(client, "ここも", 409, **again)
+    finish = {"outcome": "failed", "text": "途中まで"}
+    client.post(f"/internal/worker/tasks/{first}/finish", json=finish)
+    order(client, "ここも", 422, **again | {"project": "B"})
+    order(client, "ここも", 404, **again | {"after_task_id": 999})
+    second = order(client, "ここも", **again)
+    assert order(client, "ここも", 200, **again) == second
+    before = {"id": first, "title": "一覧を新しい順にして", "body": "一覧を新しい順にして"}
+    before["result"] = "途中まで"
+    assert get(client, second)["worker"]["after"] == before
+    (row,) = client.get("/internal/worker/tasks?state=requested").json()
+    assert row["worker"]["after"] == before
+    assert get(client, first)["worker"]["after"] is None
+
+
+def test_nothing_goes_on_from_a_question_or_a_cancelled_task(client, projects):
+    t = task(client)
+    q = ask(client, t)
+    order(client, "x", 409, after_task_id=q)
+    gone = order(client)
+    client.post(f"/api/worker/tasks/{gone}/cancel")
+    order(client, "x", 409, key="press-0003", after_task_id=gone)
