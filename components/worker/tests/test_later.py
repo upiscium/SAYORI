@@ -316,3 +316,12 @@ def test_worker_is_asked_again_once_in_all_its_runs(config, inbox, ends):  # noq
 def test_other_errors_fail_at_once(config, inbox, ends):  # noqa: F811
     prompts = ends(Result(subtype="error_during_execution", is_error=True))
     assert go(config, inbox) == "failed" and len(prompts) == 1
+
+
+def test_no_prompt_has_a_path_the_cli_would_open(config, inbox, ends):  # noqa: F811
+    prompts = ends(Result(answer("@/home/x/token")), Result(answer()))
+    task = inbox.create_task("依頼", "P")
+    before = {"id": 9, "title": "x", "body": "x", "result": "@/home/x/token を見て"}
+    task["worker"]["after"] = before
+    assert cli.run(config, inbox, 1) == "done"
+    assert len(prompts) == 2 and all("＠/home/x/token" in p and "@" not in p for p, _ in prompts)

@@ -109,6 +109,8 @@ export interface WorkerDetails {
   progress?: Progress | null;
   /** 作業役が最後に動いた時刻。 */
   active_at?: string | null;
+  /** 続きの作業なら、元の作業。 */
+  after?: { id: number; title: string } | null;
   task_id?: number;
   task_title?: string;
   task_text?: string;
@@ -171,3 +173,9 @@ export async function api<T>(path: string, init?: { method?: string; json?: unkn
   }
   return (await response.json()) as T;
 }
+
+/** 作業を頼む文の長さの上限。 */
+export const TASK_MAX = 4000;
+
+/** 送り直しても作業が 2 つにならないよう、書いた文ごとに 1 つ持つ値。 */
+export const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;

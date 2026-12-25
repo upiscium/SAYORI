@@ -26,6 +26,7 @@ OPEN_ASK_STATES = ("needs_answer", "awaiting_go")
 # An ask the worker has not taken up yet: the task cannot be done while one is left.
 UNFINISHED_ASK_STATES = (*OPEN_ASK_STATES, "answered")
 ACTIVE_TASK_STATES = ("running", "waiting")
+ENDED_TASK_STATES = ("done", "failed")
 # How far apart and how far ahead a check may be, and how many a task has without asking.
 CHECK_MINUTES = (10, 7 * 24 * 60)
 MAX_CHECKS = 12
@@ -127,8 +128,13 @@ def projects(path: str) -> list[str]:
         return [r["name"] for r in conn.execute("SELECT name FROM worker_projects ORDER BY name")]
 
 
-def order_task(path: str, text: str, project: str, key: str) -> tuple[int, bool]:
-    """A task the human asks for on the screen. It waits for the worker's timer to take it."""
+def order_task(
+    path: str, text: str, project: str, key: str, after: int | None = None
+) -> tuple[int, bool]:
+    """A task the human asks for on the screen. It waits for the worker's timer to take it.
+
+    `after`: a task of the same project that has ended, whose change this one starts from.
+    """
     dedupe_key = "order:" + key
     with transaction(path) as conn:
         row = conn.execute("SELECT id FROM items WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
@@ -137,10 +143,18 @@ def order_task(path: str, text: str, project: str, key: str) -> tuple[int, bool]
         known = conn.execute("SELECT 1 FROM worker_projects WHERE name = ?", (project,)).fetchone()
         if known is None:
             raise Invalid("unknown project")
+        if after is not None:
+            _task(conn, after, ENDED_TASK_STATES)
+            before = conn.execute(
+                "SELECT project FROM worker_tasks WHERE item_id = ?", (after,)
+            ).fetchone()
+            if before["project"] != project:
+                raise Invalid("the task before is of another project")
         title = shown.title(text.splitlines()[0][:40])
         item_id = _insert_item(conn, "worker_task", "requested", title, text, dedupe_key, "manual")
         conn.execute(
-            "INSERT INTO worker_tasks (item_id, project) VALUES (?, ?)", (item_id, project)
+            "INSERT INTO worker_tasks (item_id, project, after_task_id) VALUES (?, ?, ?)",
+            (item_id, project, after),
         )
         _event(conn, item_id, "created", "human")
         return item_id, True

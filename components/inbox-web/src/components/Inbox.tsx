@@ -9,6 +9,8 @@ import {
   type BulkArchiveResult,
   type ItemList,
   type ItemSummary,
+  newKey,
+  TASK_MAX,
 } from "@/lib/api";
 import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
@@ -17,9 +19,6 @@ import styles from "./inbox.module.css";
 
 const REFRESH_MS = 60_000;
 const ASK_MAX = 2000;
-const TASK_MAX = 4000;
-
-const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 export function Inbox() {
   const router = useRouter();
@@ -159,6 +158,10 @@ export function Inbox() {
     // 取れなければ、頼む先を出さない（予定・タスク・家計簿は、今までどおり頼める）。
     api<string[]>("/worker/projects").then(setProjects, () => setProjects([]));
   }, []);
+  const writeAsk = (text: string) => {
+    setAskText(text);
+    setAskKey(newKey()); // 直した文は、別の頼みとして送る。
+  };
   const ask = () =>
     act(async () => {
       const text = askText.trim();
@@ -245,7 +248,7 @@ export function Inbox() {
                   className={styles.input}
                   value={askText}
                   maxLength={ASK_MAX}
-                  onChange={(event) => setAskText(event.target.value)}
+                  onChange={(event) => writeAsk(event.target.value)}
                   placeholder="例：来週火曜 15 時に歯医者"
                   enterKeyHint="send"
                 />
@@ -256,7 +259,7 @@ export function Inbox() {
                   rows={4}
                   value={askText}
                   maxLength={TASK_MAX}
-                  onChange={(event) => setAskText(event.target.value)}
+                  onChange={(event) => writeAsk(event.target.value)}
                   placeholder="例：一覧を新しい順にして"
                   aria-describedby="ask-note"
                 />

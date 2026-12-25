@@ -138,6 +138,22 @@ def get_item(path: str, item_id: int) -> dict[str, Any]:
     return item
 
 
+def _task_result(conn: sqlite3.Connection, task_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT body FROM events WHERE item_id = ? AND type = 'answered' ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return None if row is None else row["body"]
+
+
+def _task_before(conn: sqlite3.Connection, task_id: int | None) -> dict[str, Any] | None:
+    """The finished task this one goes on from."""
+    if task_id is None:
+        return None
+    row = conn.execute("SELECT id, title, body FROM items WHERE id = ?", (task_id,)).fetchone()
+    return dict(row) | {"result": _task_result(conn, task_id)}
+
+
 def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[str, Any]:
     """What an item of a worker kind has besides the columns of `items`."""
     if kind == "worker_task":
@@ -147,11 +163,6 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
             " JOIN worker_asks a ON a.item_id = i.id WHERE a.task_id = ? ORDER BY i.id",
             (item_id,),
         ).fetchall()
-        result = conn.execute(
-            "SELECT body FROM events WHERE item_id = ? AND type = 'answered'"
-            " ORDER BY id DESC LIMIT 1",
-            (item_id,),
-        ).fetchone()
         checks = conn.execute(
             "SELECT id, tool_use_id, due_at, what, done_when, command, state, updated_at"
             " FROM worker_checks WHERE task_id = ? ORDER BY id",
@@ -165,7 +176,8 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
             "project": row["project"],
             "session_id": row["session_id"],
             "asks": [dict(a) for a in asks],
-            "result": None if result is None else result["body"],
+            "after": _task_before(conn, row["after_task_id"]),
+            "result": _task_result(conn, item_id),
         }
     row = conn.execute(
         "SELECT a.*, t.project, t.session_id, i.title AS task_title, i.body AS task_text"

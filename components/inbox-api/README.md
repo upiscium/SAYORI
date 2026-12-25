@@ -157,7 +157,7 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/worker/tasks/{task_id}/active`：作業役が今動いた（`worker.active_at` に時刻だけを残す。`running` のときだけ）。
 - 作業の `progress`（一覧にも付く）：`preparing`（準備中）・`answer`（答えを待っている）・`check`（確認の時刻を待っている）・null。
 - `POST /internal/worker/tasks/{task_id}/start`：頼まれた作業を取る（`requested` → `running`）。`first` が true になるのは 1 回だけ。
-- `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、始まる前に取り消す（`closed`）。知らないプロジェクトは 422。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
+- `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、始まる前に取り消す（`closed`）。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えか、これから行う確認が残っていれば 409。`failed` は、残りを `closed` にする。
 - `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。

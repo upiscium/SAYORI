@@ -314,3 +314,22 @@ test("一覧を、作業だけに絞れる", async ({ page, request }) => {
   await expect(row(page, work)).toBeVisible();
   await expect(row(page, notice)).toBeHidden();
 });
+
+test("終わった作業の続きを頼める", async ({ page, request }) => {
+  await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
+  const text = uniqueTitle("一覧を直して");
+  const t = await task(request, text);
+  await page.goto(`/?item=${t}`);
+  await expect(page.getByText("作業場所を準備しています。")).toBeVisible();
+  await expect(page.getByLabel("続きを頼む")).toBeHidden();
+  await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "done", text: "直しました" });
+  await page.goto(`/?item=${t}`);
+  const more = uniqueTitle("ここも直して");
+  await page.getByLabel("続きを頼む").fill(more);
+  await page.getByRole("button", { name: "続きを頼む", exact: true }).click();
+  await expect(page.getByRole("heading", { name: more, level: 2 })).toBeVisible();
+  await expect(page).not.toHaveURL(new RegExp(`item=${t}$`));
+  await expect(page.getByText("受け付けました。1〜2 分で始まります。")).toBeVisible();
+  await page.getByRole("link", { name: text }).filter({ visible: true }).last().click();
+  await expect(page).toHaveURL(new RegExp(`item=${t}$`));
+});
