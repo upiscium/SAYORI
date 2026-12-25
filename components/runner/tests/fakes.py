@@ -77,6 +77,7 @@ class FakeInbox(_Fake):
         self.items: list[dict[str, Any]] = []
         self.fail_status: int | None = None  # answer every request with this status
         self.fail_comments: int | None = None  # answer only `comments` with this status
+        self.has_workers = True  # False: an inbox-api from before the workers
         super().__init__()
 
     def respond(self, record: dict[str, Any]) -> tuple[int, Any, dict[str, str]]:
@@ -121,6 +122,30 @@ class FakeInbox(_Fake):
             for item in self.items:
                 if item["id"] == item_id:
                     item["events"].append({"type": "comment", "actor": "sayori", "body": body})
+                    return 200, item, {}
+            return 404, {"detail": "not found"}, {}
+        if method == "GET" and path.startswith("/internal/worker/"):
+            if not self.has_workers:
+                return 404, {"detail": "Not Found"}, {}
+            kind = {"asks": "worker_ask", "tasks": "worker_task"}[urlsplit(path).path.split("/")[3]]
+            wanted = parse_qs(urlsplit(path).query)["state"][0]
+            states = {
+                "open": ("needs_answer", "awaiting_go"),
+                "active": ("queued", "running", "waiting"),
+            }.get(wanted, (wanted,))
+            # The real list has no events: they come with the single item only.
+            return (
+                200,
+                [
+                    {k: v for k, v in i.items() if k != "events"}
+                    for i in self.items
+                    if i["kind"] == kind and i["state"] in states
+                ],
+                {},
+            )
+        if method == "GET" and path.removeprefix("/internal/items/").isdigit():
+            for item in self.items:
+                if item["id"] == int(path.split("/")[3]):
                     return 200, item, {}
             return 404, {"detail": "not found"}, {}
         if method == "GET" and path.startswith("/internal/items/by-key/"):
