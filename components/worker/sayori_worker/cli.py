@@ -104,13 +104,16 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                     stat = workspace.commit(config, task_id)
                 except WorkspaceError as exc:
                     stat, out = None, session.Outcome("failed", f"{exc}\n\n---\n{out.text}")
-                before_id = workspace.carried(config, task_id)
-                if stat is not None and before_id is not None:
-                    out = session.Outcome(
-                        out.kind,
-                        f"作業 {before_id} の変更も含みます（前の Draft PR があれば、"
-                        f"merge するのはどちらか一方だけです）。\n\n{out.text}",
+                before = task["worker"].get("after")
+                if stat is not None and before:
+                    note = (
+                        f"作業 {before['id']} の変更は入っていません"
+                        "（重ねるものが無く、元のブランチから始めました）。"
+                        if workspace.carried(config, task_id) is None
+                        else f"作業 {before['id']} の変更も含みます"
+                        "（前の Draft PR があれば、merge するのはどちらか一方だけです）。"
                     )
+                    out = session.Outcome(out.kind, f"{note}\n\n{out.text}")
                 if stat is not None:
                     why = "確認が残っているため、GitHub には出しません。"
                     if kind == "done":

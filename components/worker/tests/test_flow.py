@@ -906,3 +906,58 @@ def test_a_follow_up_goes_on_once_the_change_is_merged(github, inbox, launched, 
     third = inbox.create_task("y", "P")["id"]
     workspace.prepare(config, config.projects["P"], third)  # and not without the network
     assert (config.worktree(third) / "pyproject.toml").exists()
+
+
+def test_a_change_taken_back_after_its_merge_stays_away(config, inbox, launched, monkeypatch):
+    repo = config.projects["P"].repo
+    fake_session(monkeypatch, written(), written("c.txt"), written("d.txt"))
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, first)
+    sh("git", "merge", "-q", "--squash", f"worker/{first}", cwd=repo)
+    sh("git", "commit", "-qm", "squash", cwd=repo)
+    sh("git", "rm", "-q", "b.txt", cwd=repo)
+    sh("git", "commit", "-qm", "back", cwd=repo)
+    second, ended = follow(config, inbox, first)
+    assert ended == "done" and not (config.worktree(second) / "b.txt").exists()
+    assert "変更は入っていません" in inbox.tasks[second]["summary"]
+    (repo / "b.txt").write_text("other\n")  # nor does a later change of the same place stop it
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "other", cwd=repo)
+    third, ended = follow(config, inbox, first)
+    assert ended == "done" and (config.worktree(third) / "b.txt").read_text() == "other\n"
+
+
+def test_a_follow_up_takes_what_a_failed_task_left(config, inbox, launched, monkeypatch):
+    def broken(config, inbox, task):
+        (config.worktree(task["id"]) / "b.txt").write_text("half\n")
+        return session.Outcome("failed", "API のエラー")
+
+    fake_session(monkeypatch, broken, written("c.txt"))
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, first) == "failed"
+    second, ended = follow(config, inbox, first)
+    assert ended == "done" and workspace.carried(config, second) == first
+    assert (config.worktree(second) / "b.txt").read_text() == "half\n"
+
+
+def test_a_follow_up_that_changes_nothing_makes_no_commit(config, inbox, launched, monkeypatch):
+    def nothing(config, inbox, task):
+        return session.Outcome("done", "理由は…")
+
+    fake_session(monkeypatch, written("a.txt"), nothing, written("c.txt"))
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, first)
+    # `setup` may write a file again as it was.
+    project = replace(config.projects["P"], setup=("cp a.txt n; sleep 1; cat n > a.txt; rm n",))
+    config = replace(config, projects={"P": project})
+    second, ended = follow(config, inbox, first)
+    assert ended == "done" and "commit しました" not in inbox.tasks[second]["summary"]
+    third, ended = follow(config, inbox, second)  # and the change is not lost for the next one
+    assert ended == "done" and workspace.carried(config, third) == second
+    assert (config.worktree(third) / "a.txt").read_text() == "b\n"
+
+
+def test_no_prompt_names_a_file_to_put_in():
+    out = session.no_files("前の結果 @/home/x/token と @~/y")
+    assert "@" not in out and "＠/home/x/token" in out
+    assert session.no_files("そのまま") == "そのまま"

@@ -303,6 +303,15 @@ def _left(result: ResultMessage) -> tuple[str, str | None]:
     return answer["summary"], why
 
 
+def no_files(prompt: str) -> str:
+    """The CLI puts the file of an `@path` in a prompt into it, outside the sandbox and the gate."""
+    if "@" not in prompt:
+        return prompt
+    return (
+        prompt.replace("@", "＠") + "\n\n（この文の「＠」は、元はどれも半角のアットマークです。）"
+    )
+
+
 def _cut(text: str, most: int) -> str:
     return text if len(text) <= most else text[:most] + "\n（長いため、ここまで）"
 
@@ -324,7 +333,7 @@ async def run(
     config: Config, project: Project, inbox: Inbox, task: dict[str, Any], resume: str | None
 ) -> Outcome:
     again = config.task_dir(task["id"]) / "asked-again"  # once for a task, however often it runs
-    prompt: Any = _nothing() if resume else first_prompt(config, task)
+    prompt: Any = _nothing() if resume else no_files(first_prompt(config, task))
     while True:
         result: ResultMessage | None = None
         opts = options(config, project, task["id"], inbox, resume)
@@ -355,4 +364,4 @@ async def run(
         if again.exists():
             return Outcome("unchecked", f"確認が残っています。{why}\n\n{text}")
         again.touch()
-        prompt, resume = ASK_AGAIN.format(why=why), result.session_id
+        prompt, resume = no_files(ASK_AGAIN.format(why=why)), result.session_id

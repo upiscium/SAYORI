@@ -96,11 +96,58 @@ def _refresh(project: Project) -> None:
         pass  # no network: what is here is what the task starts from
 
 
+def _on_top(project: Project, base: str, ref: str) -> str:
+    """The tree of `base` with the one commit of `ref`. Fails when it does not fit."""
+    return _repo_git(
+        project, "merge-tree", "--write-tree", f"--merge-base={ref}~1", base, ref
+    ).strip()
+
+
+def _merged(project: Project, base: str, ref: str) -> bool:
+    """Whether the change of `ref` was in the base at some point, as after a squash merge.
+
+    What the base took back or went on to change since then must not come again.
+    """
+    names = _repo_git(project, "diff", "--name-only", "--no-renames", "-z", f"{ref}~1", ref)
+    paths = [n for n in names.split("\0") if n]
+    since = _repo_git(
+        project,
+        "--literal-pathspecs",
+        "rev-list",
+        "--first-parent",
+        f"{ref}~1..{base}",
+        "--",
+        *paths,
+    )
+    for commit in since.split():
+        try:
+            tree = _on_top(project, commit, ref)
+        except WorkspaceError:
+            continue
+        if tree == _repo_git(project, "rev-parse", f"{commit}^{{tree}}").strip():
+            return True
+    return False
+
+
+def _keep_left(config: Config, project: Project, base: str, after: int) -> None:
+    """Commit what the task before left in its worktree: one that failed did not come to that."""
+    if not (config.task_dir(after) / "git-dir").exists() or not config.worktree(after).exists():
+        return
+    ref = f"refs/heads/{branch(after)}"
+    if not _repo_git(project, "for-each-ref", "--format=%(refname)", ref).strip():
+        return
+    if _repo_git(project, "rev-list", "--count", ref, f"^{base}").strip() != "0":
+        return
+    with lock(config, after) as free:
+        if free:
+            commit(config, after, unchanged_too=True)
+
+
 def _carry(project: Project, base: str, after: int) -> str | None:
     """The files of `base` with the change of the task before on top, as a git tree.
 
-    None when there is nothing to put on top. Only git's own data is written: nothing of that
-    change is on disk yet, and nothing of it runs.
+    None when there is nothing to put on top, or it was merged before. Only git's own data is
+    written: nothing of that change is on disk yet, and nothing of it runs.
     """
     ref = f"refs/heads/{branch(after)}"
     if not _repo_git(project, "for-each-ref", "--format=%(refname)", ref).strip():
@@ -114,14 +161,14 @@ def _carry(project: Project, base: str, after: int) -> str | None:
             "続きを始めていません。"
             "先に merge してから、新しい作業として頼んでください"
         )
+    if _merged(project, base, ref):
+        return None
     try:
-        tree = _repo_git(
-            project, "merge-tree", "--write-tree", f"--merge-base={ref}~1", base, ref
-        ).strip()
+        tree = _on_top(project, base, ref)
     except WorkspaceError:
         raise WorkspaceError(
             "前の作業の変更を、今の元のブランチに重ねられませんでした（同じ所が変わっていると起きます）。"
-            "前の変更を先に merge してから、新しい作業として頼んでください"
+            "前の変更を merge してから（済んでいればそのまま）、新しい作業として頼んでください"
         ) from None
     changed = _repo_git(project, "diff", "--name-only", "--no-renames", "-z", base, tree)
     names = [n for n in changed.split("\0") if n]
@@ -139,7 +186,7 @@ def _carried_file(config: Config, task_id: int) -> Path:
 def carried(config: Config, task_id: int) -> int | None:
     """The task whose change is in this worktree from the start, if any."""
     file = _carried_file(config, task_id)
-    return int(file.read_text(encoding="utf-8")) if file.exists() else None
+    return int(file.read_text(encoding="utf-8").split()[0]) if file.exists() else None
 
 
 def prepare(config: Config, project: Project, task_id: int, after: int | None = None) -> None:
@@ -150,7 +197,10 @@ def prepare(config: Config, project: Project, task_id: int, after: int | None = 
     """
     _refresh(project)
     base = _repo_git(project, "rev-parse", "--verify", f"{project.base}^{{commit}}").strip()
-    change = None if after is None else _carry(project, base, after)
+    change = None
+    if after is not None:
+        _keep_left(config, project, base, after)
+        change = _carry(project, base, after)
     tree = config.worktree(task_id)
     task = config.task_dir(task_id)
     tree.parent.mkdir(parents=True, exist_ok=True)
@@ -164,8 +214,12 @@ def prepare(config: Config, project: Project, task_id: int, after: int | None = 
         _run(["bash", "-c", command], tree, SETUP_TIMEOUT, os.environ | {"UV_LINK_MODE": "copy"})
     _refuse_shared(tree)
     if change is not None:
+        try:  # a file `setup` wrote again as it was is no change
+            git(config, task_id, "update-index", "-q", "--refresh")
+        except WorkspaceError:
+            pass  # there is a real one: the next step stops if it is in the way
         git(config, task_id, "read-tree", "-m", "-u", base, change)
-        _carried_file(config, task_id).write_text(str(after), encoding="utf-8")
+        _carried_file(config, task_id).write_text(f"{after} {change}", encoding="utf-8")
     write_test_script(config, project, task_id)
 
 
@@ -221,8 +275,10 @@ def _refuse_nested(config: Config, task_id: int) -> None:
         )
 
 
-def commit(config: Config, task_id: int) -> str | None:
+def commit(config: Config, task_id: int, unchanged_too: bool = False) -> str | None:
     """Commit what changed, on this host only. Returns the short stat, or None for no change.
+
+    Only the change of the task before, as it came, is no change either, but for `unchanged_too`.
 
     The message says nothing of the request: the branch may go to a public place later.
     """
@@ -236,6 +292,13 @@ def commit(config: Config, task_id: int) -> str | None:
         raise
     if not git(config, task_id, "diff", "--cached", "--name-only").strip():
         return None
+    file = _carried_file(config, task_id)
+    if not unchanged_too and file.exists():
+        if (
+            file.read_text(encoding="utf-8").split()[1]
+            == git(config, task_id, "write-tree").strip()
+        ):
+            return None
     message = f"作業 {task_id} の変更\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     git(config, task_id, "commit", "-q", "-m", message)
     return git(

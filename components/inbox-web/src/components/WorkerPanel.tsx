@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
 import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
@@ -89,7 +89,14 @@ function NextAsk({ id }: { id: number }) {
 function FollowUp({ item, busy, act }: Props) {
   const router = useRouter();
   const [text, setText] = useState("");
-  const [key] = useState(newKey);
+  const [key, setKey] = useState(newKey);
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   const send = async () => {
     let made = 0;
     const ok = await act(async () => {
@@ -100,7 +107,8 @@ function FollowUp({ item, busy, act }: Props) {
       made = id;
       return item;
     }, "受け付けました。");
-    if (ok) router.push(`/?item=${made}`);
+    // 送っている間に別の項目へ移っていたら、引き戻さない。
+    if (ok && here.current) router.push(`/?item=${made}`);
   };
   return (
     <form
@@ -118,7 +126,10 @@ function FollowUp({ item, busy, act }: Props) {
         rows={3}
         value={text}
         maxLength={TASK_MAX}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          setText(event.target.value);
+          setKey(newKey()); // 直した文は、別の頼みとして送る。
+        }}
         placeholder="例：ここも直して"
         aria-describedby="follow-up-note"
       />
