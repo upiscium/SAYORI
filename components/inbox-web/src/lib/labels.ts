@@ -1,4 +1,4 @@
-import type { EventType, ItemEvent, Kind, State } from "./api";
+import type { EventType, ItemEvent, Kind, State, WorkerCheck } from "./api";
 
 export const kindLabel: Record<Kind, string> = {
   notice: "知らせ",
@@ -24,13 +24,21 @@ export const stateLabel: Record<State, string> = {
   undo_requested: "取り消し中",
   undone: "取り消した",
   running: "作業中",
-  waiting: "答え待ち",
+  waiting: "待っている",
   answered: "答えた",
   resumed: "作業役に渡した",
 };
 
 /** 状態の表示。澪 が入れた項目は、出したのが 澪 なので言い方を変える。 */
-export function stateLabelOf(item: { state: State; source: string; kind?: Kind }): string {
+export function stateLabelOf(item: {
+  state: State;
+  source: string;
+  kind?: Kind;
+  check_late?: boolean;
+}): string {
+  if (item.check_late) {
+    return "確認が抜けています";
+  }
   if (item.source === "muse" && item.state === "sent") {
     return "澪 が出した（報告）";
   }
@@ -39,6 +47,12 @@ export function stateLabelOf(item: { state: State; source: string; kind?: Kind }
   }
   return stateLabel[item.state];
 }
+
+export const checkLabel: Record<WorkerCheck["state"], string> = {
+  scheduled: "予約",
+  resumed: "確かめた",
+  closed: "やめた",
+};
 
 export const sourceLabel: Record<string, string> = {
   gmail: "Gmail",

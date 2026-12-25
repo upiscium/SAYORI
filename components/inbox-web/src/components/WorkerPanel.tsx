@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { api, ApiError, type Item, type WorkerQuestion } from "@/lib/api";
-import { stateLabel } from "@/lib/labels";
+import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import styles from "./inbox.module.css";
 
@@ -52,19 +52,40 @@ export function WorkerPanel({ item, busy, act }: Props) {
 
 function Task({ item }: { item: Item }) {
   const asks = item.worker?.asks ?? [];
+  const checks = item.worker?.checks ?? [];
+  const next = checks.find((check) => check.state === "scheduled");
   const result = [...item.events].reverse().find((event) => event.type === "answered");
   return (
     <section className={styles.decide} aria-label="作業">
+      {item.worker?.check_late && (
+        <p className={styles.error} role="alert">
+          予約した確認が抜けています。作業役が続きを始めていないか、途中で止まっています。
+        </p>
+      )}
       {item.state === "running" && <p className={styles.waiting}>作業役が動いています。</p>}
       {item.state === "waiting" && (
         <p className={styles.waiting}>{asks.some((ask) => ask.state === "needs_answer" || ask.state === "awaiting_go")
             ? "下の質問の答えを待っています。"
+            : next
+              ? `${formatTime(next.due_at)} に続きを確かめます。`
             : "答えがそろいました。作業役が続きを始めるのを待っています（1〜2 分）。"}
         </p>
       )}
       {result?.body && <p className={styles.draftText}>{result.body}</p>}
       <h3 className={styles.sectionTitle}>頼んだこと（{item.worker?.project}）</h3>
       <p className={styles.draftText}>{item.body}</p>
+      {checks.length > 0 && (
+        <>
+          <h3 className={styles.sectionTitle}>時間を空けた確認</h3>
+          <ul className={styles.events}>
+            {checks.map((check) => (
+              <li key={check.id} className={styles.event}>
+                {formatTime(check.due_at)}：{check.what}（{checkLabel[check.state]}）
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {asks.length > 0 && (
         <>
           <h3 className={styles.sectionTitle}>質問と承認</h3>
@@ -161,6 +182,8 @@ function Questions({ item, busy, act }: Props) {
 }
 
 function Operation({ item, busy, act }: Props) {
+  // 後で確かめるコマンドの許可は、この作業の間、同じコマンドに効く。ほかの操作は 1 回だけ。
+  const repeats = item.worker?.tool?.split("__").pop() === "check_later";
   const [reason, setReason] = useState("");
   const answer = item.worker?.answer;
   return (
@@ -181,7 +204,7 @@ function Operation({ item, busy, act }: Props) {
         <div className={styles.actions}>
           <ConfirmButton
             label="許可する"
-            confirmLabel="この内容で 1 回だけ許可する"
+            confirmLabel={repeats ? "この作業の確認に許可する" : "この内容で 1 回だけ許可する"}
             tone="primary"
             disabled={busy || !item.worker?.shown}
             onConfirm={() => act(() => send(item, { allow: true }), "許可しました。")}

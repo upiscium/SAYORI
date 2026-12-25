@@ -21,6 +21,16 @@ _OTHERS = (
 
 
 COMMAND_FOLLOWS = "実行するコマンド（ここから最後まで全部）："
+CHECK_TOOL = "check_later"
+CHECK_REPEATS = (
+    "後で確かめるためのコマンド。許可すると、この作業の間は、確認の時刻のたびに、"
+    "同じコマンドがサンドボックスの外で動く（通信もできる）。読むだけのものかを見てください。"
+)
+
+
+def is_check(tool: str) -> bool:
+    """`check_later`, whatever server the worker has it from."""
+    return tool.rpartition("__")[2] == CHECK_TOOL
 
 
 def visible(text: str, keep: str = "") -> str:
@@ -41,12 +51,12 @@ def operation(tool: str, tool_input: dict[str, Any]) -> str:
     The command comes last, under a line that says so: whatever it holds, it cannot pass for a
     note of ours that follows it. The note goes on one line, in quotes.
     """
-    if tool != "Bash" or not isinstance(tool_input.get("command"), str):
+    if not (tool == "Bash" or is_check(tool)) or not isinstance(tool_input.get("command"), str):
         return visible(json.dumps(tool_input, ensure_ascii=False, indent=2))
     rest = dict(tool_input)
     command = rest.pop("command")
-    parts = []
-    if "description" in rest:
+    parts = [CHECK_REPEATS] if is_check(tool) else []
+    if tool == "Bash" and "description" in rest:
         note = json.dumps(rest.pop("description"), ensure_ascii=False)
         parts.append(f"作業役の説明（正しいとは限りません）：{note}")
     if rest:

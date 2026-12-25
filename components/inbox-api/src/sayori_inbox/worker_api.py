@@ -94,6 +94,16 @@ class AskIn(_In):
         return self
 
 
+class CheckIn(_In):
+    task_id: int = Field(ge=1, le=2**63 - 1)
+    tool_use_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,200}$")
+    after_minutes: int = Field(ge=worker.CHECK_MINUTES[0], le=worker.CHECK_MINUTES[1], strict=True)
+    what: Answer
+    done_when: Answer
+    # As it is: it must be the very text the human allowed.
+    command: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
 class AskAnswerIn(_In):
     """Either the answers to the questions, or whether the operation is allowed."""
 
@@ -191,3 +201,23 @@ def get_ask(request: Request, ask_id: int) -> dict[str, Any]:
 def resumed(request: Request, ask_id: int) -> dict[str, Any]:
     first = worker.mark_resumed(_path(request), ask_id)
     return {"first": first, "item": worker.get(_path(request), ask_id, "worker_ask")}
+
+
+@internal.post("/checks")
+def create_check(request: Request, body: CheckIn, response: Response) -> dict[str, Any]:
+    try:
+        check, created = worker.create_check(_path(request), **body.model_dump())
+    except worker.NeedsGo as exc:
+        raise HTTPException(403, str(exc)) from None
+    response.status_code = 201 if created else 200
+    return check
+
+
+@internal.get("/checks/due")
+def due_checks(request: Request) -> list[dict[str, Any]]:
+    return worker.due_checks(_path(request))
+
+
+@internal.post("/checks/{check_id}/resumed")
+def take_check(request: Request, check_id: int) -> dict[str, Any]:
+    return {"first": worker.take_check(_path(request), check_id)}

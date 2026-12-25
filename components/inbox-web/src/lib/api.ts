@@ -53,6 +53,8 @@ export interface ItemSummary {
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+  /** 作業役の作業で、予約した確認が抜けている。 */
+  check_late?: boolean;
 }
 
 export interface Draft {
@@ -85,10 +87,21 @@ export interface WorkerQuestion {
   options?: { label: string; description?: string; preview?: string }[];
 }
 
+/** 作業役が「後で確かめる」と予約したこと。 */
+export interface WorkerCheck {
+  id: number;
+  due_at: string;
+  what: string;
+  command: string | null;
+  state: "scheduled" | "resumed" | "closed";
+}
+
 /** 作業役の項目に付く値。作業には asks、質問・承認には tool から下が入る。 */
 export interface WorkerDetails {
   project: string;
   asks?: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
+  checks?: WorkerCheck[];
+  check_late?: boolean;
   task_id?: number;
   tool?: string;
   /** 許可を求めている操作の全文。見えない文字は、inbox-api が番号に直してある。 */

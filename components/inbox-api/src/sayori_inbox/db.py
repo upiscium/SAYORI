@@ -93,6 +93,19 @@ CREATE TABLE IF NOT EXISTS worker_asks (
     answered_via TEXT CHECK (answered_via IN ('browser', 'main'))
 );
 CREATE INDEX IF NOT EXISTS worker_asks_task ON worker_asks(task_id);
+CREATE TABLE IF NOT EXISTS worker_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES items(id),
+    tool_use_id TEXT NOT NULL UNIQUE,
+    due_at TEXT NOT NULL,
+    what TEXT NOT NULL,
+    done_when TEXT NOT NULL,
+    command TEXT,
+    state TEXT NOT NULL CHECK (state IN ('scheduled', 'resumed', 'closed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts
 BEGIN SELECT RAISE(ABORT, 'drafts is append-only'); END;

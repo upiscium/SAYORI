@@ -178,7 +178,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         <h2 className={styles.title}>{item.title}</h2>
         <p className={styles.meta}>
           <span className={styles.badge} data-state={item.state}>
-            {stateLabelOf(item)}
+            {stateLabelOf({ ...item, check_late: item.worker?.check_late })}
           </span>
           {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
           {item.source_ref?.startsWith("https://") && (
