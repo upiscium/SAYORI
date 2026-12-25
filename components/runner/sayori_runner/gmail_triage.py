@@ -8,7 +8,7 @@ checked field by field here and later written out as plain text only (never as m
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -161,11 +161,9 @@ def check(session: claude_cli.Session) -> Triage:
     truncated = answer.get("truncated")
     if not isinstance(threads, list) or not isinstance(truncated, bool):
         raise TriageError("bad shape")
-    if len(threads) > MAX_THREADS:
+    checked = merged([_thread(entry) for entry in threads])
+    if len(checked) > MAX_THREADS:
         raise TriageError("too many threads")
-    checked = tuple(_thread(entry) for entry in threads)
-    if len({thread.thread_id for thread in checked}) != len(checked):
-        raise TriageError("duplicate thread")
     return Triage(threads=checked, truncated=truncated, usage=session.usage)
 
 
@@ -196,6 +194,32 @@ def _thread(entry: Any) -> Thread:
         needs_reply=needs_reply,
         urgent=urgent,
     )
+
+
+def merged(threads: list[Thread]) -> tuple[Thread, ...]:
+    """One entry for each thread id: a model sometimes gives the same thread twice.
+
+    Nothing the owner should see is lost: the entry that asks more of them stays, a flag that
+    either has stays, and another subject under the same id (a wrongly copied id) is shown too.
+    """
+    kept: dict[str, Thread] = {}
+    for thread in threads:
+        before = kept.get(thread.thread_id)
+        if before is None:
+            kept[thread.thread_id] = thread
+            continue
+        first, second = sorted((before, thread), key=lambda t: CATEGORIES.index(t.category))
+        subject = first.subject
+        if second.category != "drop" and second.subject not in subject:
+            half = MAX_SUBJECT // 2 - 2
+            subject = f"{subject[:half]} ／ {second.subject[:half]}"
+        kept[thread.thread_id] = replace(
+            first,
+            subject=subject,
+            needs_reply=first.needs_reply or second.needs_reply,
+            urgent=first.urgent or second.urgent,
+        )
+    return tuple(kept.values())
 
 
 def default_extra_criteria(env: Mapping[str, str]) -> Path | None:
