@@ -176,8 +176,11 @@ export function Inbox() {
       return "受け付けました。";
     });
 
-  const items = list?.items ?? [];
-  const readCount = items.filter(
+  const [onlyWork, setOnlyWork] = useState(false);
+  const all = list?.items ?? [];
+  const items = onlyWork ? all.filter((item) => item.kind.startsWith("worker_")) : all;
+  // 「既読をすべて」は、絞り込みに関係なく全部に効くので、全部を数える。
+  const readCount = all.filter(
     (item) =>
       item.state === "read" ||
       item.state === "sent" ||
@@ -277,6 +280,16 @@ export function Inbox() {
         )}
 
         <div className={styles.toolbar}>
+          {!picking && (
+            <label className={styles.toggle}>
+              <input
+                type="checkbox"
+                checked={onlyWork}
+                onChange={(event) => setOnlyWork(event.target.checked)}
+              />
+              作業だけ
+            </label>
+          )}
           {showArchived ? (
             <button type="button" className={styles.linkButton} onClick={() => switchView(false)}>
               ← 受信箱へ
@@ -344,7 +357,11 @@ export function Inbox() {
         )}
         {list !== null && items.length === 0 && (
           <p className={styles.empty}>
-            {showArchived ? "アーカイブした項目はありません。" : "項目はありません。"}
+            {onlyWork
+              ? "作業はありません。"
+              : showArchived
+                ? "アーカイブした項目はありません。"
+                : "項目はありません。"}
           </p>
         )}
 

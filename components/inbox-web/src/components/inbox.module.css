@@ -535,3 +535,22 @@
   display: block;
   margin: 0.4rem 0 0;
 }
+
+/* 頼んだことの、始めの 3 行。 */
+.excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.toggle {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 0.9rem;
+  cursor: pointer;
+}

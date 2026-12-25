@@ -186,6 +186,12 @@ def start_task(request: Request, task_id: int) -> dict[str, Any]:
     return {"first": worker.start_task(_path(request), task_id)}
 
 
+@internal.post("/tasks/{task_id}/active")
+def note_active(request: Request, task_id: int) -> dict[str, Any]:
+    worker.note_active(_path(request), task_id)
+    return {"id": task_id}
+
+
 @internal.post("/tasks")
 def create_task(request: Request, body: TaskIn, response: Response) -> dict[str, Any]:
     task_id, created = worker.create_task(_path(request), body.text, body.project, body.dedupe_key)

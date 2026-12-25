@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { fetchItem, login, openItem, uniqueTitle, worker } from "./helpers";
+import { fetchItem, login, openItem, row, seedNotice, uniqueTitle, worker } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await login(page);
@@ -271,4 +271,46 @@ test("頼む先を選んで、画面から作業を頼める", async ({ page, re
   // 次の用件が作業にならないよう、頼む先は戻っている。
   await page.goto("/");
   await expect(page.getByLabel("頼む先")).toHaveValue("");
+});
+
+test("作業の様子が分かり、答えた後に次の質問へ移れる", async ({ page, request }) => {
+  const text = uniqueTitle("様子を見る");
+  const t = await task(request, text);
+  const badge = (label: string) =>
+    page.getByText(label, { exact: true }).filter({ visible: true }).first();
+  await openItem(page, text);
+  await expect(page.getByText("作業場所を準備しています。")).toBeVisible();
+  await expect(badge("準備中")).toBeVisible();
+  await worker(request, "PUT", `/tasks/${t}/session`, { session_id: `s-${t}` });
+  await worker(request, "POST", `/tasks/${t}/active`);
+  await page.goto(`/?item=${t}`);
+  await expect(page.getByText(/作業役が動いています（最後に動いたのは .+）。/)).toBeVisible();
+
+  const first = await ask(request, t, "Bash", { command: "a" });
+  const other = await task(request, uniqueTitle("別の作業"));
+  await ask(request, other, "Bash", { command: "b" });
+  await page.goto(`/?item=${t}`);
+  await expect(badge("答えを待っている")).toBeVisible();
+  await page.goto(`/?item=${first}`);
+  await expect(page.getByText(text).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /次の質問/ })).toBeHidden();
+  await page.getByRole("button", { name: "許可する", exact: true }).click();
+  await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
+  const next = page.getByRole("link", { name: /次の質問（あと \d+ 件）/ });
+  await expect(next).toBeVisible();
+  await next.click();
+  await expect(page).not.toHaveURL(new RegExp(`item=${first}$`));
+  await expect(page.getByRole("region", { name: "作業役の質問" })).toBeVisible();
+});
+
+test("一覧を、作業だけに絞れる", async ({ page, request }) => {
+  const work = uniqueTitle("絞り込みの作業");
+  const notice = uniqueTitle("絞り込みの知らせ");
+  await task(request, work);
+  await seedNotice(request, notice, "本文");
+  await page.goto("/");
+  await expect(row(page, notice)).toBeVisible();
+  await page.getByLabel("作業だけ").check();
+  await expect(row(page, work)).toBeVisible();
+  await expect(row(page, notice)).toBeHidden();
 });
