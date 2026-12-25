@@ -35,8 +35,11 @@ def questions(ask: dict[str, Any]) -> list[dict[str, Any]] | None:
     else:
         head = f"[q:{ask['id']}-1]{where}次の操作を許可しますか（{worker['tool']}）"
         text = f"{head}\n\n{worker['shown']}"
+        once = "この内容で 1 回だけ実行する"
+        if worker["tool"].endswith("__check_later") and "command" in worker["input"]:
+            once = "この作業の確認のたびに、同じ内容で動かす"
         options = [
-            {"label": ALLOW, "description": "この内容で 1 回だけ実行する"},
+            {"label": ALLOW, "description": once},
             {"label": REFUSE, "description": "実行させない（自由に書くと、却下の理由になる）"},
         ]
         shown = [{"question": text, "header": "許可", "multiSelect": False, "options": options}]

@@ -1,4 +1,4 @@
-"""sayori-worker: put a task in, run it, and take up the answers (every minute)."""
+"""sayori-worker: put a task in, run it, and take up answers and due checks (every minute)."""
 
 import argparse
 import asyncio
@@ -86,12 +86,17 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                 workspace.prepare(config, project, task_id)
             session.clean_environment()
             out = asyncio.run(session.run(config, project, inbox, task, resume))
-            if out.kind == "done":
-                stat = workspace.commit(config, task_id)
+            if out.kind in ("done", "unchecked"):
+                kind = "done" if out.kind == "done" else "failed"
+                out = session.Outcome(kind, out.text)
+                try:
+                    stat = workspace.commit(config, task_id)
+                except WorkspaceError as exc:
+                    stat, out = None, session.Outcome("failed", f"{exc}\n\n---\n{out.text}")
                 if stat is not None:
                     where = workspace.branch(task_id)
                     out = session.Outcome(
-                        "done",
+                        kind,
                         f"{out.text}\n\n---\n手元のブランチ {where} に commit しました"
                         f"（push はしていません）。\n\n{stat}",
                     )
@@ -106,8 +111,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
         try:
             _finish(inbox, task_id, out)
         except Conflict:
-            text = "答えを渡していない質問が残ったまま終わりました。"
-            _finish(inbox, task_id, session.Outcome("failed", text))
+            text = "待っている質問か確認が残ったまま終わりました。"
+            _finish(inbox, task_id, session.Outcome("failed", f"{text}\n\n---\n{out.text}"))
             return "failed"
         return out.kind
 
@@ -161,6 +166,23 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
                 now = _find(inbox.active_tasks(), task["id"])
                 if now is not None and _lost(now):
                     inbox.finish(task["id"], "failed", "作業役が途中で居なくなりました。")
+    # Last: an inbox without checks must not keep the rest from being done.
+    for check in inbox.due_checks():
+        task = _find(inbox.active_tasks(), check["task_id"])
+        if task is None:
+            continue
+        if task["worker"]["project"] not in config.projects:
+            inbox.finish(task["id"], "failed", "プロジェクトが設定から無くなっています。")
+            continue
+        with workspace.lock(config, task["id"]) as free:
+            try:
+                took = free and inbox.take_check(check["id"])
+            except InboxError as exc:  # the others still have their time
+                print(f"sayori-worker: check {check['id']}: {exc}", file=sys.stderr)
+                continue
+        if took:
+            launch(config, inbox, task["worker"]["project"], task["id"])
+            started.append(task["id"])
     return started
 
 
@@ -178,7 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     new = commands.add_parser("dispatch", help="作業を 1 つ始める（依頼文は標準入力）")
     new.add_argument("project")
     commands.add_parser("run", help="1 回分を動かす（内部用）").add_argument("task", type=int)
-    commands.add_parser("tick", help="答えの入った作業を再開する（1 分ごと）")
+    commands.add_parser(
+        "tick", help="答えの入った作業と、確認の時刻の来た作業を再開する（1 分ごと）"
+    )
     commands.add_parser("mcp", help="メインの道具（MCP、標準入出力）")
     args = parser.parse_args(argv)
     try:
