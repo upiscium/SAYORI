@@ -27,6 +27,8 @@ CHECK_REPEATS = (
     "同じコマンドがサンドボックスの外で動く（通信もできる）。読むだけのものかを見てください。"
 )
 
+CHECK_MORE = "この作業の確認が上限の回数に達しました。あと 1 回、次の予約を許しますか。"
+
 
 def is_check(tool: str) -> bool:
     """`check_later`, whatever server the worker has it from."""
@@ -52,7 +54,8 @@ def operation(tool: str, tool_input: dict[str, Any]) -> str:
     note of ours that follows it. The note goes on one line, in quotes.
     """
     if not (tool == "Bash" or is_check(tool)) or not isinstance(tool_input.get("command"), str):
-        return visible(json.dumps(tool_input, ensure_ascii=False, indent=2))
+        note = f"{CHECK_MORE}\n" if is_check(tool) else ""
+        return note + visible(json.dumps(tool_input, ensure_ascii=False, indent=2))
     rest = dict(tool_input)
     command = rest.pop("command")
     parts = [CHECK_REPEATS] if is_check(tool) else []

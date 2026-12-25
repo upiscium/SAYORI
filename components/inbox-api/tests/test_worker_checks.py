@@ -170,6 +170,12 @@ def test_the_command_is_shown_last_with_what_a_go_means(client):
     assert "見る\\nだけ" in shown
 
 
+def test_a_check_past_the_limit_says_so(client):
+    i = ask(client, task(client), tool=TOOL, input={"what": "CI"})
+    shown = get(client, i)["worker"]["shown"]
+    assert shown.startswith("この作業の確認が上限の回数に達しました。") and '"CI"' in shown
+
+
 def test_checks_need_the_internal_key(db_path, clock):
     anon = TestClient(create_app(db_path, clock=clock), headers=BROWSER)
     assert anon.post("/internal/worker/checks", json={}).status_code == 401
