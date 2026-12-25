@@ -13,6 +13,7 @@ MAX_INPUT = 200_000  # characters
 MAX_DEPTH = 50
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+ProjectName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 Answer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 
@@ -52,8 +53,18 @@ class _In(BaseModel):
 class TaskIn(_In):
     text: Text
     # The name of a project, not a path: where it is on the host is the worker's own setting.
-    project: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    project: ProjectName
     dedupe_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+
+
+class OrderIn(_In):
+    text: Answer
+    project: ProjectName
+    key: str = Field(pattern=r"^[A-Za-z0-9._:-]{8,100}$")  # one for one press of the button
+
+
+class ProjectsIn(_In):
+    names: list[ProjectName] = Field(max_length=100)
 
 
 class SessionIn(_In):
@@ -143,6 +154,38 @@ def main_answer(request: Request, ask_id: int, body: AskAnswerIn) -> dict[str, A
     return _answer(request, ask_id, body, "main")
 
 
+@browser.get("/projects")
+def list_projects(request: Request) -> list[str]:
+    return worker.projects(_path(request))
+
+
+@browser.post("/tasks")
+def order_task(request: Request, body: OrderIn, response: Response) -> dict[str, Any]:
+    try:
+        task_id, created = worker.order_task(_path(request), body.text, body.project, body.key)
+    except worker.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
+    response.status_code = 201 if created else 200
+    return worker.get(_path(request), task_id, "worker_task")
+
+
+@browser.post("/tasks/{task_id}/cancel")
+def cancel_task(request: Request, task_id: int) -> dict[str, Any]:
+    worker.cancel_task(_path(request), task_id)
+    return worker.get(_path(request), task_id, "worker_task")
+
+
+@internal.put("/projects")
+def set_projects(request: Request, body: ProjectsIn) -> list[str]:
+    worker.set_projects(_path(request), list(dict.fromkeys(body.names)))
+    return worker.projects(_path(request))
+
+
+@internal.post("/tasks/{task_id}/start")
+def start_task(request: Request, task_id: int) -> dict[str, Any]:
+    return {"first": worker.start_task(_path(request), task_id)}
+
+
 @internal.post("/tasks")
 def create_task(request: Request, body: TaskIn, response: Response) -> dict[str, Any]:
     task_id, created = worker.create_task(_path(request), body.text, body.project, body.dedupe_key)
@@ -152,7 +195,7 @@ def create_task(request: Request, body: TaskIn, response: Response) -> dict[str,
 
 @internal.get("/tasks")
 def list_tasks(
-    request: Request, state: Literal["active", "done", "failed"] = "active"
+    request: Request, state: Literal["requested", "active", "done", "failed"] = "active"
 ) -> list[dict[str, Any]]:
     states = worker.ACTIVE_TASK_STATES if state == "active" else (state,)
     return worker.list_items(_path(request), "worker_task", states)

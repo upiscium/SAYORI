@@ -32,7 +32,7 @@ async function send(item: Item, answer: Answer): Promise<Item> {
 
 /** 作業役の作業と、作業役が止まった所の質問・承認。 */
 export function WorkerPanel({ item, busy, act }: Props) {
-  if (item.kind === "worker_task") return <Task item={item} />;
+  if (item.kind === "worker_task") return <Task item={item} busy={busy} act={act} />;
   return (
     <section className={styles.decide} aria-label="作業役の質問">
       <p className={styles.meta}>
@@ -51,7 +51,7 @@ export function WorkerPanel({ item, busy, act }: Props) {
   );
 }
 
-function Task({ item }: { item: Item }) {
+function Task({ item, busy, act }: Props) {
   const asks = item.worker?.asks ?? [];
   const checks = item.worker?.checks ?? [];
   const next = checks.find((check) => check.state === "scheduled");
@@ -63,6 +63,26 @@ function Task({ item }: { item: Item }) {
           予約した確認が抜けています。作業役が続きを始めていないか、途中で止まっています。
         </p>
       )}
+      {item.state === "requested" && (
+        <>
+          <p className={styles.waiting}>受け付けました。1〜2 分で始まります。</p>
+          <div className={styles.actions}>
+            <ConfirmButton
+              label="頼むのをやめる"
+              confirmLabel="始まる前に取り消す"
+              tone="danger"
+              disabled={busy}
+              onConfirm={() =>
+                act(async () => {
+                  await api(`/worker/tasks/${item.id}/cancel`, { method: "POST" });
+                  return api<Item>(`/items/${item.id}`);
+                }, "取り消しました。")
+              }
+            />
+          </div>
+        </>
+      )}
+      {item.state === "closed" && <p className={styles.waiting}>始まる前に取り消しました。</p>}
       {item.state === "running" && <p className={styles.waiting}>作業役が動いています。</p>}
       {item.state === "waiting" && (
         <p className={styles.waiting}>{asks.some((ask) => ask.state === "needs_answer" || ask.state === "awaiting_go")

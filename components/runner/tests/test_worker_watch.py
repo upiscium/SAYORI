@@ -94,6 +94,15 @@ class WorkerWatchTest(RunnerTestCase):
         self.task("running", ago(minutes=1))
         self.assertEqual(self.watch(), [])
 
+    def test_an_ordered_task_that_does_not_start_is_told_once(self) -> None:
+        task = self.task("requested", ago(minutes=4))
+        task["created_at"] = ago(minutes=4)
+        self.assertEqual(self.watch(), [])
+        task["created_at"] = ago(minutes=5)
+        text = "頼んだ作業が始まっていません"
+        self.assertEqual(self.watch(), [(TITLE, text, self.link(task))])
+        self.assertEqual(self.watch(), [])
+
     def test_a_missed_check_is_told_once_for_each_check(self) -> None:
         task = self.task("waiting", ago(hours=1), checks=[{"id": 7}], check_late=True)
         text = "予約した確認が抜けています"

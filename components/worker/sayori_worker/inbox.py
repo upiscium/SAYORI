@@ -72,8 +72,19 @@ class Inbox:
     def active_tasks(self) -> list[dict[str, Any]]:
         return self.tasks("active")
 
+    def requested(self) -> list[dict[str, Any]]:
+        """Ordered on the screen, and not started yet."""
+        return self.tasks("requested")
+
     def tasks(self, state: str) -> list[dict[str, Any]]:
         return self._call("GET", f"/tasks?state={state}")
+
+    def set_projects(self, names: list[str]) -> None:
+        self._call("PUT", "/projects", {"names": names})
+
+    def start(self, task_id: int) -> bool:
+        """Take a task ordered on the screen. False when it was taken before."""
+        return bool(self._call("POST", f"/tasks/{task_id}/start")["first"])
 
     def set_session(self, task_id: int, session_id: str) -> None:
         self._call("PUT", f"/tasks/{task_id}/session", {"session_id": session_id})

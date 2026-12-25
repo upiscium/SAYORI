@@ -35,6 +35,17 @@ class FakeInbox:
         }
         return self.tasks[i]
 
+    def set_projects(self, names):
+        self.projects = names
+
+    def requested(self):
+        return [t for t in self.tasks.values() if t["state"] == "requested"]
+
+    def start(self, task_id):
+        first = self.tasks[task_id]["state"] == "requested"
+        self.tasks[task_id]["state"] = "running"
+        return first
+
     def active_tasks(self):
         return [t for t in self.tasks.values() if t["state"] in ("running", "waiting")]
 
@@ -732,3 +743,42 @@ def test_odd_file_names_do_not_lose_the_report(github, inbox, launched, monkeypa
     assert cli.run(config, inbox, i) == "stopped"
     files = inbox.asks[f"publish-{i}"]["worker"]["input"]["files"]
     assert "日本.txt" in files and "120000 link" in files
+
+
+def test_an_order_from_the_screen_starts_once(config, inbox, launched, monkeypatch):
+    i, gone = (inbox.create_task("x", p)["id"] for p in ("P", "Q"))
+    for n in (i, gone):
+        inbox.tasks[n]["state"] = "requested"
+    assert cli.run(config, inbox, i) == "not running"
+    assert cli.tick(config, inbox) == [i]
+    assert cli.tick(config, inbox) == []
+    assert launched == [i] and inbox.projects == ["P"]
+    assert inbox.tasks[gone]["state"] == "failed"
+
+
+def test_an_inbox_without_orders_does_not_stop_the_rest(config, inbox, launched, monkeypatch):
+    def missing(*_):
+        raise InboxError("404")
+
+    monkeypatch.setattr(inbox, "set_projects", missing)
+    i = inbox.create_task("x", "P")["id"]
+    inbox.check(i, "c", {"after_minutes": 10, "what": "x", "done_when": "y"})
+    inbox.checks["c"]["due_at"] = datetime.now(UTC).isoformat()
+    assert cli.tick(config, inbox) == [i]
+
+
+@pytest.mark.parametrize(("source", "noted"), [("manual", True), ("sayori", False)])
+def test_the_worker_is_told_who_wrote_the_order(config, inbox, monkeypatch, source, noted):
+    seen = []
+
+    async def query(prompt, options):
+        seen.append(prompt)
+        return
+        yield
+
+    monkeypatch.setattr(session, "query", query)
+    task = inbox.create_task("並びを直して", "P") | {"source": source}
+    workspace.prepare(config, config.projects["P"], task["id"])
+    asyncio.run(session.run(config, config.projects["P"], inbox, task, None))
+    assert seen[0].endswith("並びを直して")
+    assert seen[0].startswith(session.ORDERED) is noted

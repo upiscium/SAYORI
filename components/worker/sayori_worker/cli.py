@@ -154,6 +154,24 @@ def _lost(task: dict[str, Any]) -> bool:
     return task["state"] == "running" and _age(task["updated_at"]) > LOST_AFTER_SECONDS
 
 
+def _take_orders(config: Config, inbox: Inbox) -> list[int]:
+    """Start what the owner ordered on the inbox screen, and say what can be ordered."""
+    started = []
+    try:
+        inbox.set_projects(sorted(config.projects))
+        for task in inbox.requested():
+            if not inbox.start(task["id"]):
+                continue
+            if task["worker"]["project"] not in config.projects:
+                inbox.finish(task["id"], "failed", "プロジェクトが設定から無くなっています。")
+                continue
+            launch(config, inbox, task["worker"]["project"], task["id"])
+            started.append(task["id"])
+    except InboxError as exc:  # the checks still have their time
+        print(f"sayori-worker: orders: {exc}", file=sys.stderr)
+    return started
+
+
 def tick(config: Config, inbox: Inbox) -> list[int]:
     """Take up the answers and look for lost workers. Returns the tasks it started."""
     ready = {ask["worker"]["task_id"] for ask in inbox.answered()}
@@ -196,6 +214,7 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
     for task in again:  # with the lock let go: the run takes it
         launch(config, inbox, task["worker"]["project"], task["id"])
         started.append(task["id"])
+    started += _take_orders(config, inbox)
     # Last: an inbox without checks must not keep the rest from being done.
     for check in inbox.due_checks():
         task = _find(inbox.active_tasks(), check["task_id"])

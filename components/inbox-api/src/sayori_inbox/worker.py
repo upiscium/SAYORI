@@ -36,13 +36,19 @@ def _marks(values: tuple[str, ...]) -> str:
 
 
 def _insert_item(
-    conn: sqlite3.Connection, kind: str, state: str, title: str, body: str, key: str | None
+    conn: sqlite3.Connection,
+    kind: str,
+    state: str,
+    title: str,
+    body: str,
+    key: str | None,
+    source: str = "sayori",
 ) -> int:
     ts = now()
     cur = conn.execute(
         "INSERT INTO items (kind, state, title, source, body, dedupe_key, created_at, updated_at)"
-        " VALUES (?, ?, ?, 'sayori', ?, ?, ?, ?)",
-        (kind, state, title, body, key, ts, ts),
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (kind, state, title, source, body, key, ts, ts),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
@@ -107,6 +113,55 @@ def create_task(path: str, text: str, project: str, key: str | None) -> tuple[in
         )
         _event(conn, item_id, "created", "sayori")
         return item_id, True
+
+
+def set_projects(path: str, names: list[str]) -> None:
+    """The projects the worker has: what the human can choose from on the screen."""
+    with transaction(path) as conn:
+        conn.execute("DELETE FROM worker_projects")
+        conn.executemany("INSERT INTO worker_projects (name) VALUES (?)", [(n,) for n in names])
+
+
+def projects(path: str) -> list[str]:
+    with closing(_connect(path)) as conn:
+        return [r["name"] for r in conn.execute("SELECT name FROM worker_projects ORDER BY name")]
+
+
+def order_task(path: str, text: str, project: str, key: str) -> tuple[int, bool]:
+    """A task the human asks for on the screen. It waits for the worker's timer to take it."""
+    dedupe_key = "order:" + key
+    with transaction(path) as conn:
+        row = conn.execute("SELECT id FROM items WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
+        if row is not None:
+            return row["id"], False
+        known = conn.execute("SELECT 1 FROM worker_projects WHERE name = ?", (project,)).fetchone()
+        if known is None:
+            raise Invalid("unknown project")
+        title = shown.title(text.splitlines()[0][:40])
+        item_id = _insert_item(conn, "worker_task", "requested", title, text, dedupe_key, "manual")
+        conn.execute(
+            "INSERT INTO worker_tasks (item_id, project) VALUES (?, ?)", (item_id, project)
+        )
+        _event(conn, item_id, "created", "human")
+        return item_id, True
+
+
+def start_task(path: str, task_id: int) -> bool:
+    """The worker takes an ordered task. True only for the call that did it, so it runs once."""
+    with transaction(path) as conn:
+        item = _task(conn, task_id, ("requested", *ACTIVE_TASK_STATES))
+        if item["state"] != "requested":
+            return False
+        _set_state(conn, task_id, "running")
+        return True
+
+
+def cancel_task(path: str, task_id: int) -> None:
+    """Only before it starts: a worker that runs would go on, and end a closed task."""
+    with transaction(path) as conn:
+        _task(conn, task_id, ("requested",))
+        _set_state(conn, task_id, "closed")
+        _event(conn, task_id, "closed", "human")
 
 
 def set_session(path: str, task_id: int, session_id: str) -> None:

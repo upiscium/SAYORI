@@ -25,6 +25,8 @@ STUCK_MARK = "sayori-worker-stuck-told"
 ASK_TEXT = {"needs_answer": "聞いています", "awaiting_go": "許可を待っています"}
 END_TEXT = {"done": "済みました", "failed": "できませんでした"}
 LATE_TEXT = "予約した確認が抜けています"
+START_MARK = "sayori-worker-start-told"
+START_TEXT = "頼んだ作業が始まっていません"
 STUCK_TEXT = "答えた後、作業役が続きを始めていません"
 
 
@@ -76,6 +78,10 @@ def watch(ctx: Context, now: datetime) -> int:
         if _age(ask, "updated_at", now) >= STUCK:
             told(ask, ask["id"], ask["worker"]["task_title"], STUCK_TEXT, STUCK_MARK)
 
+    def requested(task: dict[str, Any]) -> None:
+        if _age(task, "created_at", now) >= STUCK:
+            told(task, task["id"], task["title"], START_TEXT, START_MARK)
+
     def active(task: dict[str, Any]) -> None:
         if task["worker"].get("check_late"):
             # Once for each check, so by the last one the task has.
@@ -88,6 +94,7 @@ def watch(ctx: Context, now: datetime) -> int:
 
     each("asks?state=open", open_ask)
     each("asks?state=answered", answered)
+    each("tasks?state=requested", requested)
     each("tasks?state=active", active)
     each("tasks?state=failed", ended)
     each("tasks?state=done", ended)

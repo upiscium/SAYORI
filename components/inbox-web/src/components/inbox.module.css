@@ -492,7 +492,8 @@
   align-items: center;
 }
 
-.askLine .input {
+.askLine .input,
+.askLine .textarea {
   flex: 1;
   min-width: 0;
 }

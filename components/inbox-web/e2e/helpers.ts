@@ -105,7 +105,7 @@ export async function deliverResult(
 /** 作業役として、`/internal/worker/*` を呼ぶ。 */
 export async function worker(
   request: APIRequestContext,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   path: string,
   data?: Record<string, unknown>,
 ) {

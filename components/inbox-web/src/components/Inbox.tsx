@@ -16,6 +16,10 @@ import { ItemDetail } from "./ItemDetail";
 import styles from "./inbox.module.css";
 
 const REFRESH_MS = 60_000;
+const ASK_MAX = 2000;
+const TASK_MAX = 4000;
+
+const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 export function Inbox() {
   const router = useRouter();
@@ -146,10 +150,28 @@ export function Inbox() {
 
   // 頼む：書いた用件が 1 つの項目になり、結果は同じ項目に返る。
   const [askText, setAskText] = useState("");
+  // 頼む先：空なら予定・タスク・家計簿。プロジェクトの名前なら、作業役の作業になる。
+  const [projects, setProjects] = useState<string[]>([]);
+  const [askTo, setAskTo] = useState("");
+  // 送り直しても作業が 2 つにならないよう、書いた文ごとに 1 つ持つ。
+  const [askKey, setAskKey] = useState(newKey);
+  useEffect(() => {
+    // 取れなければ、頼む先を出さない（予定・タスク・家計簿は、今までどおり頼める）。
+    api<string[]>("/worker/projects").then(setProjects, () => setProjects([]));
+  }, []);
   const ask = () =>
     act(async () => {
-      const made = await api<ItemSummary>("/requests", { method: "POST", json: { text: askText.trim() } });
+      const text = askText.trim();
+      const made =
+        askTo === ""
+          ? await api<ItemSummary>("/requests", { method: "POST", json: { text } })
+          : await api<ItemSummary>("/worker/tasks", {
+              method: "POST",
+              json: { text, project: askTo, key: askKey },
+            });
       setAskText("");
+      setAskTo(""); // 次の用件が、作業にならないように戻す。
+      setAskKey(newKey());
       router.push(href(made.id, false));
       return "受け付けました。";
     });
@@ -190,29 +212,67 @@ export function Inbox() {
               if (askText.trim() !== "" && !busy) void ask();
             }}
           >
+            {projects.length > 0 && (
+              <>
+                <label htmlFor="ask-to" className={styles.label}>
+                  頼む先
+                </label>
+                <select
+                  id="ask-to"
+                  className={styles.input}
+                  value={askTo}
+                  onChange={(event) => setAskTo(event.target.value)}
+                >
+                  <option value="">予定・タスク・家計簿</option>
+                  {projects.map((name) => (
+                    <option key={name} value={name}>
+                      作業：{name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <label htmlFor="ask" className={styles.label}>
               頼む
             </label>
             <span className={styles.askLine}>
-              <input
-                id="ask"
-                className={styles.input}
-                value={askText}
-                maxLength={2000}
-                onChange={(event) => setAskText(event.target.value)}
-                placeholder="例：来週火曜 15 時に歯医者"
-                enterKeyHint="send"
-              />
+              {askTo === "" ? (
+                <input
+                  id="ask"
+                  className={styles.input}
+                  value={askText}
+                  maxLength={ASK_MAX}
+                  onChange={(event) => setAskText(event.target.value)}
+                  placeholder="例：来週火曜 15 時に歯医者"
+                  enterKeyHint="send"
+                />
+              ) : (
+                <textarea
+                  id="ask"
+                  className={styles.textarea}
+                  rows={4}
+                  value={askText}
+                  maxLength={TASK_MAX}
+                  onChange={(event) => setAskText(event.target.value)}
+                  placeholder="例：一覧を新しい順にして"
+                  aria-describedby="ask-note"
+                />
+              )}
               <button
                 type="submit"
                 className={styles.button}
                 data-tone="primary"
                 data-size="small"
-                disabled={busy || askText.trim() === ""}
+                disabled={busy || askText.trim() === "" || (askTo === "" && askText.length > ASK_MAX)}
               >
                 頼む
               </button>
             </span>
+            {askTo !== "" && (
+              <p id="ask-note" className={styles.meta}>
+                1 行目は題になり、スマホの通知に出ます。
+              </p>
+            )}
           </form>
         )}
 

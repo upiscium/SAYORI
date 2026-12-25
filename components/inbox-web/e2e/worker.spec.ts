@@ -249,3 +249,26 @@ test("許可を求める操作は、Markdown として解釈しない", async ({
   await page.goto(`/?item=${id}`);
   await expect(page.locator("pre").filter({ hasText: command })).toBeVisible();
 });
+
+test("頼む先を選んで、画面から作業を頼める", async ({ page, request }) => {
+  await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
+  await page.goto("/");
+  const title = uniqueTitle("並びを新しい順にして");
+  await page.getByLabel("頼む先").selectOption({ label: "作業：SAYORI" });
+  await page.getByLabel("頼む", { exact: true }).fill(`${title}\n一覧だけ`);
+  await page.getByRole("button", { name: "頼む", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
+  await expect(page.getByText("受け付けました。1〜2 分で始まります。")).toBeVisible();
+  const id = Number(new URL(page.url()).searchParams.get("item"));
+  const item = await fetchItem(page, id);
+  expect([item.kind, item.state, item.body]).toEqual(["worker_task", "requested", `${title}\n一覧だけ`]);
+
+  await page.getByRole("button", { name: "頼むのをやめる" }).click();
+  await page.getByRole("button", { name: "始まる前に取り消す" }).click();
+  await expect(page.getByText("始まる前に取り消しました。")).toBeVisible();
+  expect((await fetchItem(page, id)).state).toBe("closed");
+
+  // 次の用件が作業にならないよう、頼む先は戻っている。
+  await page.goto("/");
+  await expect(page.getByLabel("頼む先")).toHaveValue("");
+});
