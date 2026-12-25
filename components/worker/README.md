@@ -69,3 +69,35 @@ setup = ["cd components/inbox-api && uv sync --locked -q"]   # 作業役の起�
 api = "cd components/inbox-api && exec uv run --no-sync pytest -q"
 runner = "cd components/runner && exec python3 -m unittest discover -s tests -t ."
 ```
+
+## 再開役を動かす
+
+`tick` は、利用者の systemd の timer で 1 分ごとに動かす。`~/.config/systemd/user/` に次の 2 つを置き、`systemctl --user daemon-reload` の後、`systemctl --user enable --now sayori-worker.timer` で始める。
+
+`sayori-worker.service`：`PATH` には、`launcher` が使うコマンド（上の例なら `systemd-run` と `nix`）のある場所が要る。`ConditionPathExists` は受信箱の鍵のファイルで、無い回は飛ばす。
+
+```ini
+[Unit]
+Description=sayori-worker tick
+ConditionPathExists=%h/.config/sayori/inbox-token
+
+[Service]
+Type=oneshot
+Environment=PATH=<launcher のコマンドのある場所>
+ExecStart=<python> -m sayori_worker tick
+```
+
+`sayori-worker.timer`：`OnUnitInactiveSec` は使わない。`ConditionPathExists` で飛ばされた回の後、次の回が予約されず、鍵を置いた後も動かないおそれがある。
+
+```ini
+[Unit]
+Description=sayori-worker tick を 1 分ごとに動かす
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+
+[Install]
+WantedBy=timers.target
+```
+
+再開を止めるときは `systemctl --user disable --now sayori-worker.timer`（動いている作業役は止まらない）。
