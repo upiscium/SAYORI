@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
     project TEXT NOT NULL,
     session_id TEXT
 );
+CREATE TABLE IF NOT EXISTS worker_projects (
+    name TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS worker_asks (
     item_id INTEGER PRIMARY KEY REFERENCES items(id),
     task_id INTEGER NOT NULL REFERENCES items(id),

@@ -323,7 +323,7 @@ def test_texts_are_not_logged(client, caplog):
 def test_file_of_the_version_before_is_widened_and_keeps_its_rows(db_path, clock):
     """The file in use has every kind but the worker ones, and no worker tables."""
     old = re.sub(r",\s*'worker_task', 'worker_ask'", "", db.SCHEMA)
-    for name in ("worker_tasks", "worker_asks", "worker_checks"):
+    for name in ("worker_tasks", "worker_projects", "worker_asks", "worker_checks"):
         start = old.index(f"CREATE TABLE IF NOT EXISTS {name}")
         old = old[:start] + old[old.index(";", start) + 1 :]
     old = old.replace("CREATE INDEX IF NOT EXISTS worker_asks_task ON worker_asks(task_id);", "")
@@ -489,3 +489,62 @@ def test_publishing_is_shown_whole_with_the_text_last(client):
     assert ".github/" not in calm["worker"]["shown"]
     odd = get(client, ask(client, task(client), "toolu_7", "publish", {"title": 1, "x": "見える"}))
     assert "見える" in odd["worker"]["shown"]
+
+
+def order(client, text="一覧を新しい順にして", expect=201, **more):
+    body = {"text": text, "project": "SAYORI", "key": "press-0001"} | more
+    r = client.post("/api/worker/tasks", json=body)
+    assert r.status_code == expect, r.text
+    return r.json().get("id")
+
+
+@pytest.fixture
+def projects(client):
+    r = client.put("/internal/worker/projects", json={"names": ["SAYORI", "B", "SAYORI"]})
+    assert r.json() == ["B", "SAYORI"]
+
+
+def test_a_task_ordered_on_the_screen_starts_once(client, projects):
+    assert client.get("/api/worker/projects").json() == ["B", "SAYORI"]
+    t = order(client)
+    assert order(client, expect=200) == t  # the same press again
+    assert (state(client, t), get(client, t)["source"]) == ("requested", "manual")
+    assert client.get("/internal/worker/tasks").json() == []
+    (waiting,) = client.get("/internal/worker/tasks?state=requested").json()
+    assert (waiting["id"], waiting["source"]) == (t, "manual")
+    finish(client, t, expect=409)
+    assert client.post(f"/internal/worker/tasks/{t}/start").json() == {"first": True}
+    assert client.post(f"/internal/worker/tasks/{t}/start").json() == {"first": False}
+    assert state(client, t) == "running"
+    assert client.post(f"/api/worker/tasks/{t}/cancel").status_code == 409
+    finish(client, t)
+    assert client.post(f"/internal/worker/tasks/{t}/start").status_code == 409
+
+
+def test_an_order_can_be_taken_back_before_it_starts(client, projects):
+    t = order(client)
+    assert client.post(f"/api/items/{t}/archive").status_code == 409
+    assert client.post(f"/api/worker/tasks/{t}/cancel").json()["state"] == "closed"
+    assert client.get("/internal/worker/tasks?state=requested").json() == []
+    assert client.post(f"/internal/worker/tasks/{t}/start").status_code == 409
+    assert client.post(f"/api/items/{t}/archive").status_code == 200
+
+
+def test_orders_that_do_not_fit(client, projects):
+    order(client, project="C", expect=422)
+    order(client, text=" ", expect=422)
+    order(client, text="x" * 4001, expect=422)
+    order(client, key="x", expect=422)
+    client.put("/internal/worker/projects", json={"names": []})
+    order(client, expect=422)
+
+
+def test_only_the_screen_orders(client, projects):
+    """Not a visitor, not another site, and not the key that other programs hold."""
+    body = {"text": "x", "project": "SAYORI", "key": "press-0002"}
+    path = "/api/worker/tasks"
+    other = {"Origin": "https://other.invalid"}
+    assert client.post(path, json=body, headers=other).status_code == 403
+    client.cookies.clear()
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(path, json=body, headers=INTERNAL).status_code == 401

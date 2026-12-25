@@ -135,7 +135,7 @@ const DONE_REQUEST: State[] = ["done", "failed", "undone", "closed"];
 /** アーカイブできるのは、知らせ（どの状態でも）、送信済み・閉じた GO 待ち、終わった用件・作業・質問だけ。 */
 export function isArchivable(item: Pick<ItemSummary, "kind" | "state">): boolean {
   if (item.kind === "request") return DONE_REQUEST.includes(item.state);
-  if (item.kind === "worker_task") return item.state === "done" || item.state === "failed";
+  if (item.kind === "worker_task") return DONE_REQUEST.includes(item.state);
   if (item.kind === "worker_ask") return item.state === "resumed" || item.state === "closed";
   return item.kind === "notice" || item.state === "sent" || item.state === "closed";
 }

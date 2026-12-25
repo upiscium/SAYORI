@@ -29,7 +29,10 @@ ARCHIVABLE_APPROVAL_STATES = ("sent", "closed")
 # A request can be archived only when nothing is left for the runner or the human to do.
 ARCHIVABLE_REQUEST_STATES = ("done", "failed", "undone", "closed")
 # A worker's task or ask can be archived once the worker is through with it.
-ARCHIVABLE_WORKER_STATES = {"worker_task": ("done", "failed"), "worker_ask": ("resumed", "closed")}
+ARCHIVABLE_WORKER_STATES = {
+    "worker_task": ("done", "failed", "closed"),
+    "worker_ask": ("resumed", "closed"),
+}
 WORKER_KINDS = tuple(ARCHIVABLE_WORKER_STATES)
 # The states a request waits in for the runner. A result is taken only in the one it names.
 REQUEST_OPEN_STATES = ("requested", "go_given", "undo_requested")
@@ -480,7 +483,7 @@ def archive_read(path: str) -> list[int]:
             " (kind = 'notice' AND state = 'read')"
             f" OR (kind = 'approval' AND state IN ({approval}))"
             f" OR (kind = 'request' AND state IN ({request}))"
-            " OR (kind = 'worker_task' AND state IN (?, ?))"
+            " OR (kind = 'worker_task' AND state IN (?, ?, ?))"
             " OR (kind = 'worker_ask' AND state IN (?, ?))) ORDER BY id",
             ARCHIVABLE_APPROVAL_STATES
             + ARCHIVABLE_REQUEST_STATES

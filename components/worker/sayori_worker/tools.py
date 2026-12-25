@@ -73,7 +73,7 @@ def tasks(config: Config, inbox: Inbox) -> dict[str, Any]:
     ended = [t for state in ("done", "failed") for t in inbox.tasks(state)]
     ended.sort(key=lambda t: t["updated_at"], reverse=True)
     return {
-        "active": [line(t) for t in inbox.active_tasks()],
+        "active": [line(t) for t in (*inbox.requested(), *inbox.active_tasks())],
         "ended": [line(t) for t in ended[:RECENT]],
         "ended_total": len(ended),
     }

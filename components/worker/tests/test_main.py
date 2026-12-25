@@ -267,6 +267,12 @@ def test_tools_over_mcp(config, monkeypatch):
         def active_tasks(self):
             return []
 
+        def requested(self):
+            worker = {"project": "P", "result": None}
+            return [
+                {"id": 90, "title": "t", "state": "requested", "updated_at": "", "worker": worker}
+            ]
+
     monkeypatch.setattr(
         cli, "dispatch", lambda c, i, project, text: (c.project(project) and 7, text != "失敗")
     )
@@ -284,5 +290,6 @@ def test_tools_over_mcp(config, monkeypatch):
     ok, bad, dead, listed = asyncio.run(go())
     assert "作業 7 を始めました" in ok and "始めていません" in bad and "起動できません" in dead
     out = tools.tasks(config, Inbox())
+    assert [(t["id"], t["state"]) for t in out["active"]] == [(90, "requested")]
     assert [t["id"] for t in out["ended"]] == list(range(12, 2, -1)) and out["ended_total"] == 12
     assert out["ended"][0]["result"].endswith("（続きは受信箱）") and "ended_total" in listed
