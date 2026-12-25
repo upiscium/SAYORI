@@ -31,7 +31,7 @@ def take(client, i, expect=200):
     return r.json().get("first")
 
 
-def made(client, i, expect=204):
+def made(client, i, expect=200):
     r = client.post(f"/internal/worker/checks/{i}/done")
     assert r.status_code == expect, r.text
 

@@ -223,6 +223,7 @@ def take_check(request: Request, check_id: int) -> dict[str, Any]:
     return {"first": worker.take_check(_path(request), check_id)}
 
 
-@internal.post("/checks/{check_id}/done", status_code=204)
-def finish_check(request: Request, check_id: int) -> None:
+@internal.post("/checks/{check_id}/done")
+def finish_check(request: Request, check_id: int) -> dict[str, Any]:
     worker.finish_check(_path(request), check_id)
+    return {"id": check_id, "state": "done"}
