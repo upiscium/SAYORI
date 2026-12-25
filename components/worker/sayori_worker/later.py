@@ -18,7 +18,7 @@ from typing import Any
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from .config import Config
-from .inbox import Inbox, InboxError
+from .inbox import Inbox, InboxError, stored
 
 SERVER = "musubi"
 TOOL = f"mcp__{SERVER}__check_later"
@@ -115,7 +115,7 @@ def make_tool(inbox: Inbox, due: dict[str, Any]) -> Any:
         else:
             text = await asyncio.to_thread(report, check)
             try:
-                inbox.finish_check(check["id"])
+                await stored(lambda: inbox.finish_check(check["id"]))
             except InboxError:
                 pass  # the inbox goes on showing it as missed: the safe side
         return {"content": [{"type": "text", "text": text}]}

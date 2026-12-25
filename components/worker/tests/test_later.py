@@ -153,7 +153,7 @@ def test_an_answer_that_got_lost_is_asked_for_again(config, inbox, monkeypatch):
         return out
 
     monkeypatch.setattr(inbox, "check", check)
-    monkeypatch.setattr(session.asyncio, "sleep", nap)
+    monkeypatch.setattr(asyncio, "sleep", nap)
     assert gate(inbox, config, ONCE)["permissionDecision"] == "defer"
     assert len(inbox.checks) == 1
 

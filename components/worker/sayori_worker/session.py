@@ -4,7 +4,6 @@ The program, not the model, decides what runs: `PreToolUse` allows what `policy`
 the owner's answer from the inbox, and otherwise stops the worker (`defer`).
 """
 
-import asyncio
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -24,10 +23,9 @@ from claude_agent_sdk import (
 
 from . import later, policy, workspace
 from .config import Config, Project
-from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused
+from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, stored
 
 BASH_TIMEOUT_MS = 600_000
-INBOX_TRIES = 3  # each may take 15 seconds, and the CLI gives the hook 60
 INBOX_REFUSED = (
     "質問箱に入れられませんでした。見えない文字、結合した絵文字、CRLF の改行が文にあれば除いて、"
     "1 度だけ出し直してください。それでもだめなら、別の方法にするか、終えてください。"
@@ -95,18 +93,6 @@ def _hook(decision: str, reason: str | None = None, **more: Any) -> dict[str, An
     return {"hookSpecificOutput": out}
 
 
-async def _stored(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Again when no answer came: the inbox may have stored it, and keeps one per tool call."""
-    for _ in range(INBOX_TRIES - 1):
-        try:
-            return call()
-        except (NeedsGo, Refused, Conflict):
-            raise
-        except InboxError:
-            await asyncio.sleep(1)
-    return call()
-
-
 def make_gate(
     inbox: Inbox,
     task_id: int,
@@ -140,13 +126,16 @@ def make_gate(
             if isinstance(command, str) and later.names_worker_place(config, command):
                 return _hook("deny", "確認のコマンドで、作業場所の中のものは使えません。")
             try:
-                check = await _stored(lambda: inbox.check(task_id, tool_use_id, tool_input))
+                check = await stored(lambda: inbox.check(task_id, tool_use_id, tool_input))
             except NeedsGo:
                 pass  # ask the owner below, as for any other operation
             except (Refused, Conflict):
                 return _hook("deny", CHECK_REFUSED)
             except InboxError:
-                return _hook("deny", "予約できませんでした。1 度だけ、やり直してください。")
+                return _hook(
+                    "deny",
+                    "受信箱が応えず、予約も確認もできませんでした。1 度だけ、やり直してください。",
+                )
             else:
                 if check["state"] == "scheduled":
                     waiting = tool_use_id
@@ -156,7 +145,7 @@ def make_gate(
                 due["check"] = check
                 return _hook("allow")
         try:
-            ask = await _stored(lambda: inbox.ask(task_id, tool_use_id, tool, tool_input))
+            ask = await stored(lambda: inbox.ask(task_id, tool_use_id, tool, tool_input))
         except InboxError:
             # Not stored, so the owner would never see it: refuse, and never let it through.
             return _hook("deny", INBOX_REFUSED)

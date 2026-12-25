@@ -1,8 +1,10 @@
 """Calls to inbox-api (`/internal/worker/*`). Errors carry no text of the items."""
 
+import asyncio
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 
@@ -20,6 +22,21 @@ class NeedsGo(InboxError):
 
 class Refused(InboxError):
     """The values do not fit."""
+
+
+TRIES = 3  # each may take 15 seconds
+
+
+async def stored[T](call: Callable[[], T]) -> T:
+    """Again when no answer came: the inbox may have stored it, and keeps one per tool call."""
+    for _ in range(TRIES - 1):
+        try:
+            return call()
+        except (NeedsGo, Refused, Conflict):
+            raise
+        except InboxError:
+            await asyncio.sleep(1)
+    return call()
 
 
 class Inbox:
