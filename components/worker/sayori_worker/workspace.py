@@ -20,7 +20,13 @@ class WorkspaceError(Exception):
 def _run(args: list[str], cwd: Path, timeout: int = 120, env: dict[str, str] | None = None) -> str:
     try:
         done = subprocess.run(  # noqa: S603
-            args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False, env=env
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise WorkspaceError(f"{args[0]} を実行できませんでした（{type(exc).__name__}）") from None
@@ -155,7 +161,17 @@ def commit(config: Config, task_id: int) -> str | None:
         return None
     message = f"作業 {task_id} の変更\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     git(config, task_id, "commit", "-q", "-m", message)
-    return git(config, task_id, "show", "--stat=300,250", "--format=", "HEAD").strip()
+    return git(
+        config,
+        task_id,
+        "-c",
+        "core.quotePath=false",
+        "show",
+        "--stat=300,250",
+        "--summary",
+        "--format=",
+        "HEAD",
+    ).strip()
 
 
 @contextmanager

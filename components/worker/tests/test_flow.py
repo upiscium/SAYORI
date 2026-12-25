@@ -493,7 +493,8 @@ def github(config, monkeypatch, tmp_path):
     bin_.mkdir()
     gh = bin_ / "gh"
     gh.write_text(
-        f'#!/bin/sh\n[ -e {bin_}/broken ] && exit 1\nprintf "%s\\n" "$@" > {bin_}/args\n'
+        f'#!/bin/sh\n[ "$2" = list ] && {{ cat {bin_}/there 2>/dev/null; exit 0; }}\n'
+        f'[ -e {bin_}/broken ] && exit 1\nprintf "%s\\n" "$@" > {bin_}/args\n'
         f"cat > {bin_}/body\necho https://github.example/pull/1\n"
     )
     gh.chmod(0o755)
@@ -508,7 +509,7 @@ def written(name="b.txt"):
         file = config.worktree(task["id"]) / name
         file.parent.mkdir(exist_ok=True)
         file.write_text("b\n")
-        return session.Outcome("done", "書いた", "b を\n足す")
+        return session.Outcome("done", "書いた", "b を\n足\0す")
 
     return end
 
@@ -537,8 +538,8 @@ def test_go_puts_what_was_shown_on_github(github, inbox, launched, monkeypatch):
     assert branches(bare) == ["main", f"worker/{i}"]
     assert sh("git", "rev-parse", f"worker/{i}", cwd=bare).strip() == asked["commit"]
     args = (bin_ / "args").read_text().splitlines()
-    assert args[:5] == ["pr", "create", "--draft", "--repo", "o/r"]
-    assert args[5:9] == ["--base", "main", "--head", f"worker/{i}"]
+    assert args[:6] == ["pr", "create", "--repo", "o/r", "--head", f"worker/{i}"]
+    assert args[6:9] == ["--draft", "--base", "main"]
     assert (bin_ / "body").read_text() == asked["body"]
     assert "https://github.example/pull/1" in inbox.tasks[i]["summary"]
 
@@ -623,3 +624,111 @@ def test_an_unchecked_task_is_not_offered(github, inbox, launched, monkeypatch):
     i, _ = cli.dispatch(config, inbox, "P", "x")
     assert cli.run(config, inbox, i) == "failed"
     assert inbox.asks == {}
+
+
+def old(inbox, i):
+    inbox.tasks[i]["updated_at"] = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+
+
+def test_a_stop_after_go_is_taken_up_again(github, inbox, launched, monkeypatch):
+    """The pull request is there and the inbox did not hear of it: one more try tells it."""
+    config, bare, bin_ = github
+    fake_session(monkeypatch, written())
+    monkeypatch.setattr(cli, "FINISH_WAITS", ())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    finish = inbox.finish
+
+    def down(*_):
+        raise InboxError("down")
+
+    monkeypatch.setattr(inbox, "finish", down)
+    assert cli.run(config, inbox, i) == "later"
+    monkeypatch.setattr(inbox, "finish", finish)
+    (bin_ / "args").unlink()
+    old(inbox, i)
+    assert cli.tick(config, inbox) == [i]
+    assert cli.tick(config, inbox) == []  # that one is on its way
+    assert cli.run(config, inbox, i) == "done"
+    assert inbox.tasks[i]["summary"].startswith("Draft PR を出しました")
+    assert not (bin_ / "args").exists()  # no second pull request
+
+
+def test_a_pull_request_from_a_try_before_is_used(github, inbox, launched, monkeypatch):
+    config, _, bin_ = github
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    (bin_ / "there").write_text("https://github.example/pull/9\n")
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    assert cli.run(config, inbox, i) == "done"
+    assert "pull/9" in inbox.tasks[i]["summary"] and not (bin_ / "args").exists()
+
+
+def test_tries_end_and_the_report_is_kept(github, inbox, launched, monkeypatch):
+    config, _, _ = github
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, i)
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    monkeypatch.setattr(publish, "RETRY_SECONDS", 0)
+    old(inbox, i)
+    assert [cli.tick(config, inbox) for _ in range(4)] == [[i], [i], [i], []]
+    assert inbox.tasks[i]["state"] == "failed"
+    assert f"worker/{i}" in inbox.tasks[i]["summary"] and "書いた" in inbox.tasks[i]["summary"]
+
+
+def test_an_inbox_that_is_down_is_asked_later(github, inbox, launched, monkeypatch):
+    config, _, _ = github
+
+    def end(config, inbox, task):
+        inbox.down = True
+        return written()(config, inbox, task)
+
+    fake_session(monkeypatch, end)
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "stopped"
+    inbox.down = False
+    old(inbox, i)
+    assert cli.tick(config, inbox) == [i]
+    assert cli.run(config, inbox, i) == "stopped"
+    assert inbox.asks[f"publish-{i}"]["state"] == "awaiting_go"
+    assert inbox.tasks[i]["state"] == "waiting"
+
+
+def test_what_only_another_remote_has_is_not_taken_along(github, inbox, launched, monkeypatch):
+    config, bare, _ = github
+    repo, other = config.projects["P"].repo, bare.parent / "private.git"
+    sh("git", "init", "-q", "--bare", str(other), cwd=repo)
+    sh("git", "remote", "add", "private", str(other), cwd=repo)
+    (repo / "secret.txt").write_text("x\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "private", cwd=repo)
+    sh("git", "push", "-q", "private", "main", cwd=repo)
+    config = replace(config, projects={"P": replace(config.projects["P"], base="main")})
+    fake_session(monkeypatch, written())
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "done"
+    assert inbox.asks == {} and "GitHub に無い commit" in inbox.tasks[i]["summary"]
+
+
+def test_odd_file_names_do_not_lose_the_report(github, inbox, launched, monkeypatch):
+    config, _, _ = github
+
+    def end(config, inbox, task):
+        tree = os.fsencode(config.worktree(task["id"]))
+        for name in (b"x\xff", "日本.txt".encode()):
+            with open(os.path.join(tree, name), "w") as file:
+                file.write("x\n")
+        os.symlink("/etc/passwd", os.path.join(tree, b"link"))
+        return session.Outcome("done", "書いた", "題")
+
+    fake_session(monkeypatch, end)
+    i, _ = cli.dispatch(config, inbox, "P", "x")
+    assert cli.run(config, inbox, i) == "stopped"
+    files = inbox.asks[f"publish-{i}"]["worker"]["input"]["files"]
+    assert "日本.txt" in files and "120000 link" in files

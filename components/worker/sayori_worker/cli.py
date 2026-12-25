@@ -84,9 +84,14 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
             resume = task["worker"]["session_id"]
             if publish.waiting(config, task_id):
                 # The worker has ended. What is left is the program's, and takes no model.
-                kind, text = publish.settle(config, inbox, task_id)
-                _finish(inbox, task_id, session.Outcome(kind, text))
-                return kind
+                try:
+                    ended = publish.settle(config, inbox, task_id)
+                    if ended is None:
+                        return "stopped"
+                    _finish(inbox, task_id, session.Outcome(*ended))
+                except InboxError:
+                    return "later"  # what was done is noted: the tick takes the task up again
+                return ended[0]
             if resume is None:
                 workspace.prepare(config, project, task_id)
             session.clean_environment()
@@ -171,13 +176,26 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
         if any(took):
             launch(config, inbox, task["worker"]["project"], task_id)
             started.append(task_id)
+    again: list[dict[str, Any]] = []
     for task in filter(_lost, inbox.active_tasks()):
         with workspace.lock(config, task["id"]) as free:
             if free:
                 # Again, now that no worker can be there: it may have stopped at a question.
                 now = _find(inbox.active_tasks(), task["id"])
-                if now is not None and _lost(now):
-                    inbox.finish(task["id"], "failed", "作業役が途中で居なくなりました。")
+                if now is None or not _lost(now):
+                    continue
+                text = "作業役が途中で居なくなりました。"
+                if publish.waiting(config, task["id"]):
+                    next_step = publish.retry(config, task["id"])
+                    if next_step == "start" and now["worker"]["project"] in config.projects:
+                        again.append(now)
+                    if next_step != "over":
+                        continue
+                    text = publish.given_up(config, task["id"])
+                inbox.finish(task["id"], "failed", text)
+    for task in again:  # with the lock let go: the run takes it
+        launch(config, inbox, task["worker"]["project"], task["id"])
+        started.append(task["id"])
     # Last: an inbox without checks must not keep the rest from being done.
     for check in inbox.due_checks():
         task = _find(inbox.active_tasks(), check["task_id"])

@@ -39,7 +39,8 @@ def is_check(tool: str) -> bool:
 PUBLISH_TOOL = "publish"
 PUBLISH = (
     "作業役の変更を GitHub に出す（ブランチの push と Draft PR の作成）。"
-    "公開のリポジトリなら、誰でも読めるようになる。"
+    "公開のリポジトリなら、誰でも読めるようになる。出すと、変えたコードが CI で動くことがある。"
+    "変更の中身（差分）は、ここには出ていない。"
 )
 PUBLISH_WORKFLOWS = (
     "注意：.github/ の中を変えています。GitHub Actions の設定なら、出した時点で動くことがあります。"

@@ -223,3 +223,14 @@ def test_checks_need_the_internal_key(db_path, clock):
     assert anon.get("/internal/worker/checks/due").status_code == 401
     assert anon.post("/internal/worker/checks/1/resumed").status_code == 401
     assert anon.post("/internal/worker/checks/1/done").status_code == 401
+
+
+def test_publishing_does_not_drop_a_check_to_come(client):
+    """The worker never heard that its check was stored: its work must not end as done."""
+    t = task(client)
+    check(client, t)
+    body = {"task_id": t, "tool_use_id": "publish-1", "tool": "publish", "input": {}}
+    assert client.post("/internal/worker/asks", json=body).status_code == 409
+    finish(client, t, expect=409)
+    finish(client, t, "failed", "x")
+    assert "確認が抜けています" in get(client, t)["worker"]["result"]

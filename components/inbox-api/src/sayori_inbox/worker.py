@@ -189,6 +189,8 @@ def create_ask(
                 raise Conflict("the tool call belongs to another task")
             return row["item_id"], False
         _task(conn, task_id, ACTIVE_TASK_STATES)
+        if tool == shown.PUBLISH_TOOL and _scheduled(conn, task_id):
+            raise Conflict("the task has a check to come")  # its work is not over
         _drop_scheduled(conn, task_id)
         state = "needs_answer" if tool == QUESTION_TOOL else "awaiting_go"
         item_id = _insert_item(conn, "worker_ask", state, _ask_title(tool, tool_input), "", None)
