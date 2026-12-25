@@ -8,9 +8,10 @@ from pathlib import Path
 CONFIG_ENV = "SAYORI_WORKER_CONFIG"
 DEFAULT_CONFIG = "~/.config/sayori/worker.toml"
 # Never readable by a sandboxed command. The settings folder holds the key to the inbox.
-# What a sandboxed command cannot read: where people and other programs keep their files. What a
+# What a sandboxed command cannot read: where people and other programs keep their files (/var has
+# the journal and the core dumps, which the owner's account can read). What a
 # task needs from there is opened one by one, so a new kind of secret is hidden without a change.
-DENY_READ = ("~", "/tmp", "/var/tmp", "/run/user", "/etc/sayori", "/mnt", "/media", "/srv")
+DENY_READ = ("~", "/tmp", "/var", "/run/user", "/etc/sayori", "/mnt", "/media", "/srv")
 
 
 class ConfigError(Exception):

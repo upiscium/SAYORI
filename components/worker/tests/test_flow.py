@@ -451,14 +451,33 @@ def test_options_close_the_sandbox(config, inbox):
     assert len(o.hooks["PreToolUse"]) == 1
 
 
+def test_a_file_shared_with_the_outside_stops_the_task(config, inbox):
+    """The sandbox goes by names, and a hard link is a second name for the same file."""
+    outside = config.data.parent / "cache.py"
+    outside.write_text("x\n")
+    repo = config.projects["P"].repo
+    for n, setup, fine in (
+        (1, "ln a.txt inside.txt", True),
+        (2, f"ln {outside} linked.py", False),
+        (3, 'test "$UV_LINK_MODE" = copy', True),
+    ):
+        project = Project("P", repo, "main", (setup,), {})
+        if fine:
+            workspace.prepare(config, project, n)
+        else:
+            with pytest.raises(workspace.WorkspaceError, match="ハードリンク"):
+                workspace.prepare(config, project, n)
+
+
 def test_credentials_are_not_handed_on(monkeypatch):
     for name in ("GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"):
         monkeypatch.setenv(name, "x")
     monkeypatch.setenv("KEEP_THIS", "x")
+    monkeypatch.setenv("SOME_URL", "https://me:pass@example.invalid/")
     before = dict(session.os.environ)
     session.clean_environment()
     left = dict(session.os.environ)
     assert "KEEP_THIS" in left and "PATH" in left
-    assert not {"GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"} & set(left)
+    assert not {"SOME_URL", "GH_TOKEN", "X_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_CODE_X"} & set(left)
     for name in set(before) - set(left):  # monkeypatch puts back only what it set
         monkeypatch.setenv(name, before[name])

@@ -35,7 +35,10 @@ CHECK_REFUSED = (
     "空でない 4000 字までの文にし、待つものは 1 つずつにしてください。"
 )
 SESSION_VARIABLES = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT")
-SECRET = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|^SSH_AUTH_SOCK$", re.IGNORECASE)
+SECRET = re.compile(
+    r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|API_?KEY|_KEY$|_PAT$|^SSH_AUTH_SOCK$", re.IGNORECASE
+)
+URL_WITH_PASSWORD = re.compile(r"://[^/\s@]*:[^/\s@]+@")
 RULES = """あなたは、1 つの作業を任された作業役です。作業場所は今のフォルダ（専用の git worktree）です。
 - フォルダの中の読み書きとコマンドは、許可を待たずに実行できます。コマンドは隔離された中で動きます。通信と、このフォルダの外・.git への書き込みはできず、ホームにあるほかのファイルは見えません。1 つのコマンドは 10 分までで、裏では動かせません。
 - 次のテストは、書いてあるとおりのコマンドで実行してください。
@@ -241,8 +244,8 @@ def of_a_session(name: str) -> bool:
 
 def clean_environment() -> None:
     """Keep from the worker what names a Claude Code session, and what looks like a credential."""
-    for name in list(os.environ):
-        if of_a_session(name) or SECRET.search(name):
+    for name, value in list(os.environ.items()):
+        if of_a_session(name) or SECRET.search(name) or URL_WITH_PASSWORD.search(value):
             del os.environ[name]
 
 
