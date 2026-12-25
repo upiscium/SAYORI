@@ -18,6 +18,7 @@ from . import (
     slack,
     urgent,
     work,
+    worker_watch,
 )
 from .collect import Collector, Collectors
 from .config import Config, ConfigError, load
@@ -42,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("work", help="answer returned drafts and put GO-given items out (every minute)")
     sub.add_parser("urgent", help="tell at once about mail that should not wait for the digest")
     sub.add_parser("ask-watch", help="tell about requests that still have no result")
+    sub.add_parser("worker-watch", help="tell what the workers wait for and how they ended")
     p = sub.add_parser("notify", help="send the notification for one item (manual check)")
     p.add_argument("--item", required=True, type=int, metavar="ID")
     return parser
@@ -109,4 +111,6 @@ def main(
         return urgent.urgent(ctx, env, now())
     if args.command == "ask-watch":
         return ask_work.watch(ctx)
+    if args.command == "worker-watch":
+        return worker_watch.watch(ctx, now())
     return commands.notify(args.item, ctx)

@@ -233,3 +233,9 @@ class InboxClient:
         if res.status != 200:
             raise InboxError(f"status {res.status}")
         return bool(self._json(res).get("applied"))
+
+    # --- 作業役 (docs/worker/DESIGN.md)
+
+    def worker_items(self, path: str) -> list[dict[str, Any]]:
+        """`asks?state=open|answered` or `tasks?state=active|done|failed`, with details."""
+        return self._list("/internal/worker/" + path)

@@ -196,6 +196,27 @@ in
           SyslogLevel = "notice";
         };
       };
+      # 作業役の質問・許可待ち・終わりをスマホに知らせる（モデルなし）。再開役が止まったことも知らせる。
+      sayori-worker-watch = {
+        description = "SAYORI watch for the workers";
+        after = [ "sayori.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment = {
+          PYTHONPATH = "${src}/components/runner";
+          PYTHONDONTWRITEBYTECODE = "1";
+        };
+        path = cfg.runnerPath;
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          EnvironmentFile = cfg.envFile;
+          ExecStart = "${pkgs.python313}/bin/python3 -m sayori_runner worker-watch";
+          TimeoutStartSec = "2min";
+          LogLevelMax = "notice";
+          SyslogLevel = "notice";
+        };
+      };
     } // lib.optionalAttrs (cfg.urgentCalendar != null) {
       # 急ぎのメール：朝夕のまとめを待たずに、項目にして通知する。
       sayori-urgent = {
@@ -238,6 +259,16 @@ in
           OnUnitInactiveSec = "5min";
           AccuracySec = "10s";
           Unit = "sayori-ask-watch.service";
+        };
+      };
+      sayori-worker-watch = {
+        description = "SAYORI watch for the workers";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "3min";
+          OnUnitInactiveSec = "1min";
+          AccuracySec = "10s";
+          Unit = "sayori-worker-watch.service";
         };
       };
       sayori-work = {
