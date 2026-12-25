@@ -164,7 +164,7 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/worker/checks`：後で確かめる予約を入れる（201。同じ `tool_use_id` は 200）。`task_id`・`tool_use_id`・`after_minutes`（10〜10080 の整数）・`what`・`done_when`、任意で `command`。作業は `waiting` になる。待つものは 1 つだけ（質問が残っていれば 409）。作業役が別の予約や質問を出したら、前の予約は閉じる（予約の応答が届かず、作業役は待っていないため）。本人の許可が先に要るときは 403：その作業の `check_later` としてまだ許可していないコマンド、または 1 作業 12 回を超える分（その呼び出し自体の許可が要る）。
 - `GET /internal/worker/checks/due`：時刻の来た予約。
 - `POST /internal/worker/checks/{check_id}/resumed`：予約を作業役に渡した印。応答の `first` が true の呼び出しだけが再開する。時刻の前は 409。
-- `POST /internal/worker/checks/{check_id}/done`：確認の結果を作業役に渡した印。これが無いまま作業が失敗すると、結果の文に「確認が抜けています」が付く。
+- `POST /internal/worker/checks/{check_id}/done`：確認の結果を作業役に渡した印。これが無いまま作業が終わると、結果の文の始めに、その確認の名前が付く。
 - 作業には `worker.checks` と `check_late` が付く。`check_late` は、時刻を 10 分過ぎても渡していない、または渡してから 60 分たっても `done` の印が無いとき true。読むたびに計算する（再開役が止まっていても分かるように）。
 - 答えは、質問なら `{"answers": {質問の文: 答え}}`、承認なら `{"allow": true}` か `{"allow": false, "reason": "..."}`。先に届いた答えだけが使われ、後の答えは記録に残る（`applied` が false）。
 - 澪 の経路（`/muse/*`）と、項目を作る側の一覧（`/internal/items`）には出ない。

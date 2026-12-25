@@ -184,6 +184,16 @@ def test_a_failure_names_only_the_checks_that_were_not_made(client, db_path):
         assert row(client, t)["check_late"] is False
 
 
+def test_a_task_that_is_done_names_a_check_with_no_record(client, db_path):
+    t = task(client)
+    c = check(client, t)
+    move(db_path, 1)
+    take(client, c)
+    finish(client, t)
+    text = get(client, t)["events"][-1]["body"]
+    assert text == "結果を渡した記録の無い確認：\n- CI の結果\n\n直した"
+
+
 def test_only_a_check_that_was_taken_is_made(client):
     c = check(client, task(client))
     made(client, c, expect=409)

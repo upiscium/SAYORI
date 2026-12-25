@@ -132,7 +132,7 @@ def set_session(path: str, task_id: int, session_id: str) -> None:
 def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
     """`done` needs every ask taken up. `failed` closes what is left: nobody will take it up.
 
-    A check that was to be made and was not is named in the result, whatever the task failed of.
+    A check that was to be made and was not is named in the result, however the task ended.
     """
     with transaction(path) as conn:
         _task(conn, task_id, ACTIVE_TASK_STATES)
@@ -146,8 +146,9 @@ def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
             " ORDER BY id",
             (task_id,),
         ).fetchall()
-        if outcome == "failed" and missed:
-            text += "\n\n確認が抜けています：\n" + "\n".join(f"- {r['what']}" for r in missed)
+        if missed:  # first, where a list that cuts the result still shows it
+            head = "確認が抜けています" if outcome == "failed" else "結果を渡した記録の無い確認"
+            text = f"{head}：\n" + "\n".join(f"- {r['what']}" for r in missed) + f"\n\n{text}"
         conn.execute(
             "UPDATE worker_checks SET state = 'closed', updated_at = ?"
             " WHERE task_id = ? AND state IN ('scheduled', 'resumed')",
