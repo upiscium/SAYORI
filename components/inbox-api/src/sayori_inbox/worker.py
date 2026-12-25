@@ -8,6 +8,7 @@ transaction, like in `service`.
 import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta
 from typing import Any
 
 from . import shown
@@ -15,11 +16,19 @@ from .db import now, transaction
 from .queries import _connect, worker_details
 from .service import Conflict, Invalid, NotFound, _event, _get, _set_state
 
+
+class NeedsGo(Exception):
+    """The human must allow this call first (answered with 403)."""
+
+
 QUESTION_TOOL = "AskUserQuestion"
 OPEN_ASK_STATES = ("needs_answer", "awaiting_go")
 # An ask the worker has not taken up yet: the task cannot be done while one is left.
 UNFINISHED_ASK_STATES = (*OPEN_ASK_STATES, "answered")
 ACTIVE_TASK_STATES = ("running", "waiting")
+# How far apart and how far ahead a check may be, and how many a task has without asking.
+CHECK_MINUTES = (10, 7 * 24 * 60)
+MAX_CHECKS = 12
 
 
 def _marks(values: tuple[str, ...]) -> str:
@@ -65,6 +74,22 @@ def _unfinished(conn: sqlite3.Connection, task_id: int) -> list[int]:
     return [r["id"] for r in rows]
 
 
+def _scheduled(conn: sqlite3.Connection, task_id: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM worker_checks WHERE task_id = ? AND state = 'scheduled'", (task_id,)
+    ).fetchone()
+    return row is not None
+
+
+def _drop_scheduled(conn: sqlite3.Connection, task_id: int) -> None:
+    """The worker goes on, so it does not wait for a check: it never heard that one was stored."""
+    conn.execute(
+        "UPDATE worker_checks SET state = 'closed', updated_at = ?"
+        " WHERE task_id = ? AND state = 'scheduled'",
+        (now(), task_id),
+    )
+
+
 def create_task(path: str, text: str, project: str, key: str | None) -> tuple[int, bool]:
     """Return (item_id, created). A repeated key returns the task that is there."""
     dedupe_key = None if key is None else "worker:" + key
@@ -105,12 +130,30 @@ def set_session(path: str, task_id: int, session_id: str) -> None:
 
 
 def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
-    """`done` needs every ask taken up. `failed` closes what is left: nobody will take it up."""
+    """`done` needs every ask taken up. `failed` closes what is left: nobody will take it up.
+
+    A check that was to be made and was not is named in the result, however the task ended.
+    """
     with transaction(path) as conn:
         _task(conn, task_id, ACTIVE_TASK_STATES)
         left = _unfinished(conn, task_id)
         if outcome == "done" and left:
             raise Conflict("the task has unfinished asks")
+        if outcome == "done" and _scheduled(conn, task_id):
+            raise Conflict("the task has a check to come")
+        missed = conn.execute(
+            "SELECT what FROM worker_checks WHERE task_id = ? AND state IN ('scheduled', 'resumed')"
+            " ORDER BY id",
+            (task_id,),
+        ).fetchall()
+        if missed:  # first, where a list that cuts the result still shows it
+            head = "確認が抜けています" if outcome == "failed" else "結果を渡した記録の無い確認"
+            text = f"{head}：\n" + "\n".join(f"- {r['what']}" for r in missed) + f"\n\n{text}"
+        conn.execute(
+            "UPDATE worker_checks SET state = 'closed', updated_at = ?"
+            " WHERE task_id = ? AND state IN ('scheduled', 'resumed')",
+            (now(), task_id),
+        )
         for ask_id in left:
             _set_state(conn, ask_id, "closed")
             _event(conn, ask_id, "closed", "sayori", "the task failed")
@@ -144,6 +187,7 @@ def create_ask(
                 raise Conflict("the tool call belongs to another task")
             return row["item_id"], False
         _task(conn, task_id, ACTIVE_TASK_STATES)
+        _drop_scheduled(conn, task_id)
         state = "needs_answer" if tool == QUESTION_TOOL else "awaiting_go"
         item_id = _insert_item(conn, "worker_ask", state, _ask_title(tool, tool_input), "", None)
         conn.execute(
@@ -204,12 +248,128 @@ def mark_resumed(path: str, ask_id: int) -> bool:
         if item["state"] != "answered":
             raise Conflict(f"invalid transition from {item['state']}")
         _set_state(conn, ask_id, "resumed")
-        if not _unfinished(conn, ask["task_id"]):
+        if not _unfinished(conn, ask["task_id"]) and not _scheduled(conn, ask["task_id"]):
             _set_state(conn, ask["task_id"], "running")
         return True
 
 
+# --- checks: a task that goes on by itself at a time
+
+
+def _allowed_checks(conn: sqlite3.Connection, task_id: int) -> list[tuple[str, dict[str, Any]]]:
+    """The `check_later` calls of the task that the human allowed: (tool_use_id, input)."""
+    rows = conn.execute(
+        "SELECT tool_use_id, tool, input, answer FROM worker_asks"
+        " WHERE task_id = ? AND answer IS NOT NULL",
+        (task_id,),
+    ).fetchall()
+    return [
+        (r["tool_use_id"], json.loads(r["input"]))
+        for r in rows
+        if shown.is_check(r["tool"]) and json.loads(r["answer"]).get("allow") is True
+    ]
+
+
+def create_check(
+    path: str,
+    task_id: int,
+    tool_use_id: str,
+    after_minutes: int,
+    what: str,
+    done_when: str,
+    command: str | None,
+) -> tuple[dict[str, Any], bool]:
+    """Return (check, created). The tool call is the key: the same call is stored once.
+
+    `NeedsGo` when the human must allow the call first: a command they have not allowed for this
+    task, or more checks than a task has by itself.
+    """
+    with transaction(path) as conn:
+        row = conn.execute(
+            "SELECT * FROM worker_checks WHERE tool_use_id = ?", (tool_use_id,)
+        ).fetchone()
+        if row is not None:
+            if row["task_id"] != task_id:
+                raise Conflict("the tool call belongs to another task")
+            return dict(row), False
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        if _unfinished(conn, task_id):
+            raise Conflict("the task already waits")
+        allowed = _allowed_checks(conn, task_id)
+        if command is not None and all(i.get("command") != command for _, i in allowed):
+            raise NeedsGo("the command is not allowed for this task")
+        made = conn.execute(
+            "SELECT COUNT(*) FROM worker_checks WHERE task_id = ?", (task_id,)
+        ).fetchone()[0]
+        if made >= MAX_CHECKS and all(call != tool_use_id for call, _ in allowed):
+            raise NeedsGo("the task has used its checks")
+        _drop_scheduled(conn, task_id)
+        ts = now()
+        due = datetime.fromisoformat(ts) + timedelta(minutes=after_minutes)
+        cur = conn.execute(
+            "INSERT INTO worker_checks (task_id, tool_use_id, due_at, what, done_when, command,"
+            " state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)",
+            (
+                task_id,
+                tool_use_id,
+                due.isoformat(timespec="microseconds"),
+                what,
+                done_when,
+                command,
+                ts,
+                ts,
+            ),
+        )
+        _set_state(conn, task_id, "waiting")
+        row = conn.execute("SELECT * FROM worker_checks WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return dict(row), True
+
+
+def take_check(path: str, check_id: int) -> bool:
+    """The worker takes a due check up. True only for the call that did it, so it runs once."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT * FROM worker_checks WHERE id = ?", (check_id,)).fetchone()
+        if row is None:
+            raise NotFound(check_id)
+        if row["state"] in ("resumed", "done"):
+            return False
+        _task(conn, row["task_id"], ACTIVE_TASK_STATES)
+        ts = now()
+        if row["state"] != "scheduled" or row["due_at"] > ts:
+            raise Conflict("the check is not due")
+        conn.execute(
+            "UPDATE worker_checks SET state = 'resumed', updated_at = ? WHERE id = ?",
+            (ts, check_id),
+        )
+        _set_state(conn, row["task_id"], "running")
+        return True
+
+
+def finish_check(path: str, check_id: int) -> None:
+    """The worker has what the check gave. Before this, the check counts as not made."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT state FROM worker_checks WHERE id = ?", (check_id,)).fetchone()
+        if row is None:
+            raise NotFound(check_id)
+        if row["state"] not in ("resumed", "done"):
+            raise Conflict(f"invalid transition from {row['state']}")
+        conn.execute(
+            "UPDATE worker_checks SET state = 'done', updated_at = ? WHERE id = ?",
+            (now(), check_id),
+        )
+
+
 # --- reading
+
+
+def due_checks(path: str) -> list[dict[str, Any]]:
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            "SELECT * FROM worker_checks WHERE state = 'scheduled' AND due_at <= ?"
+            " ORDER BY due_at, id",
+            (now(),),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def list_items(path: str, kind: str, states: tuple[str, ...]) -> list[dict[str, Any]]:

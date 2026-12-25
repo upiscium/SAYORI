@@ -70,7 +70,7 @@ uv run python -m sayori_inbox.passphrase
 
 ブラウザ向け：
 
-- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`（`notice`・`approval`・`request`・`worker_task`・`worker_ask`）・`state` で絞る（`archived` と併用できる）。アーカイブしていない項目の並びは、`awaiting_go` と `needs_answer` が上、その下は作った時刻の新しい順。応答に `awaiting_go_count`・`unread_count`・`needs_answer_count`（どれも、アーカイブしていない項目だけを数える。`needs_answer_count` は `needs_answer` の用件と、作業役の質問の数。`unread_count` に用件は入らない）と、`archived_count`（アーカイブした項目の数）。
+- `GET /api/items`：既定では、アーカイブしていない項目だけを返す。`archived=true` で、アーカイブした項目だけを返す（新しくアーカイブした順）。`kind`（`notice`・`approval`・`request`・`worker_task`・`worker_ask`）・`state` で絞る（`archived` と併用できる）。アーカイブしていない項目の並びは、`awaiting_go` と `needs_answer` が上、その下は作った時刻の新しい順。ただし、確認の抜けた作業（`check_late` が true）は一番上に置く。応答に `awaiting_go_count`・`unread_count`・`needs_answer_count`（どれも、アーカイブしていない項目だけを数える。`needs_answer_count` は `needs_answer` の用件と、作業役の質問の数。`unread_count` に用件は入らない）と、`archived_count`（アーカイブした項目の数）。
 - `GET /api/items/{item_id}`：本文・現在の下書き・`events`（時刻順）・`archived_at`（アーカイブした時刻。していなければ `null`）。アーカイブした項目も返す。用件のときは `actions`（行った操作。`seq`・`kind`・`summary`・`state` だけ）が付く。
 - `POST /api/items/{item_id}/archive`：アーカイブする。応答は項目。知らせはどの状態でも、GO 待ちは `sent`・`closed` のときだけ、用件は `done`・`failed`・`undone`・`closed`、作業役の作業は `done`・`failed`、質問は `resumed`・`closed` のときだけ（それ以外は 409）。`state` は変えず、`events` に記録を 1 つ足す（`type=archived`・`actor=human`）。すでにアーカイブ済みなら、何も変えずに 200。
 - `DELETE /api/items/{item_id}/archive`：元に戻す。応答は項目。`state` は変えず、`events` に記録を 1 つ足す（`type=unarchived`・`actor=human`）。アーカイブしていなければ、何も変えずに 200。
@@ -154,13 +154,18 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/worker/tasks`：作業を作る（201）。`text`、`project`（プロジェクトの名前。フォルダのパスではない）、任意で `dedupe_key`（同じ値があれば 200 で、作らない）。
 - `GET /internal/worker/tasks`：`state` は `active`（既定。`running`・`waiting`）・`done`・`failed`。結果は `worker.result`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
-- `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えが残っていれば 409。`failed` は、残りを `closed` にする。
+- `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えか、これから行う確認が残っていれば 409。`failed` は、残りを `closed` にする。
 - `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
 - `GET /internal/worker/asks`：`state` は `open`（既定。`needs_answer`・`awaiting_go`）・`answered`。
 - `GET /internal/worker/asks/{ask_id}`：質問 1 件（状態によらず返す）。承認の `worker.shown` は、本人に見せる操作の全文（見えない文字は `⟦U+202E⟧` の形。Bash のコマンドは必ず最後に置く）。`worker.task_title` は作業の題。
 - `POST /api/worker/asks/{ask_id}/answer`：画面から答える。
 - `POST /internal/worker/asks/{ask_id}/answer`：メインの hook が、本人の答えを届ける。
 - `POST /internal/worker/asks/{ask_id}/resumed`：答えを作業役に渡した印。応答の `first` が true の呼び出しだけが再開する。
+- `POST /internal/worker/checks`：後で確かめる予約を入れる（201。同じ `tool_use_id` は 200）。`task_id`・`tool_use_id`・`after_minutes`（10〜10080 の整数）・`what`・`done_when`、任意で `command`。作業は `waiting` になる。待つものは 1 つだけ（質問が残っていれば 409）。作業役が別の予約や質問を出したら、前の予約は閉じる（予約の応答が届かず、作業役は待っていないため）。本人の許可が先に要るときは 403：その作業の `check_later` としてまだ許可していないコマンド、または 1 作業 12 回を超える分（その呼び出し自体の許可が要る）。
+- `GET /internal/worker/checks/due`：時刻の来た予約。
+- `POST /internal/worker/checks/{check_id}/resumed`：予約を作業役に渡した印。応答の `first` が true の呼び出しだけが再開する。時刻の前は 409。
+- `POST /internal/worker/checks/{check_id}/done`：確認の結果を作業役に渡した印。これが無いまま作業が終わると、結果の文の始めに、その確認の名前が付く。
+- 作業には `worker.checks` と `check_late` が付く。`check_late` は、時刻を 10 分過ぎても渡していない、または渡してから 60 分たっても `done` の印が無いとき true。読むたびに計算する（再開役が止まっていても分かるように）。
 - 答えは、質問なら `{"answers": {質問の文: 答え}}`、承認なら `{"allow": true}` か `{"allow": false, "reason": "..."}`。先に届いた答えだけが使われ、後の答えは記録に残る（`applied` が false）。
 - 澪 の経路（`/muse/*`）と、項目を作る側の一覧（`/internal/items`）には出ない。
 - 項目の詳細と上の応答には `worker` が付く（作業は `project`・`session_id`・`asks`、質問は `task_id`・`tool`・`input`・`answer`・`answered_via` など）。

@@ -11,12 +11,32 @@ from .service import REQUEST_OPEN_STATES, WORKER_KINDS, NotFound
 
 # Kinds with their own routes: their makers' lists and 澪 do not get them with the others.
 OWN_ROUTE_KINDS = ("request", *WORKER_KINDS)
+# A check nobody took this long after its time, or taken this long ago and still not made, has
+# been missed. Worked out here on reading: what takes the checks up cannot report its own end.
+CHECK_LATE_MINUTES = 10
+CHECK_STUCK_MINUTES = 60
 
 
 def _connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _late_tasks(conn: sqlite3.Connection) -> set[int]:
+    """The tasks that go on, with a check that was missed."""
+
+    def ago(minutes: int) -> str:
+        return (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="microseconds")
+
+    rows = conn.execute(
+        "SELECT c.task_id FROM worker_checks c JOIN items i ON i.id = c.task_id"
+        " WHERE i.state IN ('running', 'waiting') AND ("
+        "   (c.state = 'scheduled' AND c.due_at < ?)"
+        "   OR (c.state = 'resumed' AND c.updated_at < ?))",
+        (ago(CHECK_LATE_MINUTES), ago(CHECK_STUCK_MINUTES)),
+    ).fetchall()
+    return {r["task_id"] for r in rows}
 
 
 def list_items(
@@ -40,7 +60,9 @@ def list_items(
     else:
         sql += " ORDER BY (state IN ('awaiting_go', 'needs_answer')) DESC, created_at DESC, id DESC"
     with closing(_connect(path)) as conn:
-        items = [dict(r) for r in conn.execute(sql, args)]
+        late = _late_tasks(conn)
+        items = [dict(r) | {"check_late": r["id"] in late} for r in conn.execute(sql, args)]
+        items.sort(key=lambda item: not item["check_late"])  # stable: the rest keeps its order
         counts = conn.execute(
             "SELECT"
             " COALESCE(SUM(archived_at IS NULL AND state = 'awaiting_go'), 0) AS a,"
@@ -103,7 +125,14 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
             " ORDER BY id DESC LIMIT 1",
             (item_id,),
         ).fetchone()
+        checks = conn.execute(
+            "SELECT id, tool_use_id, due_at, what, done_when, command, state, updated_at"
+            " FROM worker_checks WHERE task_id = ? ORDER BY id",
+            (item_id,),
+        ).fetchall()
         return {
+            "checks": [dict(c) for c in checks],
+            "check_late": item_id in _late_tasks(conn),
             "project": row["project"],
             "session_id": row["session_id"],
             "asks": [dict(a) for a in asks],

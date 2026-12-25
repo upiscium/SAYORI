@@ -309,7 +309,8 @@ export function Inbox() {
                 data-attention={
                   item.state === "awaiting_go" ||
                   item.state === "unread" ||
-                  item.state === "needs_answer"
+                  item.state === "needs_answer" ||
+                  item.check_late === true
                 }
                 onClick={() => router.push(href(item.id))}
               >

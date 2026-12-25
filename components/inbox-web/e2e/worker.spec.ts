@@ -153,3 +153,49 @@ test("操作の中身が届いていなければ、許可できない", async ({
   await expect(page.getByText("操作の中身を読めません")).toBeVisible();
   await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeDisabled();
 });
+
+test("時間を空けた確認の予定と、抜けたことが見える", async ({ page, request }) => {
+  const text = uniqueTitle("CI を後で確かめて");
+  const t = await task(request, text);
+  const tool = "mcp__musubi__check_later";
+  const command = "gh pr checks 1";
+  const id = await ask(request, t, tool, { command, what: "CI の結果" });
+  await page.goto(`/?item=${id}`);
+  await expect(page.getByText("確認の時刻のたびに")).toBeVisible();
+  await page.getByRole("button", { name: "許可する", exact: true }).click();
+  await page.getByRole("button", { name: "この作業の確認に許可する" }).click();
+  await expect(page.getByText("答えました。作業役が続きを始めるのを待っています")).toBeVisible();
+  await worker(request, "POST", `/asks/${id}/resumed`);
+  await worker(request, "POST", "/checks", {
+    task_id: t,
+    tool_use_id: `check_${t}`,
+    after_minutes: 60,
+    what: "CI の結果",
+    done_when: "成功か失敗",
+    command,
+  });
+
+  await openItem(page, text);
+  await expect(page.getByText(/に続きを確かめます。/)).toBeVisible();
+  await expect(page.getByText(/CI の結果（予約）/)).toBeVisible();
+  await expect(page.getByText("確認が抜けています", { exact: true })).toBeHidden();
+
+  // 時刻を過ぎたことにする（API の計算は inbox-api の試験で見る）。
+  await page.route("**/api/items", async (route) => {
+    const response = await route.fetch();
+    const list = await response.json();
+    for (const item of list.items) if (item.id === t) item.check_late = true;
+    await route.fulfill({ response, json: list });
+  });
+  await page.route(`**/api/items/${t}`, async (route) => {
+    const response = await route.fetch();
+    const item = await response.json();
+    item.worker.check_late = true;
+    await route.fulfill({ response, json: item });
+  });
+  await page.goto(`/?item=${t}`);
+  await expect(page.getByText(/予約した確認が抜けています/)).toBeVisible();
+  await expect(
+    page.getByText("確認が抜けています", { exact: true }).filter({ visible: true }).first(),
+  ).toBeVisible();
+});
