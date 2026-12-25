@@ -199,3 +199,53 @@ test("時間を空けた確認の予定と、抜けたことが見える", async
     page.getByText("確認が抜けています", { exact: true }).filter({ visible: true }).first(),
   ).toBeVisible();
 });
+
+test("結果の表が、狭い画面でも崩れずに読める", async ({ page, request }) => {
+  const text = uniqueTitle("一覧を作って\n2 行目");
+  const t = await task(request, text);
+  const cell = "日本語の長い説明が入っていて、狭い画面では折り返して読む列";
+  const result = [
+    "**終わりました。**",
+    "続きの行",
+    "",
+    "| 文書 | 中身 | 状態 | 次にすること |",
+    "|---|---|---|---|",
+    `| [設計](https://example.com/a) | ${cell} | 済み | \`npm test\` |`,
+    "",
+    "- [x] 確かめた",
+    "",
+    "<b id=raw>生の HTML</b> ![図](https://example.com/x.png)",
+  ].join("\n");
+  await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "done", text: result });
+  const outside: string[] = [];
+  page.on("request", (r) => r.url().includes("example.com") && outside.push(r.url()));
+
+  await page.goto(`/?item=${t}`);
+  const shown = page.getByRole("region", { name: "結果", exact: true });
+  await expect(shown.getByRole("cell", { name: cell })).toBeVisible();
+  await expect(shown.locator("strong")).toHaveText("終わりました。");
+  await expect(shown.getByRole("link", { name: "設計" })).toHaveAttribute("rel", /noreferrer/);
+  // 生の HTML は文字のまま。画像は読み込まない。
+  await expect(shown.getByText("<b id=raw>生の HTML</b> ［画像：図］")).toBeVisible();
+  expect(outside).toEqual([]);
+
+  // 列はつぶれず、はみ出す分は表だけが横に動く。画面そのものは横に動かない。
+  const widths = await shown.getByRole("cell").evaluateAll((all) => all.map((c) => c.clientWidth));
+  expect(Math.min(...widths)).toBeGreaterThan(80);
+  const over = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(over).toBeLessThanOrEqual(0);
+  if (process.env.SHOTS) {
+    await shown.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${process.env.SHOTS}/${test.info().project.name}.png` });
+  }
+});
+
+test("許可を求める操作は、Markdown として解釈しない", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("操作"));
+  const command = "echo '**太字** | a | [x](https://example.com)'";
+  const id = await ask(request, t, "Bash", { command });
+  await page.goto(`/?item=${id}`);
+  await expect(page.locator("pre").filter({ hasText: command })).toBeVisible();
+});

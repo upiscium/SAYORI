@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { api, type Item } from "@/lib/api";
 import { ConfirmButton } from "./ConfirmButton";
+import { Prose } from "./Prose";
 import styles from "./inbox.module.css";
 
 interface Props {
@@ -42,7 +43,9 @@ export function RequestPanel({ item, busy, act }: Props) {
     <section className={styles.decide} aria-label="頼んだ用件">
       {waiting && <p className={styles.waiting}>{waiting}</p>}
       {!waiting && latest?.body && (
-        <p className={styles.draftText}>{latest.body}</p>
+        <Prose label="結果" breaks>
+          {latest.body}
+        </Prose>
       )}
       {item.state === "needs_answer" && (
         <p className={styles.waiting}>聞いています。下の記録の質問に、続きの欄で答えてください。</p>

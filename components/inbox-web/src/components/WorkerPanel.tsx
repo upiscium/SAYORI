@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, ApiError, type Item, type WorkerQuestion } from "@/lib/api";
 import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
+import { Prose } from "./Prose";
 import styles from "./inbox.module.css";
 
 type Answer = NonNullable<NonNullable<Item["worker"]>["answer"]>;
@@ -71,9 +72,15 @@ function Task({ item }: { item: Item }) {
             : "答えがそろいました。作業役が続きを始めるのを待っています（1〜2 分）。"}
         </p>
       )}
-      {result?.body && <p className={styles.draftText}>{result.body}</p>}
+      {result?.body && (
+        <Prose label="結果" breaks>
+          {result.body}
+        </Prose>
+      )}
       <h3 className={styles.sectionTitle}>頼んだこと（{item.worker?.project}）</h3>
-      <p className={styles.draftText}>{item.body}</p>
+      <Prose label="頼んだこと" breaks>
+        {item.body}
+      </Prose>
       {checks.length > 0 && (
         <>
           <h3 className={styles.sectionTitle}>時間を空けた確認</h3>
