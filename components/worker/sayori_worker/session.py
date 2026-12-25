@@ -4,8 +4,10 @@ The program, not the model, decides what runs: `PreToolUse` allows what `policy`
 the owner's answer from the inbox, and otherwise stops the worker (`defer`).
 """
 
+import asyncio
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ from .config import Config, Project
 from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, stored
 
 BASH_TIMEOUT_MS = 600_000
+ACTIVE_SECONDS = 60  # how often the screen hears that the worker goes on
 INBOX_REFUSED = (
     "質問箱に入れられませんでした。見えない文字、結合した絵文字、CRLF の改行が文にあれば除いて、"
     "1 度だけ出し直してください。それでもだめなら、別の方法にするか、終えてください。"
@@ -117,9 +120,16 @@ def make_gate(
 ) -> Callable[[dict[str, Any], str | None, Any], Awaitable[dict[str, Any]]]:
     # The CLI waits for one call per run. What it stopped at in this run, if anything.
     waiting: str | None = None
+    told = -float(ACTIVE_SECONDS)
 
     async def gate(data: dict[str, Any], tool_use_id: str | None, _: Any) -> dict[str, Any]:
-        nonlocal waiting
+        nonlocal waiting, told
+        if time.monotonic() - told >= ACTIVE_SECONDS:
+            told = time.monotonic()
+            try:
+                await asyncio.to_thread(inbox.active, task_id)
+            except InboxError:
+                pass  # only for the screen: the work does not wait for it
         tool, tool_input = data["tool_name"], data["tool_input"]
         if tool == ANSWER_TOOL:
             return _hook("allow")

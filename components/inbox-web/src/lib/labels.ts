@@ -1,4 +1,4 @@
-import type { EventType, ItemEvent, Kind, State, WorkerCheck } from "./api";
+import type { EventType, ItemEvent, Kind, Progress, State, WorkerCheck } from "./api";
 
 export const kindLabel: Record<Kind, string> = {
   notice: "知らせ",
@@ -29,15 +29,25 @@ export const stateLabel: Record<State, string> = {
   resumed: "作業役に渡した",
 };
 
+const progressLabel: Record<Progress, string> = {
+  preparing: "準備中",
+  answer: "答えを待っている",
+  check: "確認の時刻を待っている",
+};
+
 /** 状態の表示。澪 が入れた項目は、出したのが 澪 なので言い方を変える。 */
 export function stateLabelOf(item: {
   state: State;
   source: string;
   kind?: Kind;
   check_late?: boolean;
+  progress?: Progress | null;
 }): string {
   if (item.check_late) {
     return "確認が抜けています";
+  }
+  if (item.progress) {
+    return progressLabel[item.progress];
   }
   if (item.source === "muse" && item.state === "sent") {
     return "澪 が出した（報告）";

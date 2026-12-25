@@ -35,6 +35,11 @@ class FakeInbox:
         }
         return self.tasks[i]
 
+    def active(self, task_id):
+        if self.down:
+            raise InboxError("down")
+        self.noted = getattr(self, "noted", 0) + 1
+
     def set_projects(self, names):
         self.projects = names
 
@@ -782,3 +787,22 @@ def test_the_worker_is_told_who_wrote_the_order(config, inbox, monkeypatch, sour
     asyncio.run(session.run(config, config.projects["P"], inbox, task, None))
     assert seen[0].endswith("並びを直して")
     assert seen[0].startswith(session.ORDERED) is noted
+
+
+def test_the_screen_hears_that_the_worker_goes_on(inbox, tmp_path, monkeypatch):
+    inbox.create_task("x", "P")
+    clock = [1000.0]
+    monkeypatch.setattr(session.time, "monotonic", lambda: clock[0])
+    g = session.make_gate(inbox, 1, tmp_path)
+
+    def call():
+        data = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+        out = asyncio.run(g(data, "toolu_1", None))
+        return out["hookSpecificOutput"]["permissionDecision"]
+
+    assert [call(), call()] == ["allow", "allow"] and inbox.noted == 1
+    clock[0] += 60
+    assert call() == "allow" and inbox.noted == 2
+    clock[0] += 60
+    inbox.down = True
+    assert call() == "allow"

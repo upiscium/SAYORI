@@ -39,6 +39,29 @@ def _late_tasks(conn: sqlite3.Connection) -> set[int]:
     return {r["task_id"] for r in rows}
 
 
+def _progress(conn: sqlite3.Connection) -> dict[int, str]:
+    """What a task that goes on is at, where its state alone does not say it."""
+    rows = conn.execute(
+        "SELECT i.id, i.state, t.session_id,"
+        " EXISTS (SELECT 1 FROM worker_asks a JOIN items q ON q.id = a.item_id"
+        "   WHERE a.task_id = i.id AND q.state IN ('needs_answer', 'awaiting_go')) AS asks,"
+        " EXISTS (SELECT 1 FROM worker_checks c"
+        "   WHERE c.task_id = i.id AND c.state = 'scheduled') AS checks"
+        " FROM items i JOIN worker_tasks t ON t.item_id = i.id"
+        " WHERE i.state IN ('running', 'waiting')"
+    ).fetchall()
+    found = {}
+    for r in rows:
+        if r["state"] == "running":
+            if r["session_id"] is None:  # the program still makes the worktree
+                found[r["id"]] = "preparing"
+        elif r["asks"]:
+            found[r["id"]] = "answer"
+        elif r["checks"]:
+            found[r["id"]] = "check"
+    return found
+
+
 def list_items(
     path: str, kind: str | None, state: str | None, archived: bool = False
 ) -> dict[str, Any]:
@@ -61,7 +84,11 @@ def list_items(
         sql += " ORDER BY (state IN ('awaiting_go', 'needs_answer')) DESC, created_at DESC, id DESC"
     with closing(_connect(path)) as conn:
         late = _late_tasks(conn)
-        items = [dict(r) | {"check_late": r["id"] in late} for r in conn.execute(sql, args)]
+        progress = _progress(conn)
+        items = [
+            dict(r) | {"check_late": r["id"] in late, "progress": progress.get(r["id"])}
+            for r in conn.execute(sql, args)
+        ]
         items.sort(key=lambda item: not item["check_late"])  # stable: the rest keeps its order
         counts = conn.execute(
             "SELECT"
@@ -133,13 +160,16 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
         return {
             "checks": [dict(c) for c in checks],
             "check_late": item_id in _late_tasks(conn),
+            "progress": _progress(conn).get(item_id),
+            "active_at": row["active_at"],
             "project": row["project"],
             "session_id": row["session_id"],
             "asks": [dict(a) for a in asks],
             "result": None if result is None else result["body"],
         }
     row = conn.execute(
-        "SELECT a.*, t.project, t.session_id, i.title AS task_title FROM worker_asks a"
+        "SELECT a.*, t.project, t.session_id, i.title AS task_title, i.body AS task_text"
+        " FROM worker_asks a"
         " JOIN worker_tasks t ON t.item_id = a.task_id JOIN items i ON i.id = a.task_id"
         " WHERE a.item_id = ?",
         (item_id,),
@@ -149,6 +179,7 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
     return {
         "task_id": row["task_id"],
         "task_title": shown.title(row["task_title"]),
+        "task_text": row["task_text"],
         "project": row["project"],
         "session_id": row["session_id"],
         "tool_use_id": row["tool_use_id"],

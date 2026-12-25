@@ -156,6 +156,13 @@ def start_task(path: str, task_id: int) -> bool:
         return True
 
 
+def note_active(path: str, task_id: int) -> None:
+    """The worker did something just now. The state and `updated_at` stay as they are."""
+    with transaction(path) as conn:
+        _task(conn, task_id, ("running",))
+        conn.execute("UPDATE worker_tasks SET active_at = ? WHERE item_id = ?", (now(), task_id))
+
+
 def cancel_task(path: str, task_id: int) -> None:
     """Only before it starts: a worker that runs would go on, and end a closed task."""
     with transaction(path) as conn:

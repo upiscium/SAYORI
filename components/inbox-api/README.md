@@ -154,6 +154,8 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/worker/tasks`：作業を作る（201）。`text`、`project`（プロジェクトの名前。フォルダのパスではない）、任意で `dedupe_key`（同じ値があれば 200 で、作らない）。
 - `GET /internal/worker/tasks`：`state` は `active`（既定。`running`・`waiting`）・`requested`（画面から頼まれ、まだ始まっていない）・`done`・`failed`。結果は `worker.result`。
 - `PUT /internal/worker/projects`：頼めるプロジェクトの名前を入れ替える（`names`。100 個まで）。フォルダの場所は受け取らない。
+- `POST /internal/worker/tasks/{task_id}/active`：作業役が今動いた（`worker.active_at` に時刻だけを残す。`running` のときだけ）。
+- 作業の `progress`（一覧にも付く）：`preparing`（準備中）・`answer`（答えを待っている）・`check`（確認の時刻を待っている）・null。
 - `POST /internal/worker/tasks/{task_id}/start`：頼まれた作業を取る（`requested` → `running`）。`first` が true になるのは 1 回だけ。
 - `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、始まる前に取り消す（`closed`）。知らないプロジェクトは 422。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。

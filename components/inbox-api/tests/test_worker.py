@@ -548,3 +548,44 @@ def test_only_the_screen_orders(client, projects):
     client.cookies.clear()
     assert client.post(path, json=body).status_code == 401
     assert client.post(path, json=body, headers=INTERNAL).status_code == 401
+
+
+def test_progress_says_what_a_task_is_at(client, projects):
+    def progress(t):
+        (row,) = [i for i in client.get("/api/items").json()["items"] if i["id"] == t]
+        assert get(client, t)["worker"]["progress"] == row["progress"]
+        return row["progress"]
+
+    t = order(client)
+    assert progress(t) is None
+    client.post(f"/internal/worker/tasks/{t}/start")
+    assert progress(t) == "preparing"
+    client.put(f"/internal/worker/tasks/{t}/session", json={"session_id": "s-1"})
+    assert progress(t) is None
+    before = get(client, t)
+    assert before["worker"]["active_at"] is None
+    assert client.post(f"/internal/worker/tasks/{t}/active").status_code == 200
+    after = get(client, t)
+    assert after["worker"]["active_at"] and after["updated_at"] == before["updated_at"]
+    q = ask(client, t)
+    assert get(client, q)["worker"]["task_text"] == "一覧を新しい順にして"
+    assert progress(t) == "answer"
+    assert client.post(f"/internal/worker/tasks/{t}/active").status_code == 409
+    answer(client, q, ANSWERS)
+    assert progress(t) is None
+    resume(client, q)
+    check = {"task_id": t, "tool_use_id": "c1", "after_minutes": 10, "what": "a", "done_when": "b"}
+    assert client.post("/internal/worker/checks", json=check).status_code == 201
+    assert progress(t) == "check"
+
+
+def test_a_file_without_the_new_column_gets_it(db_path, clock):
+    old = db.SCHEMA.replace(",\n    active_at TEXT", "")
+    assert "active_at" not in old
+    with sqlite3.connect(db_path) as c:
+        c.executescript(old)
+        c.execute("INSERT INTO worker_tasks (item_id, project) VALUES (1, 'P')")
+    create_app(db_path, clock=clock)
+    create_app(db_path, clock=clock)  # and once is enough
+    with sqlite3.connect(db_path) as c:
+        assert c.execute("SELECT project, active_at FROM worker_tasks").fetchall() == [("P", None)]

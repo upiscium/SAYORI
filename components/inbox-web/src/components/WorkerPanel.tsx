@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { api, ApiError, type Item, type WorkerQuestion } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { api, ApiError, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
 import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
@@ -38,6 +38,12 @@ export function WorkerPanel({ item, busy, act }: Props) {
       <p className={styles.meta}>
         <a href={`/?item=${item.worker?.task_id}`}>この質問が出た作業を開く</a>（{item.worker?.project}）
       </p>
+      {item.worker?.task_text && (
+        <p className={styles.meta}>
+          頼んだこと：
+          <span className={styles.excerpt}>{item.worker.task_text}</span>
+        </p>
+      )}
       {item.state === "answered" && (
         <p className={styles.waiting}>答えました。作業役が続きを始めるのを待っています（1〜2 分）。</p>
       )}
@@ -47,7 +53,34 @@ export function WorkerPanel({ item, busy, act }: Props) {
       ) : (
         <Operation item={item} busy={busy} act={act} />
       )}
+      {item.state !== "needs_answer" && item.state !== "awaiting_go" && <NextAsk id={item.id} />}
     </section>
+  );
+}
+
+/** 答えた後に、ほかの開いている質問への道を出す。続けて許可を押してしまわないよう、自動では移らない。 */
+function NextAsk({ id }: { id: number }) {
+  const [open, setOpen] = useState<number[]>([]);
+  useEffect(() => {
+    let gone = false;
+    api<ItemList>("/items?kind=worker_ask").then(
+      ({ items }) => {
+        if (gone) return;
+        const asks = items.filter((i) => i.state === "needs_answer" || i.state === "awaiting_go");
+        setOpen(asks.map((i) => i.id).filter((other) => other !== id));
+      },
+      () => {}, // 取れなければ出さない。一覧からは、いつもどおり開ける。
+    );
+    return () => {
+      gone = true;
+    };
+  }, [id]);
+  if (open.length === 0) return null;
+  // 一覧は新しい順なので、最後が一番長く待っている。
+  return (
+    <p>
+      <a href={`/?item=${open[open.length - 1]}`}>次の質問（あと {open.length} 件）</a>
+    </p>
   );
 }
 
@@ -83,7 +116,14 @@ function Task({ item, busy, act }: Props) {
         </>
       )}
       {item.state === "closed" && <p className={styles.waiting}>始まる前に取り消しました。</p>}
-      {item.state === "running" && <p className={styles.waiting}>作業役が動いています。</p>}
+      {item.state === "running" && (
+        <p className={styles.waiting}>
+          {item.worker?.progress === "preparing"
+            ? "作業場所を準備しています。"
+            : "作業役が動いています" +
+              (item.worker?.active_at ? `（最後に動いたのは ${formatTime(item.worker.active_at)}）。` : "。")}
+        </p>
+      )}
       {item.state === "waiting" && (
         <p className={styles.waiting}>{asks.some((ask) => ask.state === "needs_answer" || ask.state === "awaiting_go")
             ? "下の質問の答えを待っています。"

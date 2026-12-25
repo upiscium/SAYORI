@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS request_actions (
 CREATE TABLE IF NOT EXISTS worker_tasks (
     item_id INTEGER PRIMARY KEY REFERENCES items(id),
     project TEXT NOT NULL,
-    session_id TEXT
+    session_id TEXT,
+    active_at TEXT
 );
 CREATE TABLE IF NOT EXISTS worker_projects (
     name TEXT PRIMARY KEY
@@ -243,6 +244,13 @@ def _add_archived_at(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE items ADD COLUMN archived_at TEXT")
 
 
+def _add_worker_columns(conn: sqlite3.Connection) -> None:
+    """Add what `worker_tasks` got later (NULL for every row)."""
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(worker_tasks)")]
+    if columns and "active_at" not in columns:
+        conn.execute("ALTER TABLE worker_tasks ADD COLUMN active_at TEXT")
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring an older file up to SCHEMA, in one transaction."""
     conn.execute("BEGIN IMMEDIATE")
@@ -251,6 +259,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_archived_at(conn)
         _widen_items(conn)
         _widen_request_actions(conn)
+        _add_worker_columns(conn)
     except BaseException:
         conn.execute("ROLLBACK")
         raise

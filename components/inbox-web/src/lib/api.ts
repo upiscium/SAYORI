@@ -55,7 +55,11 @@ export interface ItemSummary {
   archived_at: string | null;
   /** 作業役の作業で、予約した確認が抜けている。 */
   check_late?: boolean;
+  /** 動いている作業の、状態だけでは分からない様子。 */
+  progress?: Progress | null;
 }
+
+export type Progress = "preparing" | "answer" | "check";
 
 export interface Draft {
   version: number;
@@ -102,7 +106,12 @@ export interface WorkerDetails {
   asks?: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
   checks?: WorkerCheck[];
   check_late?: boolean;
+  progress?: Progress | null;
+  /** 作業役が最後に動いた時刻。 */
+  active_at?: string | null;
   task_id?: number;
+  task_title?: string;
+  task_text?: string;
   tool?: string;
   /** 許可を求めている操作の全文。見えない文字は、inbox-api が番号に直してある。 */
   shown?: string | null;

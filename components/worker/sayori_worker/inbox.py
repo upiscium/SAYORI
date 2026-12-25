@@ -86,6 +86,10 @@ class Inbox:
         """Take a task ordered on the screen. False when it was taken before."""
         return bool(self._call("POST", f"/tasks/{task_id}/start")["first"])
 
+    def active(self, task_id: int) -> None:
+        """Say that the worker did something just now, and nothing of what it did."""
+        self._call("POST", f"/tasks/{task_id}/active")
+
     def set_session(self, task_id: int, session_id: str) -> None:
         self._call("PUT", f"/tasks/{task_id}/session", {"session_id": session_id})
 
