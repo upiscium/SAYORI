@@ -196,7 +196,7 @@ function Operation({ item, busy, act }: Props) {
   const answer = item.worker?.answer;
   return (
     <>
-      <h3 className={styles.sectionTitle}>実行しようとしていること（{item.worker?.tool}）</h3>
+      <h3 className={styles.sectionTitle}>実行しようとしていること（{item.worker?.tool === "publish" ? "GitHub に出す" : item.worker?.tool}）</h3>
       {/* 許可するのは、ここに見えているものの全部。省かずに、そのままの文字で見せる。 */}
       {item.worker?.shown ? (
         <pre className={styles.command}>{item.worker.shown}</pre>

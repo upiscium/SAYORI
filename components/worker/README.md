@@ -9,7 +9,8 @@ sayori-worker tick                                              # 答えの入�
 ```
 
 - `run` は内部用（`dispatch` と `tick` が起動する）。
-- 終わった作業は、手元のブランチ `worker/<番号>` に commit する。push はしない（GO の後にプログラムが push する部分は、まだ無い）。worktree とブランチは消さない。
+- 終わった作業は、手元のブランチ `worker/<番号>` に commit する。worktree とブランチは消さない。
+- 設定に `github` のあるプロジェクトでは、続けて「GitHub に出す」の許可を待つ。許可すると、`tick` の次の回に、プログラムがその commit だけを push し、Draft PR を作る（モデルは使わない。`gh` のサインインを使う）。本文は作業役の報告そのもので、許可の画面に全部出る。却下すると、手元のブランチのまま終わる。
 - コマンドは、許可を待たずにサンドボックスの中で動く（下の確認のコマンドを除く）。通信、worktree の外と `.git` への書き込みはできない。ホーム、`/tmp`、`/run/user`、`/mnt`、`/srv`、`/var` などは空に見え、worktree・元の `.git`・作業の一時フォルダだけが読める。ほかに要る場所は `allow_read` に書く。`/etc` など、上に無い場所の、利用者の権限で読めるファイルは読める。
 - `setup` は `UV_LINK_MODE=copy` を付けて動かす。依存の本体が外の保管場所とつながっていると（ハードリンク）、作業場所の中で書き換えただけで外も変わるため。準備の後につながったファイルが残っていれば、作業を始めずに「できなかった」にする。
 - 作業役の worktree の下のフォルダで、中身を見る前に git などの道具を動かさない。作業役が置いた設定に書かれたコマンドが、利用者の権限で動くことがある。
@@ -76,7 +77,8 @@ token_file = "~/.config/sayori/inbox-token"
 
 [projects.SAYORI]
 repo = "~/src/SAYORI"
-base = "main"
+base = "origin/main"
+github = "owner/SAYORI"   # Draft PR の相手（owner/repo）。書かなければ、手元の commit で終わる
 setup = ["cd components/inbox-api && uv sync --locked -q"]   # 作業役の起動の前に、外で 1 回だけ動く
 
 [projects.SAYORI.tests]   # テスト（作業役に、このとおりに走らせるよう伝える）
