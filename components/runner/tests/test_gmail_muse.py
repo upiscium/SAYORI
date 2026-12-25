@@ -96,7 +96,7 @@ def collect(answer: Any, env: dict[str, str] = ENV) -> tuple[Result, FakeJobs]:
 
 
 class CheckTest(unittest.TestCase):
-    def test_answers_not_ok_not_searched_of_another_shape_or_with_a_duplicate_fail(self) -> None:
+    def test_answers_not_ok_not_searched_or_of_another_shape_fail(self) -> None:
         bad_thread = THREAD | {"thread_id": "NOT-AN-ID"}
         cases = {
             "not ok": good(THREAD, ok=False),
@@ -111,13 +111,17 @@ class CheckTest(unittest.TestCase):
             "needs_reply not bool": good(THREAD | {"needs_reply": "no"}),
             "thread not an object": good() | {"threads": ["x"]},
             "too many": good(*[THREAD | {"thread_id": f"{i:016x}"} for i in range(51)]),
-            "duplicate thread": good(THREAD, THREAD | {"category": "info"}),
         }
         for name, answer in cases.items():
             with self.subTest(name):
                 result, _ = collect(answer)
                 self.assertFalse(result.ok)
                 self.assertEqual((result.action, result.info), ((), ()))
+
+    def test_a_thread_given_twice_is_one_entry(self) -> None:
+        result, _ = collect(good(THREAD | {"category": "info"}, THREAD | {"category": "action"}))
+        self.assertTrue(result.ok)
+        self.assertEqual((len(result.action), len(result.info)), (1, 0))
 
     def test_searched_with_no_mail_succeeds(self) -> None:
         result, _ = collect(good())

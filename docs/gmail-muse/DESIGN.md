@@ -29,7 +29,7 @@ SAYORI が時刻どおりに依頼を置き、澪が Gmail を読んで仕分け
 - 答えの形：`{"ok": true, "searched": true, "truncated": false, "threads": [...]}`。
 - 各スレッドの項目：今と同じ 7 つ（`thread_id`、`from`、`subject`、`category`、`summary`、`needs_reply`、`urgent`）。
 - 失敗の扱い：`searched` が `true` でなければ失敗にする。検索できなかったことを「メール 0 件」と取り違えないため。ただし、これは澪の申告で、今のように検索の実行そのものを確かめることはできない。
-- 検査：型、長さ、スレッド ID の形、重複を、今の `gmail_triage.py` と同じ規則で確かめる。リンクは今と同じく、SAYORI がスレッド ID から作る。
+- 検査：型、長さ、スレッド ID の形、重なりを、今の `gmail_triage.py` と同じ規則で確かめる。リンクは今と同じく、SAYORI がスレッド ID から作る。
 
 ### 3.2 急ぎで見る範囲
 

@@ -153,9 +153,28 @@ class ParseTest(unittest.TestCase):
         with self.subTest("not an object"), self.assertRaises(TriageError):
             gmail_triage.parse(cli_output(["1a27996ee215f0ec"]))  # type: ignore[list-item]
 
-    def test_refuses_duplicates_and_too_many(self) -> None:
-        with self.assertRaises(TriageError):
-            gmail_triage.parse(cli_output([THREAD, THREAD]))
+    def test_a_thread_given_twice_keeps_what_asks_more(self) -> None:
+        info = THREAD | {"category": "info", "needs_reply": False, "summary": "知らせ"}
+        info |= {"urgent": True}
+        for given in ([THREAD, info], [info, THREAD]):
+            (thread,) = gmail_triage.parse(cli_output(given)).threads
+            self.assertEqual((thread.category, thread.summary), ("action", THREAD["summary"]))
+            self.assertEqual((thread.needs_reply, thread.urgent), (True, True))
+            self.assertEqual(thread.subject, THREAD["subject"])
+
+    def test_another_mail_under_the_same_id_is_still_seen(self) -> None:
+        other = THREAD | {"subject": "別の" + "件" * 400, "category": "info"}
+        (thread,) = gmail_triage.parse(cli_output([other, THREAD])).threads
+        self.assertTrue(thread.subject.startswith("日程の確認 ／ 別の件"))
+        self.assertLessEqual(len(thread.subject), gmail_triage.MAX_SUBJECT)
+        dropped = other | {"category": "drop"}
+        (thread,) = gmail_triage.parse(cli_output([dropped, THREAD])).threads
+        self.assertEqual(thread.subject, "日程の確認")
+
+    def test_refuses_too_many_but_counts_a_thread_once(self) -> None:
+        full = [THREAD | {"thread_id": f"{i:016x}"} for i in range(gmail_triage.MAX_THREADS)]
+        got = gmail_triage.parse(cli_output([*full, full[0]])).threads
+        self.assertEqual(len(got), gmail_triage.MAX_THREADS)
         many = [THREAD | {"thread_id": f"{i:016x}"} for i in range(gmail_triage.MAX_THREADS + 1)]
         with self.assertRaises(TriageError):
             gmail_triage.parse(cli_output(many))
