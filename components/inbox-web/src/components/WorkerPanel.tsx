@@ -183,7 +183,8 @@ function Questions({ item, busy, act }: Props) {
 
 function Operation({ item, busy, act }: Props) {
   // 後で確かめるコマンドの許可は、この作業の間、同じコマンドに効く。ほかの操作は 1 回だけ。
-  const repeats = item.worker?.tool?.split("__").pop() === "check_later";
+  const repeats =
+    item.worker?.tool?.split("__").pop() === "check_later" && item.worker?.input?.command !== undefined;
   const [reason, setReason] = useState("");
   const answer = item.worker?.answer;
   return (

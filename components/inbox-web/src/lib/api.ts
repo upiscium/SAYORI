@@ -93,7 +93,7 @@ export interface WorkerCheck {
   due_at: string;
   what: string;
   command: string | null;
-  state: "scheduled" | "resumed" | "closed";
+  state: "scheduled" | "resumed" | "done" | "closed";
 }
 
 /** 作業役の項目に付く値。作業には asks、質問・承認には tool から下が入る。 */

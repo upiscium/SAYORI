@@ -50,7 +50,8 @@ export function stateLabelOf(item: {
 
 export const checkLabel: Record<WorkerCheck["state"], string> = {
   scheduled: "予約",
-  resumed: "確かめた",
+  resumed: "作業役に渡した",
+  done: "確かめた",
   closed: "やめた",
 };
 

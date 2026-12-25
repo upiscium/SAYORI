@@ -81,6 +81,15 @@ def _scheduled(conn: sqlite3.Connection, task_id: int) -> bool:
     return row is not None
 
 
+def _drop_scheduled(conn: sqlite3.Connection, task_id: int) -> None:
+    """The worker goes on, so it does not wait for a check: it never heard that one was stored."""
+    conn.execute(
+        "UPDATE worker_checks SET state = 'closed', updated_at = ?"
+        " WHERE task_id = ? AND state = 'scheduled'",
+        (now(), task_id),
+    )
+
+
 def create_task(path: str, text: str, project: str, key: str | None) -> tuple[int, bool]:
     """Return (item_id, created). A repeated key returns the task that is there."""
     dedupe_key = None if key is None else "worker:" + key
@@ -121,7 +130,10 @@ def set_session(path: str, task_id: int, session_id: str) -> None:
 
 
 def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
-    """`done` needs every ask taken up. `failed` closes what is left: nobody will take it up."""
+    """`done` needs every ask taken up. `failed` closes what is left: nobody will take it up.
+
+    A check that was to be made and was not is named in the result, whatever the task failed of.
+    """
     with transaction(path) as conn:
         _task(conn, task_id, ACTIVE_TASK_STATES)
         left = _unfinished(conn, task_id)
@@ -129,9 +141,16 @@ def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
             raise Conflict("the task has unfinished asks")
         if outcome == "done" and _scheduled(conn, task_id):
             raise Conflict("the task has a check to come")
+        missed = conn.execute(
+            "SELECT what FROM worker_checks WHERE task_id = ? AND state IN ('scheduled', 'resumed')"
+            " ORDER BY id",
+            (task_id,),
+        ).fetchall()
+        if outcome == "failed" and missed:
+            text += "\n\n確認が抜けています：\n" + "\n".join(f"- {r['what']}" for r in missed)
         conn.execute(
             "UPDATE worker_checks SET state = 'closed', updated_at = ?"
-            " WHERE task_id = ? AND state = 'scheduled'",
+            " WHERE task_id = ? AND state IN ('scheduled', 'resumed')",
             (now(), task_id),
         )
         for ask_id in left:
@@ -167,6 +186,7 @@ def create_ask(
                 raise Conflict("the tool call belongs to another task")
             return row["item_id"], False
         _task(conn, task_id, ACTIVE_TASK_STATES)
+        _drop_scheduled(conn, task_id)
         state = "needs_answer" if tool == QUESTION_TOOL else "awaiting_go"
         item_id = _insert_item(conn, "worker_ask", state, _ask_title(tool, tool_input), "", None)
         conn.execute(
@@ -272,7 +292,7 @@ def create_check(
                 raise Conflict("the tool call belongs to another task")
             return dict(row), False
         _task(conn, task_id, ACTIVE_TASK_STATES)
-        if _unfinished(conn, task_id) or _scheduled(conn, task_id):
+        if _unfinished(conn, task_id):
             raise Conflict("the task already waits")
         allowed = _allowed_checks(conn, task_id)
         if command is not None and all(i.get("command") != command for _, i in allowed):
@@ -282,6 +302,7 @@ def create_check(
         ).fetchone()[0]
         if made >= MAX_CHECKS and all(call != tool_use_id for call, _ in allowed):
             raise NeedsGo("the task has used its checks")
+        _drop_scheduled(conn, task_id)
         ts = now()
         due = datetime.fromisoformat(ts) + timedelta(minutes=after_minutes)
         cur = conn.execute(
@@ -309,8 +330,9 @@ def take_check(path: str, check_id: int) -> bool:
         row = conn.execute("SELECT * FROM worker_checks WHERE id = ?", (check_id,)).fetchone()
         if row is None:
             raise NotFound(check_id)
-        if row["state"] == "resumed":
+        if row["state"] in ("resumed", "done"):
             return False
+        _task(conn, row["task_id"], ACTIVE_TASK_STATES)
         ts = now()
         if row["state"] != "scheduled" or row["due_at"] > ts:
             raise Conflict("the check is not due")
@@ -320,6 +342,20 @@ def take_check(path: str, check_id: int) -> bool:
         )
         _set_state(conn, row["task_id"], "running")
         return True
+
+
+def finish_check(path: str, check_id: int) -> None:
+    """The worker has what the check gave. Before this, the check counts as not made."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT state FROM worker_checks WHERE id = ?", (check_id,)).fetchone()
+        if row is None:
+            raise NotFound(check_id)
+        if row["state"] not in ("resumed", "done"):
+            raise Conflict(f"invalid transition from {row['state']}")
+        conn.execute(
+            "UPDATE worker_checks SET state = 'done', updated_at = ? WHERE id = ?",
+            (now(), check_id),
+        )
 
 
 # --- reading

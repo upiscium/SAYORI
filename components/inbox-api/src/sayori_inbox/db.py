@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS worker_checks (
     what TEXT NOT NULL,
     done_when TEXT NOT NULL,
     command TEXT,
-    state TEXT NOT NULL CHECK (state IN ('scheduled', 'resumed', 'closed')),
+    state TEXT NOT NULL CHECK (state IN ('scheduled', 'resumed', 'done', 'closed')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

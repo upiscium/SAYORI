@@ -11,7 +11,7 @@ from .service import REQUEST_OPEN_STATES, WORKER_KINDS, NotFound
 
 # Kinds with their own routes: their makers' lists and 澪 do not get them with the others.
 OWN_ROUTE_KINDS = ("request", *WORKER_KINDS)
-# A check nobody took this long after its time, or taken this long ago with nothing after it, has
+# A check nobody took this long after its time, or taken this long ago and still not made, has
 # been missed. Worked out here on reading: what takes the checks up cannot report its own end.
 CHECK_LATE_MINUTES = 10
 CHECK_STUCK_MINUTES = 60
@@ -31,9 +31,9 @@ def _late_tasks(conn: sqlite3.Connection) -> set[int]:
 
     rows = conn.execute(
         "SELECT c.task_id FROM worker_checks c JOIN items i ON i.id = c.task_id"
-        " WHERE (c.state = 'scheduled' AND c.due_at < ?) OR (c.state = 'resumed'"
-        "   AND i.state = 'running' AND i.updated_at < ?"
-        "   AND c.id = (SELECT MAX(id) FROM worker_checks WHERE task_id = c.task_id))",
+        " WHERE i.state IN ('running', 'waiting') AND ("
+        "   (c.state = 'scheduled' AND c.due_at < ?)"
+        "   OR (c.state = 'resumed' AND c.updated_at < ?))",
         (ago(CHECK_LATE_MINUTES), ago(CHECK_STUCK_MINUTES)),
     ).fetchall()
     return {r["task_id"] for r in rows}

@@ -221,3 +221,8 @@ def due_checks(request: Request) -> list[dict[str, Any]]:
 @internal.post("/checks/{check_id}/resumed")
 def take_check(request: Request, check_id: int) -> dict[str, Any]:
     return {"first": worker.take_check(_path(request), check_id)}
+
+
+@internal.post("/checks/{check_id}/done", status_code=204)
+def finish_check(request: Request, check_id: int) -> None:
+    worker.finish_check(_path(request), check_id)

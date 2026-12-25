@@ -31,6 +31,11 @@ def take(client, i, expect=200):
     return r.json().get("first")
 
 
+def made(client, i, expect=204):
+    r = client.post(f"/internal/worker/checks/{i}/done")
+    assert r.status_code == expect, r.text
+
+
 def move(db_path, minutes, table="worker_checks", column="due_at"):
     """Put a time `minutes` before now."""
     then = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="microseconds")
@@ -78,8 +83,13 @@ def test_a_failed_task_closes_its_check(client, db_path):
 
 def test_one_thing_to_wait_for_at_a_time(client):
     t = task(client)
-    check(client, t)
-    check(client, t, "toolu_c2", expect=409)
+    # A worker that makes another call never heard that the first was stored.
+    c1 = check(client, t)
+    c2 = check(client, t, "toolu_c2")
+    checks = get(client, t)["worker"]["checks"]
+    assert [(c["id"], c["state"]) for c in checks] == [(c1, "closed"), (c2, "scheduled")]
+    push(client, t, "toolu_q")
+    assert [c["state"] for c in get(client, t)["worker"]["checks"]] == ["closed", "closed"]
     other = task(client)
     push(client, other)
     check(client, other, "toolu_c3", expect=409)
@@ -153,10 +163,31 @@ def test_a_missed_check_shows_without_anyone_reporting_it(client, db_path):
 
     take(client, c)  # late, but taken: the worker is on it
     assert row(client, t)["check_late"] is False
-    move(db_path, 61, "items", "updated_at")
+    move(db_path, 61, column="updated_at")
     assert [row(client, i)["check_late"] for i in (first, t)] == [False, True]
-    finish(client, t)
+    made(client, c)  # however long the worker goes on after it
+    move(db_path, 61, column="updated_at")
     assert row(client, t)["check_late"] is False
+
+
+def test_a_failure_names_only_the_checks_that_were_not_made(client, db_path):
+    for steps, missed in (((), True), ((take,), True), ((take, made), False)):
+        t = task(client)
+        c = check(client, t, f"toolu_{len(steps)}")
+        move(db_path, 1)
+        for step in steps:
+            step(client, c)
+        finish(client, t, "failed")
+        assert (
+            "確認が抜けています：\n- CI の結果" in get(client, t)["events"][-1]["body"]
+        ) is missed
+        assert row(client, t)["check_late"] is False
+
+
+def test_only_a_check_that_was_taken_is_made(client):
+    c = check(client, task(client))
+    made(client, c, expect=409)
+    made(client, c + 1, expect=404)
 
 
 def test_the_command_is_shown_last_with_what_a_go_means(client):
@@ -181,3 +212,4 @@ def test_checks_need_the_internal_key(db_path, clock):
     assert anon.post("/internal/worker/checks", json={}).status_code == 401
     assert anon.get("/internal/worker/checks/due").status_code == 401
     assert anon.post("/internal/worker/checks/1/resumed").status_code == 401
+    assert anon.post("/internal/worker/checks/1/done").status_code == 401
