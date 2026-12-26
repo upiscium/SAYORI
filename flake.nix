@@ -10,6 +10,8 @@
     {
       # NixOS のホストで動かす設定（compose の起動、timer、ポート）。
       nixosModules.sayori = import ./nix/module.nix self;
+      # 返事待ちのセッションを知らせる設定（SAYORI を動かさないホストにも入れる）。
+      nixosModules.report = import ./nix/report.nix self;
       nixosModules.default = self.nixosModules.sayori;
     } //
     flake-utils.lib.eachDefaultSystem (system:

@@ -1,0 +1,7 @@
+# ruff の設定だけを置く。report は標準ライブラリだけで動く（依存なし）。
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

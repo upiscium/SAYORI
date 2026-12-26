@@ -38,6 +38,12 @@ jobs:
       - run: uvx ruff check .
       - run: uvx ruff format --check .
       - run: python3 -m unittest discover -s tests -t .
+      - name: report（返事待ちのセッションを知らせるプログラム）
+        working-directory: components/report
+        run: |
+          uvx ruff check .
+          uvx ruff format --check .
+          python3 -m unittest discover -s tests -t .
       - name: connectors（澪 の側に置く Connector）
         working-directory: connectors
         run: |
