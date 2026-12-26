@@ -157,10 +157,12 @@ def test_of_two_with_one_id_the_waiting_one_counts(web, send) -> None:
 
 def test_an_ended_entry_does_not_hide_the_conversation_taken_up_again(web, send) -> None:
     send(session())
-    open_now, ended = {"status": "busy"}, {"status": None, "state": "done"}
-    for pair in ([open_now, ended], [ended, open_now]):
-        send(*(session(**values) for values in pair))
-        assert states(web) == {}
+    open_now = {"status": "busy"}
+    for state in ("done", "blocked"):
+        gone = {"status": None, "state": state}
+        for pair in ([open_now, gone], [gone, open_now]):
+            send(*(session(**values) for values in pair))
+            assert states(web) == {}
 
 
 def test_a_long_name_is_cut_after_it_is_written_out(web, send) -> None:

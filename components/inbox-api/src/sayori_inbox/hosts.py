@@ -50,9 +50,10 @@ def _state(session: dict[str, Any], before: str | None) -> str | None:
 def _weight(session: dict[str, Any]) -> int:
     """The same conversation can be in the list twice. The one that waits counts, then one that
     is open now: a background session that ended stays in the list when it is taken up again."""
-    if session.get("status") == "waiting" or session.get("state") == "blocked":
-        return 2
-    return 1 if session.get("status") else 0
+    status, blocked = session.get("status"), session.get("state") == "blocked"
+    if status == "waiting" or (status and blocked):
+        return 3
+    return 2 if status else int(blocked)
 
 
 def report(
