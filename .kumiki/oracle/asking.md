@@ -13,3 +13,4 @@ KUMIKI ADR-0016 D4 の 8 つ：
 SAYORI で足すもの：
 - **A1** 本人のスマホに届くもの（通知の数・時刻・文面の形）を変えるとき。
 - **A2** never.md に当たるとき（N1〜N11）。
+- **A3** SAYORI を変える PR を merge するとき（初期段階の間。criteria.md#C8）。
