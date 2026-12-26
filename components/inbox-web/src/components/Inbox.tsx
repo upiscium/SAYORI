@@ -15,6 +15,7 @@ import {
 import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
+import { Sessions } from "./Sessions";
 import styles from "./inbox.module.css";
 
 const REFRESH_MS = 60_000;
@@ -209,6 +210,8 @@ export function Inbox() {
                   (asking > 0 ? `・聞いています ${asking} 件` : "")}
           </p>
         </header>
+
+        {!showArchived && <Sessions />}
 
         {!showArchived && (
           <form

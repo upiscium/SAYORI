@@ -21,6 +21,7 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 | `SAYORI_INBOX_INTERNAL_TOKEN` | `/internal/*` の共有の鍵。 | `/internal/*` はすべて 503（開かない）。 |
 | `SAYORI_MUSE_TOKEN` | `/muse/*` で 澪（Muse）が示す鍵。`/internal/*` の鍵と同じ値にはできない。 | `/muse/*` はすべて 503（開かない）。同じ値のときも 503。 |
 | `SAYORI_MUSE_REQUESTS` | 澪 から頼む受け口（`/muse/requests*` の 3 つ）のスイッチ。値の前後の空白を除き、小文字にして `true` のときだけ動かす（`1`・`yes`・`on` などは止める）。鍵の検査の後に効く。`/muse/*` のほかの経路・`/api/*`・`/internal/*` は変わらない。 | 止める（既定）。3 つの受け口は正しい鍵でも 404（無い項目と同じ形）で、何も作らず変えない。鍵なし・誤った鍵は 401、`SAYORI_MUSE_TOKEN` が無ければ 503 のまま。 |
+| `SAYORI_HOST_TOKENS` | `/hosts/report` で各ホストが示す鍵。`名前=鍵,名前=鍵`。名前は英小文字・数字・`-`（32 字まで）、鍵は 32 字以上で、ホストごとに別の値。形が違うもの、ほかの鍵と同じもの、重なったものは使わない（何番目かだけをログに出す）。 | `/hosts/*` はすべて 503（開かない）。画面にも何も出ない。 |
 
 ### 合言葉のハッシュの作り方
 
@@ -146,6 +147,14 @@ uv run python -m sayori_inbox.passphrase
 `/muse/*` は `Authorization: Bearer <澪 用の鍵>` が要る（無い・違う鍵は 401。`/internal/*` の鍵やログインの Cookie では入れない）。違う鍵が同じ送信元から 5 回続くと、15 分受け付けない（429）。送る本文は 256 KiB まで（超えると 413。`Content-Length` が無いと 411）。依頼・返事の中身と、用件・結果の文はログに書かない。
 
 状態コード：セッションが無ければ 401、`Origin` が合わなければ 403、無い項目は 404、種類に合わない操作・図に無い遷移・`base_version` の食い違いは 409、形の違う入力は 422。
+
+### 返事を待っているセッション（設計：`docs/waiting/DESIGN.md`）
+
+項目ではなく、今の様子だけを表 `waiting_hosts`・`waiting_sessions` に持つ。報告が届くたびに、そのホストの分を丸ごと合わせる。
+
+- `POST /hosts/report`：ホストの鍵（`SAYORI_HOST_TOKENS`）で送る。どのホストかは鍵で決まる。`sessions` は一覧（200 件まで。`id`・`name`・`folder`・`remote_id`・`status`・`waiting_for`・`state`）で、一覧を読めなかったときは `null`。知らない値のセッションがあると、その行を前のまま残し、「一覧を読めていない」とみなす。本文は 64 KiB まで（超えると 413）。
+- `GET /api/hosts/waiting`・`GET /internal/hosts/waiting`：`waiting`（待っているもの）・`ended`（終わって 24 時間まで）・`hosts`（鍵のあるホストごとの `trouble`：`new`・`silent`（10 分報告が無い）・`unreadable`・`null`）。
+- `POST /internal/hosts/told`：スマホに知らせた待ち（`host`・`id`・`since`）とホストに印を付ける。`since` が違えば、別の待ちなので付けない。
 
 ## 作業役（`/internal/worker/*` と `/api/worker/*`）
 

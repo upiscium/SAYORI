@@ -239,3 +239,21 @@ class InboxClient:
     def worker_items(self, path: str) -> list[dict[str, Any]]:
         """`asks?state=open|answered` or `tasks?state=active|done|failed`, with details."""
         return self._list("/internal/worker/" + path)
+
+    # --- 返事を待っているセッション (docs/waiting/DESIGN.md)
+
+    def waiting_sessions(self) -> dict[str, Any]:
+        """`waiting`, `ended` and `hosts`, as the screen shows them."""
+        res = self._call("GET", "/internal/hosts/waiting")
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        data = self._json(res)
+        if not isinstance(data.get("waiting"), list) or not isinstance(data.get("hosts"), list):
+            raise InboxError("response has no sessions")
+        return data
+
+    def told_waiting(self, sessions: list[dict[str, str]], hosts: list[str]) -> None:
+        payload = {"sessions": sessions, "hosts": hosts}
+        res = self._call("POST", "/internal/hosts/told", payload)
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")

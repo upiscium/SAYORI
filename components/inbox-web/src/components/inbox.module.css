@@ -192,9 +192,60 @@
   color: var(--attention);
 }
 
+.badge[data-session="question"],
+.badge[data-session="permission"],
+.badge[data-session="reply"] {
+  border-color: var(--attention);
+  color: var(--attention);
+}
+
+.badge[data-session="failed"],
 .badge[data-state="send_failed"] {
   border-color: var(--danger);
   color: var(--danger);
+}
+
+a.row {
+  text-decoration: none;
+}
+
+div.row {
+  cursor: default;
+}
+
+.sessions {
+  border-bottom: 1px solid var(--border);
+}
+
+.sessionsTitle {
+  margin: 0;
+  padding: 12px var(--space) 4px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.sessionsNote {
+  margin: 0;
+  padding: 0 var(--space) 8px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.sessionsNote[data-trouble] {
+  color: var(--attention);
+}
+
+.sessionsOpen {
+  color: var(--accent);
+}
+
+.sessionsEnded > summary {
+  min-height: 44px;
+  padding: 10px var(--space);
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  cursor: pointer;
 }
 
 .detail {

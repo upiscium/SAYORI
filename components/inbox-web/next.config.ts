@@ -16,6 +16,8 @@ const nextConfig: NextConfig = {
     return [
       { source: "/api/:path*", destination: `${inboxApiUrl}/api/:path*` },
       { source: "/muse/:path*", destination: `${inboxApiUrl}/muse/:path*` },
+      // 各ホストからの、返事待ちのセッションの報告（docs/waiting/DESIGN.md）。この 1 つの道だけを中継する。
+      { source: "/hosts/report", destination: `${inboxApiUrl}/hosts/report` },
       // 仕事ができるかの確認（サービスの稼働の一覧が見る。ログインは要らない）。
       { source: "/health", destination: `${inboxApiUrl}/health` },
     ];

@@ -77,6 +77,8 @@ class FakeInbox(_Fake):
         self.items: list[dict[str, Any]] = []
         self.fail_status: int | None = None  # answer every request with this status
         self.fail_comments: int | None = None  # answer only `comments` with this status
+        # What the hosts reported. None: an inbox-api from before that.
+        self.waiting: dict[str, Any] | None = {"waiting": [], "ended": [], "hosts": []}
         self.has_workers = True  # False: an inbox-api from before the workers
         super().__init__()
 
@@ -124,6 +126,19 @@ class FakeInbox(_Fake):
                     item["events"].append({"type": "comment", "actor": "sayori", "body": body})
                     return 200, item, {}
             return 404, {"detail": "not found"}, {}
+        if path.startswith("/internal/hosts/"):
+            if self.waiting is None:
+                return 404, {"detail": "Not Found"}, {}
+            if method == "GET" and path == "/internal/hosts/waiting":
+                return 200, self.waiting, {}
+            if method == "POST" and path == "/internal/hosts/told":
+                for told in record["json"]["sessions"]:
+                    for session in self.waiting["waiting"]:
+                        if {k: session[k] for k in ("host", "id", "since")} == told:
+                            session["told"] = True
+                for host in self.waiting["hosts"]:
+                    host["told"] = host["told"] or host["host"] in record["json"]["hosts"]
+                return 200, {"ok": True}, {}
         if method == "GET" and path.startswith("/internal/worker/"):
             if not self.has_workers:
                 return 404, {"detail": "Not Found"}, {}

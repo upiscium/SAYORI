@@ -1,5 +1,5 @@
 """Command line:
-`python3 -m sayori_runner digest|watchdog|work|urgent|ask-watch|worker-watch|notify`.
+`python3 -m sayori_runner digest|watchdog|work|urgent|ask-watch|worker-watch|session-watch|notify`.
 """
 
 import argparse
@@ -17,6 +17,7 @@ from . import (
     gmail_triage,
     muse,
     muse_work,
+    session_watch,
     slack,
     urgent,
     work,
@@ -46,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("urgent", help="tell at once about mail that should not wait for the digest")
     sub.add_parser("ask-watch", help="tell about requests that still have no result")
     sub.add_parser("worker-watch", help="tell what the workers wait for and how they ended")
+    sub.add_parser("session-watch", help="tell which Claude Code sessions wait for an answer")
     p = sub.add_parser("notify", help="send the notification for one item (manual check)")
     p.add_argument("--item", required=True, type=int, metavar="ID")
     return parser
@@ -115,4 +117,6 @@ def main(
         return ask_work.watch(ctx)
     if args.command == "worker-watch":
         return worker_watch.watch(ctx, now())
+    if args.command == "session-watch":
+        return session_watch.watch(ctx, now())
     return commands.notify(args.item, ctx)

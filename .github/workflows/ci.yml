@@ -132,6 +132,7 @@ jobs:
               text, n = re.subn(rf"(?m)^{key}=.*$", lambda m: f"{key}={value}", text)
               assert n == 1, key
           text += "\nSAYORI_MUSE_TOKEN=%s\n" % secrets.token_hex(24)
+          text += "SAYORI_HOST_TOKENS=ci=%s\n" % secrets.token_hex(24)
           open("sayori.env", "w").write(text)
           PY
       - name: Start

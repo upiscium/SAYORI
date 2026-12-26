@@ -128,6 +128,32 @@ export interface Item extends ItemSummary {
   actions?: RequestAction[];
 }
 
+/** どれかのホストで動いている Claude Code のセッション。 */
+export interface HostSession {
+  host: string;
+  id: string;
+  name: string;
+  folder: string;
+  state: "question" | "permission" | "reply" | "finished" | "failed";
+  since: string;
+  /** Claude の画面で開くためのリンク。無いセッションもある。 */
+  url: string | null;
+}
+
+export interface HostReport {
+  host: string;
+  /** new：まだ一度も報告が無い。silent：報告が途切れた。unreadable：ホストが一覧を読めない。 */
+  trouble: "new" | "silent" | "unreadable" | null;
+  reported_at: string | null;
+  list_at: string | null;
+}
+
+export interface WaitingSessions {
+  hosts: HostReport[];
+  waiting: HostSession[];
+  ended: HostSession[];
+}
+
 export interface ItemList {
   items: ItemSummary[];
   awaiting_go_count: number;

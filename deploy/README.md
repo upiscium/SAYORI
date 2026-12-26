@@ -122,6 +122,30 @@ systemctl list-timers 'sayori-*'
 
 更新は、ホストの設定で `nix flake lock --update-input sayori` をして rebuild する。
 
+## 返事を待っているセッションを集める
+
+各ホストの Claude Code のセッションのうち、返事を待っているものを受信箱に出す（設計：`docs/waiting/DESIGN.md`）。ホストごとに 1 回ずつ行う。
+
+1. 鍵を作る（`openssl rand -hex 32`）。SAYORI の `/etc/sayori/sayori.env` の `SAYORI_HOST_TOKENS` に `<ホストの名前>=<鍵>` を足し、同じ鍵を、そのホストの `/etc/sayori/report-token`（root だけが読める）に置く。
+2. ホストの設定に `nixosModules.report` を入れて、rebuild する。
+
+   ```nix
+   imports = [ inputs.sayori.nixosModules.report ];
+   services.sayori-report = {
+     enable = true;
+     user = "<Claude Code を使う利用者>";
+     # SAYORI と同じホストなら http://127.0.0.1:3400/hosts/report。ほかのホストからは TLS の前段を通す。
+     url = "https://<SAYORI 用のホスト名>/hosts/report";
+     claude = "<claude の実行ファイルの場所>";
+     exclude = [ "<作業役の作業場所>" "<MUSUBI のメインのフォルダ>" ];
+   };
+   ```
+
+3. ほかのホストから送るときは、TLS の前段の SAYORI 用のホスト名で、`/hosts/report` だけを足して転送する（下の「澪 と繋ぐ」の 2 と同じ）。
+4. SAYORI を起動し直すと、受信箱の上に「返事を待っているセッション」が出る。「まだ報告がありません」のままなら、そのホストで `systemctl status sayori-report` を見る。
+
+SAYORI を別の場所に移すときは、各ホストの `url` だけを変える。
+
 ## 澪（Muse）と繋ぐ（Muse Connector）
 
 澪 が SAYORI と直接やりとりするための経路（設計：`docs/muse/DESIGN.md`）。繋ぐ前でも、Slack は ntfy だけの経路（`docs/slack/DESIGN.md`）で動く。次を 1 回ずつ行う。
