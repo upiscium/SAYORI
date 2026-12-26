@@ -1,4 +1,5 @@
-"""Access control: the gate in front of `/api/*`, `/internal/*` and `/muse/*`; login / logout."""
+"""Access control: the gate in front of `/api/*`, `/internal/*`, `/muse/*` and
+`/hosts/*`; login / logout."""
 
 import logging
 from collections.abc import Awaitable, Callable
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOGIN_PATH = "/api/session"
 MUSE_MAX_BODY = 256 * 1024
+HOST_MAX_BODY = 64 * 1024
 
 router = APIRouter(prefix="/api")
 
@@ -46,6 +48,10 @@ def install_gate(app: FastAPI) -> None:
                 return _deny(401, "unauthorized")
         elif _under(path, "/muse"):
             refused = _muse_gate(request, settings)
+            if refused is not None:
+                return refused
+        elif _under(path, "/hosts"):
+            refused = _host_gate(request, settings)
             if refused is not None:
                 return refused
         elif _under(path, "/api"):
@@ -81,11 +87,31 @@ def _muse_gate(request: Request, settings: Settings) -> JSONResponse | None:
     if not ok:
         logger.warning("muse token wrong from %s", source)
         return _deny(401, "unauthorized")
+    return _too_large(request, MUSE_MAX_BODY)
+
+
+def _host_gate(request: Request, settings: Settings) -> JSONResponse | None:
+    """`/hosts/*`: each host has a token of its own, which also says which host it is.
+
+    Wrong tokens are not counted: behind the relay all hosts have one source address, so one
+    host with an old token would shut the others out. The tokens are too long to guess."""
+    if not settings.host_tokens:
+        return _deny(503, "host tokens are not configured")
+    given = request.headers.get("authorization")
+    # Every token is compared, so the time does not tell which one was close.
+    found = [name for name, token in settings.host_tokens.items() if check_bearer(given, token)]
+    if not found:
+        return _deny(401, "unauthorized")
+    request.state.host = found[0]
+    return _too_large(request, HOST_MAX_BODY)
+
+
+def _too_large(request: Request, limit: int) -> JSONResponse | None:
     if request.method not in SAFE_METHODS:
         length = request.headers.get("content-length", "")
         if not length.isdigit():
             return _deny(411, "content-length is required")
-        if int(length) > MUSE_MAX_BODY:
+        if int(length) > limit:
             return _deny(413, "too large")
     return None
 

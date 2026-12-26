@@ -110,6 +110,23 @@ CREATE TABLE IF NOT EXISTS worker_checks (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS waiting_hosts (
+    host TEXT PRIMARY KEY,
+    reported_at REAL NOT NULL,
+    list_at REAL,
+    told_at REAL
+);
+CREATE TABLE IF NOT EXISTS waiting_sessions (
+    host TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    remote_id TEXT,
+    state TEXT NOT NULL,
+    since REAL NOT NULL,
+    told_at REAL,
+    PRIMARY KEY (host, session_id)
+);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts

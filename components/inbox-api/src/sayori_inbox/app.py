@@ -6,7 +6,7 @@ from collections.abc import Callable
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from . import api, auth, jobs, service, worker_api
+from . import api, auth, hosts_api, jobs, service, worker_api
 from .config import load_settings
 from .db import init_db, resolve_db_path
 from .health import check as check_health
@@ -59,4 +59,7 @@ def create_app(db_path: str | None = None, clock: Callable[[], float] = time.tim
     app.include_router(api.muse)
     app.include_router(worker_api.browser)
     app.include_router(worker_api.internal)
+    app.include_router(hosts_api.browser)
+    app.include_router(hosts_api.internal)
+    app.include_router(hosts_api.host)
     return app

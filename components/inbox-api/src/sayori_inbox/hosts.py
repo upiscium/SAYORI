@@ -1,0 +1,193 @@
+"""The Claude Code sessions of each host that wait for the owner (docs/waiting/DESIGN.md).
+
+Only how things are now: a report replaces what is known of its host, so an answered session
+goes away with the next one. Times are epoch seconds from the app's clock.
+"""
+
+import re
+import sqlite3
+from datetime import UTC, datetime
+from typing import Any
+
+from . import shown
+from .db import transaction
+
+SILENT_SECONDS = 10 * 60  # reports come every minute
+KEEP_ENDED_SECONDS = 24 * 60 * 60
+WAITING = ("question", "permission", "reply")
+ENDED = ("finished", "failed")
+QUESTIONS = ("input needed", "dialog open")
+PERMISSIONS = ("permission prompt", "sandbox request", "worker request")
+REMOTE_ID = re.compile(r"session_[A-Za-z0-9]{1,100}")
+
+
+def _state(session: dict[str, Any], before: str | None) -> str | None:
+    """What a session is doing, in our words. None: values this program does not know."""
+    status, state = session.get("status"), session.get("state")
+    if status == "waiting":
+        reason = session.get("waiting_for")
+        if reason in QUESTIONS:
+            return "question"
+        return "permission" if reason in PERMISSIONS else "reply"
+    if state == "blocked":
+        return "reply"
+    if state == "failed":
+        return "failed"
+    if status == "busy" or (status is None and state == "working"):
+        return "busy"
+    if status == "idle" or (status is None and state in ("done", "stopped")):
+        # One that was idle when first seen was left alone before; it is no news.
+        if before is None or before == "idle":
+            return "idle"
+        return before if before in ENDED else "finished"
+    return None
+
+
+def report(
+    path: str, now: float, host: str, sessions: list[dict[str, Any]] | None
+) -> dict[str, Any]:
+    """Take in the whole list of a host. `None`: the host could not read its own list, so what
+    was known stays. A session whose values are unknown keeps its row, and the list counts as
+    not read: "nothing waits" must not be said when it is not known."""
+    with transaction(path) as conn:
+        conn.execute(
+            "INSERT INTO waiting_hosts (host, reported_at) VALUES (?, ?)"
+            " ON CONFLICT (host) DO UPDATE SET reported_at = excluded.reported_at",
+            (host, now),
+        )
+        if sessions is None:
+            return {"sessions": 0, "read": False}
+        old = {
+            r["session_id"]: r["state"]
+            for r in conn.execute(
+                "SELECT session_id, state FROM waiting_sessions WHERE host = ?", (host,)
+            )
+        }
+        by_id = {s["id"]: s for s in sessions}
+        read = True
+        for session_id, session in by_id.items():
+            state = _state(session, old.get(session_id))
+            if state is None:
+                read = False
+                continue
+            _put(conn, now, host, session, state, old.get(session_id))
+        for gone in old.keys() - by_id.keys():
+            conn.execute(
+                "DELETE FROM waiting_sessions WHERE host = ? AND session_id = ?", (host, gone)
+            )
+        if read:
+            conn.execute(
+                "UPDATE waiting_hosts SET list_at = ?, told_at = NULL WHERE host = ?", (now, host)
+            )
+    return {"sessions": len(by_id), "read": read}
+
+
+def _put(
+    conn: sqlite3.Connection,
+    now: float,
+    host: str,
+    session: dict[str, Any],
+    state: str,
+    before: str | None,
+) -> None:
+    remote = session.get("remote_id") or ""
+    values = {
+        "host": host,
+        "session_id": session["id"],
+        "name": shown.title(session.get("name") or ""),
+        "folder": shown.title(session.get("folder") or ""),
+        "remote_id": remote if REMOTE_ID.fullmatch(remote) else None,
+        "state": state,
+        "now": now,
+    }
+    if state == before:
+        conn.execute(
+            "UPDATE waiting_sessions SET name = :name, folder = :folder, remote_id = :remote_id"
+            " WHERE host = :host AND session_id = :session_id",
+            values,
+        )
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO waiting_sessions"
+        " (host, session_id, name, folder, remote_id, state, since)"
+        " VALUES (:host, :session_id, :name, :folder, :remote_id, :state, :now)",
+        values,
+    )
+
+
+def _iso(seconds: float | None) -> str | None:
+    return None if seconds is None else datetime.fromtimestamp(seconds, UTC).isoformat()
+
+
+def view(path: str, now: float, hosts: list[str]) -> dict[str, Any]:
+    """What waits, what ended in the last 24 hours, and whether each host can be believed.
+
+    `hosts`: the hosts that have a key now. A host whose key was taken away is not shown.
+    """
+    with transaction(path) as conn:
+        known = {r["host"]: r for r in conn.execute("SELECT * FROM waiting_hosts")}
+        rows = conn.execute("SELECT * FROM waiting_sessions ORDER BY since, session_id").fetchall()
+    sessions = [
+        {
+            "host": r["host"],
+            "id": r["session_id"],
+            "name": r["name"] or r["folder"],
+            "folder": r["folder"],
+            "state": r["state"],
+            "since": _iso(r["since"]),
+            "url": f"https://claude.ai/code/{r['remote_id']}" if r["remote_id"] else None,
+            "told": r["told_at"] is not None,
+        }
+        for r in rows
+        if r["host"] in hosts
+    ]
+    ended = [
+        s
+        for s, r in zip(sessions, (r for r in rows if r["host"] in hosts), strict=True)
+        if s["state"] in ENDED and now - r["since"] < KEEP_ENDED_SECONDS
+    ]
+    return {
+        "hosts": [_host(name, known.get(name), sessions, now) for name in hosts],
+        "waiting": [s for s in sessions if s["state"] in WAITING],
+        "ended": ended[::-1],
+    }
+
+
+def _host(name: str, row: Any, sessions: list[dict[str, Any]], now: float) -> dict[str, Any]:
+    """`trouble`: `new` has never reported, `silent` stopped, `unreadable` cannot read its list."""
+    reported_at = row["reported_at"] if row else None
+    list_at = row["list_at"] if row else None
+    trouble = None
+    if reported_at is None:
+        trouble = "new"
+    elif now - reported_at >= SILENT_SECONDS:
+        trouble = "silent"
+    elif list_at is None or list_at < reported_at:
+        trouble = "unreadable"
+    return {
+        "host": name,
+        "trouble": trouble,
+        "reported_at": _iso(reported_at),
+        "list_at": _iso(list_at),
+        # Something was going on when the host was last heard: its silence matters.
+        "open": any(s["host"] == name and s["state"] in (*WAITING, "busy") for s in sessions),
+        "told": row is not None and row["told_at"] is not None,
+    }
+
+
+def told(path: str, now: float, sessions: list[dict[str, str]], hosts: list[str]) -> None:
+    """Remember what the owner's phone was told. A session that began to wait anew since then
+    (`since` differs) is left as not told."""
+    with transaction(path) as conn:
+        for session in sessions:
+            key = (session["host"], session["id"])
+            row = conn.execute(
+                "SELECT since FROM waiting_sessions WHERE host = ? AND session_id = ?", key
+            ).fetchone()
+            if row is not None and _iso(row["since"]) == session["since"]:
+                conn.execute(
+                    "UPDATE waiting_sessions SET told_at = ? WHERE host = ? AND session_id = ?",
+                    (now, *key),
+                )
+        for host in hosts:
+            conn.execute("UPDATE waiting_hosts SET told_at = ? WHERE host = ?", (now, host))
