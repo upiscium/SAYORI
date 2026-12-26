@@ -38,6 +38,12 @@ jobs:
       - run: uvx ruff check .
       - run: uvx ruff format --check .
       - run: python3 -m unittest discover -s tests -t .
+      - name: report（返事待ちのセッションを知らせるプログラム）
+        working-directory: components/report
+        run: |
+          uvx ruff check .
+          uvx ruff format --check .
+          python3 -m unittest discover -s tests -t .
       - name: connectors（澪 の側に置く Connector）
         working-directory: connectors
         run: |
@@ -126,6 +132,7 @@ jobs:
               text, n = re.subn(rf"(?m)^{key}=.*$", lambda m: f"{key}={value}", text)
               assert n == 1, key
           text += "\nSAYORI_MUSE_TOKEN=%s\n" % secrets.token_hex(24)
+          text += "SAYORI_HOST_TOKENS=ci=%s\n" % secrets.token_hex(24)
           open("sayori.env", "w").write(text)
           PY
       - name: Start

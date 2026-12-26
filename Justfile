@@ -2,7 +2,7 @@
 
 default: check
 
-check: api-lint api-test runner-check worker-check web-lint web-build
+check: api-lint api-test runner-check report-check worker-check web-lint web-build
 
 api-lint:
     cd components/inbox-api && uv run ruff check . && uv run ruff format --check .
@@ -32,6 +32,10 @@ web-e2e: web-install
 # runner（標準ライブラリだけ）：検査と試験。
 runner-check:
     cd components/runner && ruff check . && ruff format --check . && python3 -m unittest discover -s tests -t .
+
+# 返事待ちのセッションの報告（標準ライブラリだけ）：検査と試験。
+report-check:
+    cd components/report && ruff check . && ruff format --check . && python3 -m unittest discover -s tests -t .
 
 # 作業役：検査と試験（Claude は起動しない）。
 worker-check:

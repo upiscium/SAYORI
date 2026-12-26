@@ -217,6 +217,26 @@ in
           SyslogLevel = "notice";
         };
       };
+      # 返事を待っている Claude Code のセッションを、スマホに知らせる（モデルなし）。
+      sayori-session-watch = {
+        description = "SAYORI watch for the waiting sessions";
+        after = [ "sayori.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment = {
+          PYTHONPATH = "${src}/components/runner";
+          PYTHONDONTWRITEBYTECODE = "1";
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          EnvironmentFile = cfg.envFile;
+          ExecStart = "${pkgs.python313}/bin/python3 -m sayori_runner session-watch";
+          TimeoutStartSec = "2min";
+          LogLevelMax = "notice";
+          SyslogLevel = "notice";
+        };
+      };
     } // lib.optionalAttrs (cfg.urgentCalendar != null) {
       # 急ぎのメール：朝夕のまとめを待たずに、項目にして通知する。
       sayori-urgent = {
@@ -269,6 +289,16 @@ in
           OnUnitInactiveSec = "1min";
           AccuracySec = "10s";
           Unit = "sayori-worker-watch.service";
+        };
+      };
+      sayori-session-watch = {
+        description = "SAYORI watch for the waiting sessions";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "3min";
+          OnUnitInactiveSec = "1min";
+          AccuracySec = "10s";
+          Unit = "sayori-session-watch.service";
         };
       };
       sayori-work = {

@@ -50,6 +50,16 @@ else
   expect "澪 用の鍵が無ければ、澪 の入口は開かない" 503 "$(take)"
 fi
 
+# ホストの報告の入口。開くのは、ホストの鍵があるときだけ。
+host_token=$(value SAYORI_HOST_TOKENS | cut -d, -f1 | cut -d= -f2-)
+report() { status -X POST "$@" -H 'Content-Type: application/json' --data-binary '{"sessions":[]}' "$web/hosts/report"; }
+if [ -n "$host_token" ]; then
+  expect "ホストの報告は、鍵なしでは 401" 401 "$(report)"
+  expect "ホストの報告は、項目を作る側の鍵では入れない" 401 "$(report -H "Authorization: Bearer $token")"
+else
+  expect "ホストの鍵が無ければ、報告の入口は開かない" 503 "$(report)"
+fi
+
 # 項目を作る側は、compose の中から鍵つきで呼ぶ。
 created=$(compose exec -T -e TOKEN="$token" inbox-api python -c '
 import json, os, urllib.request

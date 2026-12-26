@@ -16,6 +16,8 @@ const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
 // 試験用の合言葉と、項目を作る側の鍵（この試験の中だけで使う値）。
 export const PASSPHRASE = "e2e-passphrase";
 export const INTERNAL_TOKEN = "e2e-internal-token";
+// 画面の幅ごとに 1 台（報告は、そのホストの一覧を丸ごと置き換えるため）。
+export const HOST_TOKENS = { pc: `e2e-${"p".repeat(32)}`, phone: `e2e-${"q".repeat(32)}` };
 
 // inbox-api が読む形（scrypt:n:r:p:塩:ハッシュ）のハッシュを作る。
 function passphraseHash(passphrase: string): string {
@@ -62,6 +64,9 @@ export default defineConfig({
         SAYORI_INBOX_PASSPHRASE_HASH: passphraseHash(PASSPHRASE),
         SAYORI_INBOX_INTERNAL_TOKEN: INTERNAL_TOKEN,
         SAYORI_INBOX_ALLOWED_ORIGINS: WEB_URL,
+        SAYORI_HOST_TOKENS: Object.entries(HOST_TOKENS)
+          .map(([name, token]) => `${name}=${token}`)
+          .join(","),
       },
       reuseExistingServer: false,
     },
