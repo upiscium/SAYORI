@@ -179,6 +179,13 @@ class ReportTest(unittest.TestCase):
         ids = [s["id"] for s in self.sent()]
         self.assertEqual((len(ids), ids[0], ids[-1]), (200, "e51", "s1"))
 
+    def test_the_folders_left_out_take_no_room(self) -> None:
+        self.env["SAYORI_REPORT_EXCLUDE"] = "/w/worktrees"
+        workers = [self.entry(f"w{i}", cwd="/w/worktrees/1") for i in range(250)]
+        self.claude([*workers, self.entry()])
+        self.run_main()
+        self.assertEqual([s["id"] for s in self.sent()], ["s1"])
+
     def test_the_largest_report_fits(self) -> None:
         self.record(bridgeSessionId="session_" + "x" * 80)
         entry = self.entry("a" * 36, name="あ" * 90, cwd="/" + "い" * 80, state="blocked")

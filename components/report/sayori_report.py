@@ -64,14 +64,19 @@ def read_list(claude: str) -> tuple[list[dict[str, Any]], bool]:
     if not isinstance(found, list):
         raise Unreadable("the list has another shape")
     known = [entry for entry in found if _known(entry)]
-    # Sessions that ended pile up: the oldest of them are left out, never one that may wait.
+    return known, len(known) == len(found)
+
+
+def fitting(known: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sessions that ended pile up: those that began first are left out, never one that may
+    wait. The list does not say when a session ended."""
     ended = [e for e in known if e.get("status") is None and e.get("state") in ENDED]
     room = SESSIONS_MAX - (len(known) - len(ended))
     if room < 0:
         raise Unreadable("the list is too long")
     ended.sort(key=_started, reverse=True)
     dropped = {id(e) for e in ended[room:]}
-    return [e for e in known if id(e) not in dropped], len(known) == len(found)
+    return [e for e in known if id(e) not in dropped]
 
 
 def _started(entry: dict[str, Any]) -> float:
@@ -187,7 +192,8 @@ def main(env: Mapping[str, str] = os.environ) -> int:
     whole = True
     try:
         found, whole = read_list(env.get("SAYORI_CLAUDE_BIN") or "claude")
-        sessions = [describe(e, home / "sessions") for e in found if not left_out(e, folders)]
+        found = fitting([e for e in found if not left_out(e, folders)])
+        sessions = [describe(e, home / "sessions") for e in found]
     except Unreadable as exc:
         # Said to SAYORI too: an empty list would read as "nothing waits".
         print(f"report: {exc}", file=sys.stderr)

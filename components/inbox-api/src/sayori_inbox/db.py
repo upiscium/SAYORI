@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS worker_checks (
 );
 CREATE TABLE IF NOT EXISTS waiting_hosts (
     host TEXT PRIMARY KEY,
+    first_at REAL NOT NULL,
     reported_at REAL NOT NULL,
     list_at REAL,
     told_at REAL

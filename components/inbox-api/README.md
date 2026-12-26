@@ -152,7 +152,7 @@ uv run python -m sayori_inbox.passphrase
 
 項目ではなく、今の様子だけを表 `waiting_hosts`・`waiting_sessions` に持つ。報告が届くたびに、そのホストの分を丸ごと合わせる。
 
-- `POST /hosts/report`：ホストの鍵（`SAYORI_HOST_TOKENS`）で送る。どのホストかは鍵で決まる。`sessions` は一覧（200 件まで。`id`・`name`・`folder`・`remote_id`・`status`・`waiting_for`・`state`）で、一覧を読めなかったときは `null`。知らない値のセッションがあるときと、`partial` が `true` のとき（読めない行を除いて送ったとき）は、無くなった行を消さず、「一覧を読めていない」とみなす。本文は 128 KiB まで（超えると 413）。
+- `POST /hosts/report`：ホストの鍵（`SAYORI_HOST_TOKENS`）で送る。どのホストかは鍵で決まる。`sessions` は一覧（200 件まで。`id`・`name`・`folder`・`remote_id`・`status`・`waiting_for`・`state`）で、一覧を読めなかったときは `null`。知らない値のセッションがあるときは、その行を前のまま残す。`partial` が `true` のとき（読めない行を除いて送ったとき）は、一覧に無い行も消さない。どちらも「一覧を読めていない」とみなす。本文は 128 KiB まで（超えると 413）。
 - `GET /api/hosts/waiting`・`GET /internal/hosts/waiting`：`waiting`（待っているもの）・`ended`（終わって 24 時間まで）・`hosts`（鍵のあるホストごとの `trouble`：`new`・`silent`（10 分報告が無い）・`unreadable`・`null`）。
 - `POST /internal/hosts/told`：スマホに知らせた待ち（`host`・`id`・`since`）とホストに印を付ける。`since` が違えば、別の待ちなので付けない。
 

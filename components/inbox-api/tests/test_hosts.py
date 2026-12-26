@@ -126,8 +126,9 @@ def test_what_a_background_session_leaves_when_its_process_is_gone(web, send) ->
     send(*(session(s, state="working") for s in ("done", "failed", "stopped")))
     for _ in range(2):  # the names are no longer known, and it stays so
         send(*(session(s, None, state=s, name=None) for s in ("done", "failed", "stopped")))
-        assert states(web) == {"done": "finished", "failed": "failed"}
-        assert {s["name"] for s in view(web)["ended"]} == {"name-done", "name-failed"}
+        assert states(web) == {"done": "finished", "failed": "failed", "stopped": "finished"}
+        names = {s["name"] for s in view(web)["ended"]}
+        assert names == {"name-done", "name-failed", "name-stopped"}
 
 
 def test_what_had_failed_before_it_was_first_seen_is_no_news(web, send) -> None:
@@ -154,12 +155,22 @@ def test_of_two_with_one_id_the_waiting_one_counts(web, send) -> None:
         assert states(web) == {"s1": "question"}
 
 
+def test_an_ended_entry_does_not_hide_the_conversation_taken_up_again(web, send) -> None:
+    send(session())
+    open_now, ended = {"status": "busy"}, {"status": None, "state": "done"}
+    for pair in ([open_now, ended], [ended, open_now]):
+        send(*(session(**values) for values in pair))
+        assert states(web) == {}
+
+
 def test_a_long_name_is_cut_after_it_is_written_out(web, send) -> None:
     send(session(name="\u202e" * 200, **ASKING))
     assert len(view(web)["waiting"][0]["name"]) == 60
 
 
-def test_a_host_is_not_silent_while_this_program_was_off(db_path, send, clock) -> None:
+def test_after_a_restart_silence_is_said_but_counted_anew_for_the_notice(
+    db_path, send, clock
+) -> None:
     send(session(**ASKING))
     clock.advance(HOUR)
     late = TestClient(create_app(db_path, clock=clock), headers=INTERNAL)
@@ -167,10 +178,19 @@ def test_a_host_is_not_silent_while_this_program_was_off(db_path, send, clock) -
     def host():
         return late.get("/internal/hosts/waiting").json()["hosts"][0]
 
-    since = host()["unknown_since"]
-    assert host()["trouble"] is None
+    seen = host()
+    assert seen["trouble"] == "silent" and seen["unknown_since"] > seen["reported_at"]
     clock.advance(10 * MINUTE)
-    assert (host()["trouble"], host()["unknown_since"]) == ("silent", since)
+    assert host() == seen
+
+
+def test_a_host_never_read_in_full_is_unknown_since_its_first_report(web, send, clock) -> None:
+    send(unreadable=True)
+    first = view(web)["hosts"][0]["unknown_since"]
+    clock.advance(HOUR)
+    send(unreadable=True)
+    host = view(web)["hosts"][0]
+    assert (host["trouble"], host["unknown_since"]) == ("unreadable", first)
 
 
 def test_a_session_that_is_gone_from_the_list_is_gone(web, send) -> None:

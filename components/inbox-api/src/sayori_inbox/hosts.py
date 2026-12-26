@@ -38,14 +38,21 @@ def _state(session: dict[str, Any], before: str | None) -> str | None:
     # Between two steps it drives itself, a session is idle and still working.
     if status == "busy" or state == "working":
         return "busy"
-    if state == "stopped":  # by the owner, so it is no news either
-        return before if before in ENDED else "idle"
-    if status == "idle" or (status is None and state == "done"):
+    # Stopped: by the owner, or because the host was off for long. The list does not say which.
+    if status == "idle" or state == "stopped" or (status is None and state == "done"):
         # One that was idle when first seen was left alone before.
         if before in (None, "idle", "old"):
             return "idle"
         return before if before in ENDED else "finished"
     return None
+
+
+def _weight(session: dict[str, Any]) -> int:
+    """The same conversation can be in the list twice. The one that waits counts, then one that
+    is open now: a background session that ended stays in the list when it is taken up again."""
+    if session.get("status") == "waiting" or session.get("state") == "blocked":
+        return 2
+    return 1 if session.get("status") else 0
 
 
 def report(
@@ -61,9 +68,9 @@ def report(
     read: "nothing waits" must not be said when it is not known."""
     with transaction(path) as conn:
         conn.execute(
-            "INSERT INTO waiting_hosts (host, reported_at) VALUES (?, ?)"
+            "INSERT INTO waiting_hosts (host, first_at, reported_at) VALUES (?, ?, ?)"
             " ON CONFLICT (host) DO UPDATE SET reported_at = excluded.reported_at",
-            (host, now),
+            (host, now, now),
         )
         if sessions is None:
             return {"sessions": 0, "read": False}
@@ -74,10 +81,8 @@ def report(
             )
         }
         by_id: dict[str, dict[str, Any]] = {}
-        for session in sessions:
-            # The same conversation can be open twice: the one that waits counts.
-            if by_id.get(session["id"], {}).get("status") != "waiting":
-                by_id[session["id"]] = session
+        for session in sorted(sessions, key=_weight):
+            by_id[session["id"]] = session
         read = not partial
         for session_id, session in by_id.items():
             row = old.get(session_id)
@@ -185,7 +190,7 @@ def _host(
     trouble = None
     if reported_at is None:
         trouble = "new"
-    elif now - max(reported_at, started) >= SILENT_SECONDS:
+    elif now - reported_at >= SILENT_SECONDS:
         trouble = "silent"
     elif list_at is None or list_at < reported_at:
         trouble = "unreadable"
@@ -194,8 +199,9 @@ def _host(
         "trouble": trouble,
         "reported_at": _iso(reported_at),
         "list_at": _iso(list_at),
-        # Since when nothing is known of the host, for the notice.
-        "unknown_since": None if row is None else _iso(max(list_at or reported_at, started)),
+        # Since when nothing is known of the host, for the notice. Not from before this program
+        # listened: after a restart a host gets its time to report before the phone rings.
+        "unknown_since": None if row is None else _iso(max(list_at or row["first_at"], started)),
         # Something was going on when the host was last heard: its silence matters.
         "open": any(s["host"] == name and s["state"] in (*WAITING, "busy") for s in sessions),
         "told": row is not None and row["told_at"] is not None,
