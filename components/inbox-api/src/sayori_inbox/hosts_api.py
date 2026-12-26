@@ -30,6 +30,8 @@ class ReportIn(_In):
     """`sessions` is null when the host could not read its own list."""
 
     sessions: list[SessionIn] | None = Field(max_length=200)
+    # Some entries of the list could not be read, and are not in `sessions`.
+    partial: bool = False
 
 
 class ToldSession(_In):
@@ -50,14 +52,18 @@ host = APIRouter(prefix="/hosts")
 
 def _view(request: Request) -> dict[str, Any]:
     state = request.app.state
-    return hosts.view(_path(request), state.clock(), list(state.settings.host_tokens))
+    return hosts.view(
+        _path(request), state.clock(), list(state.settings.host_tokens), state.started_at
+    )
 
 
 @host.post("/report")
 def report(request: Request, body: ReportIn) -> dict[str, Any]:
     """Which host this is comes from the key (set by the gate), never from what it says."""
     sessions = None if body.sessions is None else [s.model_dump() for s in body.sessions]
-    return hosts.report(_path(request), request.app.state.clock(), request.state.host, sessions)
+    return hosts.report(
+        _path(request), request.app.state.clock(), request.state.host, sessions, body.partial
+    )
 
 
 @browser.get("/waiting")

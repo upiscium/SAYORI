@@ -16,6 +16,7 @@ SILENT_SECONDS = 10 * 60  # reports come every minute
 KEEP_ENDED_SECONDS = 24 * 60 * 60
 WAITING = ("question", "permission", "reply")
 ENDED = ("finished", "failed")
+NAME_MAX = 60  # after the unseen characters are written out, so a notice stays small
 QUESTIONS = ("input needed", "dialog open")
 PERMISSIONS = ("permission prompt", "sandbox request", "worker request")
 REMOTE_ID = re.compile(r"session_[A-Za-z0-9]{1,100}")
@@ -32,23 +33,32 @@ def _state(session: dict[str, Any], before: str | None) -> str | None:
     if state == "blocked":
         return "reply"
     if state == "failed":
-        return "failed"
-    if status == "busy" or (status is None and state == "working"):
+        # The list also has those that failed long ago. One that was so when first seen is no news.
+        return "old" if before in (None, "old") else "failed"
+    # Between two steps it drives itself, a session is idle and still working.
+    if status == "busy" or state == "working":
         return "busy"
-    if status == "idle" or (status is None and state in ("done", "stopped")):
-        # One that was idle when first seen was left alone before; it is no news.
-        if before is None or before == "idle":
+    if state == "stopped":  # by the owner, so it is no news either
+        return before if before in ENDED else "idle"
+    if status == "idle" or (status is None and state == "done"):
+        # One that was idle when first seen was left alone before.
+        if before in (None, "idle", "old"):
             return "idle"
         return before if before in ENDED else "finished"
     return None
 
 
 def report(
-    path: str, now: float, host: str, sessions: list[dict[str, Any]] | None
+    path: str,
+    now: float,
+    host: str,
+    sessions: list[dict[str, Any]] | None,
+    partial: bool = False,
 ) -> dict[str, Any]:
     """Take in the whole list of a host. `None`: the host could not read its own list, so what
-    was known stays. A session whose values are unknown keeps its row, and the list counts as
-    not read: "nothing waits" must not be said when it is not known."""
+    was known stays. `partial`: some entries are missing from `sessions`, so none is taken for
+    gone. A session whose values are unknown keeps its row. In both cases the list counts as not
+    read: "nothing waits" must not be said when it is not known."""
     with transaction(path) as conn:
         conn.execute(
             "INSERT INTO waiting_hosts (host, reported_at) VALUES (?, ?)"
@@ -58,20 +68,28 @@ def report(
         if sessions is None:
             return {"sessions": 0, "read": False}
         old = {
-            r["session_id"]: r["state"]
+            r["session_id"]: r
             for r in conn.execute(
-                "SELECT session_id, state FROM waiting_sessions WHERE host = ?", (host,)
+                "SELECT session_id, state, name FROM waiting_sessions WHERE host = ?", (host,)
             )
         }
-        by_id = {s["id"]: s for s in sessions}
-        read = True
+        by_id: dict[str, dict[str, Any]] = {}
+        for session in sessions:
+            # The same conversation can be open twice: the one that waits counts.
+            if by_id.get(session["id"], {}).get("status") != "waiting":
+                by_id[session["id"]] = session
+        read = not partial
         for session_id, session in by_id.items():
-            state = _state(session, old.get(session_id))
+            row = old.get(session_id)
+            before = row["state"] if row else None
+            state = _state(session, before)
             if state is None:
                 read = False
                 continue
-            _put(conn, now, host, session, state, old.get(session_id))
-        for gone in old.keys() - by_id.keys():
+            # Once its process is gone, the host no longer knows what a session was called.
+            name = _short(session.get("name")) or (row["name"] if row else "")
+            _put(conn, now, host, session | {"name": name}, state, before)
+        for gone in () if partial else old.keys() - by_id.keys():
             conn.execute(
                 "DELETE FROM waiting_sessions WHERE host = ? AND session_id = ?", (host, gone)
             )
@@ -80,6 +98,10 @@ def report(
                 "UPDATE waiting_hosts SET list_at = ?, told_at = NULL WHERE host = ?", (now, host)
             )
     return {"sessions": len(by_id), "read": read}
+
+
+def _short(text: str | None) -> str:
+    return shown.title(text or "")[:NAME_MAX]
 
 
 def _put(
@@ -94,8 +116,8 @@ def _put(
     values = {
         "host": host,
         "session_id": session["id"],
-        "name": shown.title(session.get("name") or ""),
-        "folder": shown.title(session.get("folder") or ""),
+        "name": session["name"],
+        "folder": _short(session.get("folder")),
         "remote_id": remote if REMOTE_ID.fullmatch(remote) else None,
         "state": state,
         "now": now,
@@ -119,10 +141,11 @@ def _iso(seconds: float | None) -> str | None:
     return None if seconds is None else datetime.fromtimestamp(seconds, UTC).isoformat()
 
 
-def view(path: str, now: float, hosts: list[str]) -> dict[str, Any]:
+def view(path: str, now: float, hosts: list[str], started: float = 0.0) -> dict[str, Any]:
     """What waits, what ended in the last 24 hours, and whether each host can be believed.
 
     `hosts`: the hosts that have a key now. A host whose key was taken away is not shown.
+    `started`: when this program began to listen; before that no host could be heard.
     """
     with transaction(path) as conn:
         known = {r["host"]: r for r in conn.execute("SELECT * FROM waiting_hosts")}
@@ -131,7 +154,7 @@ def view(path: str, now: float, hosts: list[str]) -> dict[str, Any]:
         {
             "host": r["host"],
             "id": r["session_id"],
-            "name": r["name"] or r["folder"],
+            "name": r["name"] or r["folder"] or "名前の無いセッション",
             "folder": r["folder"],
             "state": r["state"],
             "since": _iso(r["since"]),
@@ -147,20 +170,22 @@ def view(path: str, now: float, hosts: list[str]) -> dict[str, Any]:
         if s["state"] in ENDED and now - r["since"] < KEEP_ENDED_SECONDS
     ]
     return {
-        "hosts": [_host(name, known.get(name), sessions, now) for name in hosts],
+        "hosts": [_host(name, known.get(name), sessions, now, started) for name in hosts],
         "waiting": [s for s in sessions if s["state"] in WAITING],
         "ended": ended[::-1],
     }
 
 
-def _host(name: str, row: Any, sessions: list[dict[str, Any]], now: float) -> dict[str, Any]:
+def _host(
+    name: str, row: Any, sessions: list[dict[str, Any]], now: float, started: float
+) -> dict[str, Any]:
     """`trouble`: `new` has never reported, `silent` stopped, `unreadable` cannot read its list."""
     reported_at = row["reported_at"] if row else None
     list_at = row["list_at"] if row else None
     trouble = None
     if reported_at is None:
         trouble = "new"
-    elif now - reported_at >= SILENT_SECONDS:
+    elif now - max(reported_at, started) >= SILENT_SECONDS:
         trouble = "silent"
     elif list_at is None or list_at < reported_at:
         trouble = "unreadable"
@@ -169,6 +194,8 @@ def _host(name: str, row: Any, sessions: list[dict[str, Any]], now: float) -> di
         "trouble": trouble,
         "reported_at": _iso(reported_at),
         "list_at": _iso(list_at),
+        # Since when nothing is known of the host, for the notice.
+        "unknown_since": None if row is None else _iso(max(list_at or reported_at, started)),
         # Something was going on when the host was last heard: its silence matters.
         "open": any(s["host"] == name and s["state"] in (*WAITING, "busy") for s in sessions),
         "told": row is not None and row["told_at"] is not None,

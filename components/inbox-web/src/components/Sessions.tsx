@@ -51,7 +51,15 @@ export function Sessions() {
   }, []);
 
   // 報告するホストが無ければ（鍵を設定していない）、何も出さない。
-  if (seen === null || seen.hosts.length === 0) return null;
+  if (seen === null) {
+    // 読めなかったのを、待ちが無いのと取り違えない。
+    return failed ? (
+      <p className={styles.sessionsNote} role="status">
+        返事を待っているセッションを読み込めませんでした。
+      </p>
+    ) : null;
+  }
+  if (seen.hosts.length === 0) return null;
   const troubled = seen.hosts.filter((host) => host.trouble !== null);
   const stale = new Set(troubled.map((host) => host.host));
 

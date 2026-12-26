@@ -32,7 +32,7 @@ class SessionWatchTest(RunnerTestCase):
             "host": name,
             "trouble": None,
             "reported_at": ago(minutes=1),
-            "list_at": ago(minutes=1),
+            "unknown_since": ago(minutes=1),
             "open": True,
             "told": False,
         } | more
@@ -73,17 +73,31 @@ class SessionWatchTest(RunnerTestCase):
         )
         self.assertEqual(self.watch(), [])
 
+    def test_many_waits_still_fit_in_one_message(self) -> None:
+        for i in range(30):
+            self.wait(f"{i}", name="あ" * 60, host="h" * 32)
+        ((title, text, _),) = self.watch()
+        self.assertEqual(title, "返事を待っているセッションが 30 件")
+        self.assertEqual(text.splitlines()[-1], "ほか 20 件")
+        self.assertLess(len(text.encode()), 4096)
+        self.assertEqual(self.watch(), [])
+
+    def test_a_wait_on_a_host_that_is_not_heard_is_not_told(self) -> None:
+        self.wait("a")
+        self.host(trouble="silent", unknown_since=ago(minutes=10))
+        self.assertEqual(self.watch(), [])
+
     def test_an_ended_session_is_not_told(self) -> None:
         self.inbox.waiting["ended"].append(self.wait("a", "finished"))
         self.inbox.waiting["waiting"].clear()
         self.assertEqual(self.watch(), [])
 
     def test_a_silent_host_is_told_once_when_something_was_open(self) -> None:
-        host = self.host(list_at=ago(minutes=29))
-        self.host("two", list_at=ago(hours=9), open=False)
-        self.host("three", list_at=None, reported_at=None, open=False)
+        host = self.host(unknown_since=ago(minutes=29))
+        self.host("two", unknown_since=ago(hours=9), open=False)
+        self.host("three", unknown_since=None, trouble="new", open=False)
         self.assertEqual(self.watch(), [])
-        host["list_at"] = ago(minutes=30)
+        host["unknown_since"] = ago(minutes=30)
         self.assertEqual(
             self.watch(), [("one", "30 分以上、セッションの様子が分かりません", PUBLIC_URL + "/")]
         )

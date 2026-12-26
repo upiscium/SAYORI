@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOGIN_PATH = "/api/session"
 MUSE_MAX_BODY = 256 * 1024
-HOST_MAX_BODY = 64 * 1024
+HOST_MAX_BODY = 128 * 1024
 
 router = APIRouter(prefix="/api")
 

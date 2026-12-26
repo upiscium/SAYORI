@@ -20,7 +20,9 @@ from urllib.parse import urlsplit
 LIST_SECONDS = 20
 SEND_SECONDS = 10
 NAME_MAX = 80
+FOLDER_MAX = 40
 SESSIONS_MAX = 200
+ENDED = ("done", "failed", "stopped")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -32,15 +34,18 @@ class NotSent(Exception):
     """SAYORI did not take the report. The message has no address and no answer text."""
 
 
-def _text(value: Any) -> str | None:
-    return value[:NAME_MAX] if isinstance(value, str) and value else None
+def _text(value: Any, longest: int = NAME_MAX) -> str | None:
+    return value[:longest] if isinstance(value, str) and value else None
 
 
-def read_list(claude: str) -> list[dict[str, Any]]:
-    """`claude agents --json`: the way the documentation gives to scripts."""
+def read_list(claude: str) -> tuple[list[dict[str, Any]], bool]:
+    """`claude agents --json --all`: the way the documentation gives to scripts. Without `--all`
+    a background session leaves the list when its process ends, before its end was seen.
+
+    The second value: whether every entry could be read."""
     try:
         done = subprocess.run(
-            [claude, "agents", "--json"],
+            [claude, "agents", "--json", "--all"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=LIST_SECONDS,
@@ -56,17 +61,33 @@ def read_list(claude: str) -> list[dict[str, Any]]:
         found = json.loads(done.stdout)
     except ValueError:
         raise Unreadable("the list is not JSON") from None
-    if not isinstance(found, list) or not all(_known(entry) for entry in found):
+    if not isinstance(found, list):
         raise Unreadable("the list has another shape")
-    if len(found) > SESSIONS_MAX:
+    known = [entry for entry in found if _known(entry)]
+    # Sessions that ended pile up: the oldest of them are left out, never one that may wait.
+    ended = [e for e in known if e.get("status") is None and e.get("state") in ENDED]
+    room = SESSIONS_MAX - (len(known) - len(ended))
+    if room < 0:
         raise Unreadable("the list is too long")
-    return found
+    ended.sort(key=_started, reverse=True)
+    dropped = {id(e) for e in ended[room:]}
+    return [e for e in known if id(e) not in dropped], len(known) == len(found)
+
+
+def _started(entry: dict[str, Any]) -> float:
+    value = entry.get("startedAt")
+    return value if isinstance(value, int | float) else 0
+
+
+def _id(entry: dict[str, Any]) -> Any:
+    """A background session may not have its session ID yet; its short one is always there."""
+    return entry.get("sessionId") or entry.get("id")
 
 
 def _known(entry: Any) -> bool:
     return (
         isinstance(entry, dict)
-        and isinstance(entry.get("sessionId"), str)
+        and isinstance(_id(entry), str)
         and isinstance(entry.get("cwd"), str)
         and any(isinstance(entry.get(k), str) for k in ("status", "state"))
     )
@@ -79,7 +100,7 @@ def _record(sessions: Path, entry: dict[str, Any]) -> dict[str, Any]:
         record = json.loads((sessions / f"{int(entry['pid'])}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError):
         return {}
-    if not isinstance(record, dict) or record.get("sessionId") != entry["sessionId"]:
+    if not isinstance(record, dict) or record.get("sessionId") != entry.get("sessionId"):
         return {}
     return record
 
@@ -89,9 +110,9 @@ def describe(entry: dict[str, Any], sessions: Path) -> dict[str, Any]:
     # Until a session gets its name, the list gives the start of what it was asked: not to be sent.
     named = record.get("nameSource") is not None
     return {
-        "id": entry["sessionId"],
+        "id": _id(entry),
         "name": _text(entry.get("name")) if named else None,
-        "folder": _text(Path(entry["cwd"]).name),
+        "folder": _text(Path(entry["cwd"]).name, FOLDER_MAX),
         "remote_id": _text(record.get("bridgeSessionId")),
         "status": _text(entry.get("status")),
         "waiting_for": _text(entry.get("waitingFor")),
@@ -101,7 +122,7 @@ def describe(entry: dict[str, Any], sessions: Path) -> dict[str, Any]:
 
 def left_out(entry: dict[str, Any], folders: list[Path]) -> bool:
     """The workers of MUSUBI and its main session: what they ask is in the inbox already."""
-    cwd = Path(entry["cwd"])
+    cwd = Path(os.path.realpath(entry["cwd"]))
     return any(cwd == folder or folder in cwd.parents for folder in folders)
 
 
@@ -114,10 +135,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def send(url: str, token: str, sessions: list[dict[str, Any]] | None) -> None:
+def send(url: str, token: str, sessions: list[dict[str, Any]] | None, partial: bool) -> None:
     request = urllib.request.Request(
         url,
-        data=json.dumps({"sessions": sessions}, ensure_ascii=False).encode("utf-8", "replace"),
+        data=json.dumps({"sessions": sessions, "partial": partial}, ensure_ascii=False).encode(
+            "utf-8", "replace"
+        ),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
@@ -156,18 +179,24 @@ def main(env: Mapping[str, str] = os.environ) -> int:
         print(f"report: {exc}", file=sys.stderr)
         return 2
     home = Path(env.get("CLAUDE_CONFIG_DIR") or Path(env.get("HOME", "/")) / ".claude")
-    folders = [Path(p) for p in env.get("SAYORI_REPORT_EXCLUDE", "").split(":") if p]
+    folders = [
+        Path(os.path.realpath(p)) for p in env.get("SAYORI_REPORT_EXCLUDE", "").split(":") if p
+    ]
     code = 0
     sessions: list[dict[str, Any]] | None = None
+    whole = True
     try:
-        found = read_list(env.get("SAYORI_CLAUDE_BIN") or "claude")
+        found, whole = read_list(env.get("SAYORI_CLAUDE_BIN") or "claude")
         sessions = [describe(e, home / "sessions") for e in found if not left_out(e, folders)]
     except Unreadable as exc:
         # Said to SAYORI too: an empty list would read as "nothing waits".
         print(f"report: {exc}", file=sys.stderr)
         code = 1
+    if not whole:
+        print("report: some entries of the list could not be read", file=sys.stderr)
+        code = 1
     try:
-        send(url, token, sessions)
+        send(url, token, sessions, not whole)
     except NotSent as exc:
         print(f"report: not sent, {exc}", file=sys.stderr)
         code = 1

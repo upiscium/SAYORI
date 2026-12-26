@@ -9,7 +9,7 @@ import pytest
 from conftest import INTERNAL
 from fastapi.testclient import TestClient
 
-from sayori_inbox import api, auth, service, worker_api
+from sayori_inbox import api, auth, hosts_api, service, worker_api
 from sayori_inbox.app import create_app
 from sayori_inbox.db import SCHEMA
 
@@ -692,9 +692,12 @@ def test_readme_lists_routes(db_path):
             *api.muse.routes,
             *worker_api.browser.routes,
             *worker_api.internal.routes,
+            *hosts_api.browser.routes,
+            *hosts_api.internal.routes,
+            *hosts_api.host.routes,
         )
         for m in getattr(r, "methods", ())
-        if r.path.startswith(("/api", "/internal", "/muse"))
+        if r.path.startswith(("/api", "/internal", "/muse", "/hosts"))
     }
     assert documented == actual
     assert "SAYORI_INBOX_DB" in readme

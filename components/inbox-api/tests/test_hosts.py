@@ -76,7 +76,10 @@ def trouble(web):
         ({"status": "waiting", "waiting_for": "worker request", "state": "blocked"},
          "permission"),
         ({"status": None, "state": "blocked"}, "reply"),
-        ({"status": None, "state": "failed"}, "failed"),
+        ({"status": None, "state": "failed"}, None),
+        ({"status": None, "state": "done"}, None),
+        ({"status": None, "state": "stopped"}, None),
+        ({"status": "idle", "state": "working"}, None),
         ({"status": "busy"}, None),
         ({"status": None, "state": "working"}, None),
         ({"status": "idle"}, None),
@@ -111,6 +114,63 @@ def test_a_session_that_stopped_working_is_shown_as_ended_for_a_day(web, send, c
     assert states(web) == {}
     send(session(status="idle"))
     assert states(web) == {}
+
+
+def test_a_background_session_between_two_steps_has_not_ended(web, send) -> None:
+    send(session(state="working"))
+    send(session(status="idle", state="working"))
+    assert states(web) == {} and view(web)["hosts"][0]["open"] is True
+
+
+def test_what_a_background_session_leaves_when_its_process_is_gone(web, send) -> None:
+    send(*(session(s, state="working") for s in ("done", "failed", "stopped")))
+    for _ in range(2):  # the names are no longer known, and it stays so
+        send(*(session(s, None, state=s, name=None) for s in ("done", "failed", "stopped")))
+        assert states(web) == {"done": "finished", "failed": "failed"}
+        assert {s["name"] for s in view(web)["ended"]} == {"name-done", "name-failed"}
+
+
+def test_what_had_failed_before_it_was_first_seen_is_no_news(web, send) -> None:
+    for _ in range(3):
+        send(session(status=None, state="failed"))
+        assert states(web) == {}
+
+
+def test_a_partial_list_takes_nothing_for_gone(web, send, app, clock) -> None:
+    send(session(**ASKING), session("s2", **ASKING))
+    clock.advance(MINUTE)
+    r = TestClient(app).post(
+        "/hosts/report",
+        json={"sessions": [session("s2")], "partial": True},
+        headers={"Authorization": f"Bearer {TOKENS['one']}"},
+    )
+    assert r.json() == {"sessions": 1, "read": False}
+    assert states(web) == {"s1": "question"} and trouble(web)["one"] == "unreadable"
+
+
+def test_of_two_with_one_id_the_waiting_one_counts(web, send) -> None:
+    for pair in ([ASKING, {"status": "idle"}], [{"status": "idle"}, ASKING]):
+        send(*(session(**values) for values in pair))
+        assert states(web) == {"s1": "question"}
+
+
+def test_a_long_name_is_cut_after_it_is_written_out(web, send) -> None:
+    send(session(name="\u202e" * 200, **ASKING))
+    assert len(view(web)["waiting"][0]["name"]) == 60
+
+
+def test_a_host_is_not_silent_while_this_program_was_off(db_path, send, clock) -> None:
+    send(session(**ASKING))
+    clock.advance(HOUR)
+    late = TestClient(create_app(db_path, clock=clock), headers=INTERNAL)
+
+    def host():
+        return late.get("/internal/hosts/waiting").json()["hosts"][0]
+
+    since = host()["unknown_since"]
+    assert host()["trouble"] is None
+    clock.advance(10 * MINUTE)
+    assert (host()["trouble"], host()["unknown_since"]) == ("silent", since)
 
 
 def test_a_session_that_is_gone_from_the_list_is_gone(web, send) -> None:

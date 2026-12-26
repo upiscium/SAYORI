@@ -19,6 +19,7 @@ def create_app(db_path: str | None = None, clock: Callable[[], float] = time.tim
     app.state.db_path = resolve_db_path(db_path)
     app.state.settings = load_settings()
     app.state.clock = clock
+    app.state.started_at = clock()
     app.state.login_limiter = LoginLimiter(clock)
     app.state.muse_limiter = LoginLimiter(clock)
     init_db(app.state.db_path)

@@ -14,6 +14,7 @@ from .ntfy import NtfyError
 # The owner may be about to answer: a short wait is no news.
 WAIT = timedelta(minutes=3)
 SILENT = timedelta(minutes=30)
+LINES = 10  # ntfy refuses a message over 4096 bytes
 
 TEXT = {
     "question": "質問に答えるのを待っています",
@@ -58,18 +59,29 @@ def watch(ctx: Context, now: datetime) -> int:
             code = 1
 
     inbox = f"{ctx.config.public_url}/"
-    waits = [s for s in seen["waiting"] if not s["told"] and _since(s["since"], now) >= WAIT]
+    # Of a host that is not heard, a wait may be answered long since; the host itself is told.
+    silent_hosts = {h["host"] for h in seen["hosts"] if h["trouble"] == "silent"}
+    waits = [
+        s
+        for s in seen["waiting"]
+        if not s["told"] and s["host"] not in silent_hosts and _since(s["since"], now) >= WAIT
+    ]
     if len(waits) == 1:
         # One tap opens the session itself, where the answer is given.
         told(_name(waits[0]), TEXT[waits[0]["state"]], waits[0]["url"] or inbox, waits, [])
     elif waits:
-        lines = [f"{_name(s)}：{TEXT[s['state']]}" for s in waits]
+        lines = [f"{_name(s)}：{TEXT[s['state']]}" for s in waits[:LINES]]
+        if len(waits) > LINES:
+            lines.append(f"ほか {len(waits) - LINES} 件")
         told(f"返事を待っているセッションが {len(waits)} 件", "\n".join(lines), inbox, waits, [])
-    # `list_at` stops when the reports stop, and when the host cannot read its own list.
+    # `unknown_since` stops when the reports stop, and when the host cannot read its own list.
     silent = [
         h["host"]
         for h in seen["hosts"]
-        if h["open"] and not h["told"] and h["list_at"] and _since(h["list_at"], now) >= SILENT
+        if h["open"]
+        and not h["told"]
+        and h["unknown_since"]
+        and _since(h["unknown_since"], now) >= SILENT
     ]
     if silent:
         told("、".join(silent), SILENT_TEXT, inbox, [], silent)

@@ -60,7 +60,8 @@ class ReportTest(unittest.TestCase):
         text = found if isinstance(found, str) else json.dumps(found)
         path = self.dir / "claude"
         path.write_text(
-            f"#!{sys.executable}\nimport sys\nassert sys.argv[1:] == ['agents', '--json']\n"
+            f"#!{sys.executable}\nimport sys\n"
+            f"assert sys.argv[1:] == ['agents', '--json', '--all']\n"
             f"sys.stdout.write({text!r})\nsys.exit({code})\n"
         )
         path.chmod(0o755)
@@ -141,13 +142,10 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.sent(), [])
 
     def test_a_list_that_cannot_be_read_is_not_sent_as_empty(self) -> None:
-        entry = self.entry()
         shapes = {
             "not json": "<html>" + SECRET,
             "an object": {"sessions": []},
-            "no id": [{k: v for k, v in entry.items() if k != "sessionId"}],
-            "no status": [{k: v for k, v in entry.items() if k != "status"}],
-            "too long": [entry] * 201,
+            "too long": [self.entry()] * 201,
         }
         for name, found in shapes.items():
             with self.subTest(name):
@@ -155,6 +153,38 @@ class ReportTest(unittest.TestCase):
                 self.claude(found)
                 self.assertIn("report: ", self.run_main(1))
                 self.assertIsNone(self.sent())
+
+    def test_an_entry_that_cannot_be_read_makes_the_list_partial(self) -> None:
+        for missing in ("sessionId", "status", "cwd"):
+            with self.subTest(missing):
+                self.got.clear()
+                bad = {k: v for k, v in self.entry("bad").items() if k != missing}
+                self.claude([bad, self.entry()])
+                self.assertIn("some entries", self.run_main(1))
+                self.assertEqual([s["id"] for s in self.sent()], ["s1"])
+                self.assertIs(json.loads(self.got[0]["raw"])["partial"], True)
+
+    def test_a_background_session_without_a_session_id_goes_by_its_short_one(self) -> None:
+        self.claude([self.entry(None, id="1a2b3c4d")])
+        self.run_main()
+        self.assertEqual(self.sent()[0]["id"], "1a2b3c4d")
+        self.assertIs(json.loads(self.got[0]["raw"])["partial"], False)
+
+    def test_only_the_oldest_ended_sessions_are_left_out(self) -> None:
+        ended = [
+            {"sessionId": f"e{i}", "cwd": "/w", "state": "done", "startedAt": i} for i in range(250)
+        ]
+        self.claude([*ended, self.entry(name="あ" * 80, cwd="/" + "い" * 80)])
+        self.run_main()
+        ids = [s["id"] for s in self.sent()]
+        self.assertEqual((len(ids), ids[0], ids[-1]), (200, "e51", "s1"))
+
+    def test_the_largest_report_fits(self) -> None:
+        self.record(bridgeSessionId="session_" + "x" * 80)
+        entry = self.entry("a" * 36, name="あ" * 90, cwd="/" + "い" * 80, state="blocked")
+        self.claude([entry] * 200)
+        self.run_main()
+        self.assertLess(len(self.got[0]["raw"].encode()), 128 * 1024)
 
     def test_a_claude_that_fails_or_is_missing(self) -> None:
         self.claude([], code=3)
