@@ -10,6 +10,13 @@
   min-width: 0;
 }
 
+/* 「作業」では、「頼む」欄を一覧の下に置く（作業が少なくても、画面の下に来る）。 */
+.shell[data-view="work"] .listPane {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
 .shell[data-selected="true"] .listPane {
   display: none;
 }
@@ -284,6 +291,14 @@ div.row {
 
   .shell[data-tabs="true"] .listPane {
     padding-bottom: 0;
+  }
+
+  .shell[data-view="work"] .listPane {
+    display: flex;
+  }
+
+  .shell[data-view="work"] .askBelow {
+    bottom: 0;
   }
 }
 
@@ -629,6 +644,22 @@ div.row {
   gap: 0.25rem;
   padding: 0.5rem 0.75rem 0.75rem;
   border-bottom: 1px solid var(--border);
+}
+
+.askBelow {
+  position: sticky;
+  /* 切り替えの高さより少し下げ、間から一覧が見えないようにする。 */
+  bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+  margin-top: auto;
+  gap: 0.5rem;
+  padding: 0.75rem 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+  background: var(--bg);
+}
+
+.askBelow .meta {
+  margin: 0;
 }
 
 .askLine {

@@ -17,13 +17,15 @@ import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import { hasHosts, Sessions, SessionsLine, useWaiting } from "./Sessions";
 import { type Tab, Tabs } from "./Tabs";
+import { Work, WorkAsk, yourTurn } from "./Work";
 import styles from "./inbox.module.css";
 
 const REFRESH_MS = 60_000;
 const ASK_MAX = 2000;
 
 /** 左（スマホでは全体）に出すもの。URL の `view` に入る。 */
-type View = "inbox" | "archived" | "sessions";
+type View = "inbox" | "archived" | "work" | "sessions";
+const OTHER_VIEWS: (string | null)[] = ["archived", "work", "sessions"];
 
 export function Inbox() {
   const router = useRouter();
@@ -31,10 +33,12 @@ export function Inbox() {
   const selected = Number(params.get("item")) || null;
   // 項目の一覧は 2 つ：受信箱（アーカイブしていないもの）と、アーカイブ済み。
   const given = params.get("view");
-  const view: View = given === "archived" || given === "sessions" ? given : "inbox";
+  const view: View = OTHER_VIEWS.includes(given) ? (given as View) : "inbox";
   const showArchived = view === "archived";
   const waiting = useWaiting();
-  const [list, setList] = useState<ItemList | null>(null);
+  // 2 つの一覧は別に持つ。切り替えた直後や、遅れて届いた返事で、もう一方の一覧を出さないため。
+  const [lists, setLists] = useState<{ inbox?: ItemList; archived?: ItemList }>({});
+  const list = (showArchived ? lists.archived : lists.inbox) ?? null;
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -55,7 +59,8 @@ export function Inbox() {
 
   const load = useCallback(async () => {
     try {
-      setList(await api<ItemList>(showArchived ? "/items?archived=true" : "/items"));
+      const next = await api<ItemList>(showArchived ? "/items?archived=true" : "/items");
+      setLists((old) => ({ ...old, [showArchived ? "archived" : "inbox"]: next }));
       setFailed(false);
     } catch (error) {
       if (!handleError(error)) setFailed(true);
@@ -80,7 +85,6 @@ export function Inbox() {
   };
 
   const switchView = (archived: boolean) => {
-    setList(null);
     setPicking(false);
     setPicked(new Set());
     setMessage(null);
@@ -170,20 +174,20 @@ export function Inbox() {
     setAskText(text);
     setAskKey(newKey()); // 直した文は、別の頼みとして送る。
   };
-  const ask = () =>
+  const ask = (to: string, view: View) =>
     act(async () => {
       const text = askText.trim();
       const made =
-        askTo === ""
+        to === ""
           ? await api<ItemSummary>("/requests", { method: "POST", json: { text } })
           : await api<ItemSummary>("/worker/tasks", {
               method: "POST",
-              json: { text, project: askTo, key: askKey },
+              json: { text, project: to, key: askKey },
             });
       setAskText("");
       setAskTo(""); // 次の用件が、作業にならないように戻す。
       setAskKey(newKey());
-      router.push(href(made.id, "inbox"));
+      router.push(href(made.id, view));
       return "受け付けました。";
     });
 
@@ -202,23 +206,116 @@ export function Inbox() {
 
   // アーカイブ済みを見ている間は、受信箱の数を読んでいないので、数を出さない。
   const inboxCount = showArchived ? 0 : (list?.awaiting_go_count ?? 0) + asking;
+  // 作業役を使っていなければ、「作業」は出さない。
+  const showWork =
+    view === "work" || projects.length > 0 || all.some((item) => item.kind.startsWith("worker_"));
+  const workCount = showArchived ? 0 : yourTurn(all).length;
+  // プロジェクトが 1 つなら、選ばせない。
+  const workTo = projects.length === 1 ? projects[0] : askTo;
+  const showSessions = view === "sessions" || hasHosts(waiting);
   const tabs: Tab[] = [
-    { label: "受信箱", href: "/", current: view !== "sessions", count: inboxCount },
-    {
-      label: "セッション",
-      href: href(null, "sessions"),
-      current: view === "sessions",
-      count: waiting.seen?.waiting.length ?? 0,
-    },
+    { label: "受信箱", href: "/", current: view === "inbox" || showArchived, count: inboxCount },
+    ...(showWork
+      ? [{ label: "作業", href: href(null, "work"), current: view === "work", count: workCount }]
+      : []),
+    ...(showSessions
+      ? [
+          {
+            label: "セッション",
+            href: href(null, "sessions"),
+            current: view === "sessions",
+            count: waiting.seen?.waiting.length ?? 0,
+          },
+        ]
+      : []),
   ];
-  // 知らせるホストが無ければ、受信箱だけなので、切り替えも出さない。
-  const showTabs = view === "sessions" || hasHosts(waiting);
+  // 受信箱だけなら、切り替えも出さない。
+  const showTabs = tabs.length > 1;
+
+  /** 一覧の 1 行。選んで片付けるのは、受信箱だけ。 */
+  const row = (item: ItemSummary, choosing = picking) => (
+    <li key={item.id} className={styles.rowLine}>
+      {choosing && (
+        <input
+          type="checkbox"
+          className={styles.pick}
+          aria-label={`選ぶ：${item.title}`}
+          checked={picked.has(item.id)}
+          disabled={!isArchivable(item)}
+          title={isArchivable(item) ? undefined : "終わった後に片付けられます"}
+          onChange={() => togglePick(item.id)}
+        />
+      )}
+      <button
+        type="button"
+        className={styles.row}
+        aria-current={item.id === selected ? "true" : undefined}
+        data-attention={
+          item.state === "awaiting_go" ||
+          item.state === "unread" ||
+          item.state === "needs_answer" ||
+          item.check_late === true
+        }
+        onClick={() => router.push(href(item.id))}
+      >
+        <span className={styles.rowTitle}>{item.title}</span>
+        <span className={styles.rowMeta}>
+          <span className={styles.badge} data-state={item.state}>
+            {item.kind === "notice" ? kindLabel.notice : stateLabelOf(item)}
+          </span>
+          {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
+        </span>
+      </button>
+      {!choosing && showArchived && (
+        <button
+          type="button"
+          className={styles.rowAction}
+          aria-label={`受信箱に戻す：${item.title}`}
+          disabled={busy}
+          onClick={() => restoreOne(item)}
+        >
+          戻す
+        </button>
+      )}
+      {!choosing && !showArchived && isArchivable(item) && (
+        <button
+          type="button"
+          className={styles.rowAction}
+          aria-label={`アーカイブ：${item.title}`}
+          disabled={busy}
+          onClick={() => archiveOne(item)}
+        >
+          片付ける
+        </button>
+      )}
+    </li>
+  );
+
+  const notices = (
+    <>
+      {message && (
+        <p className={styles.info} role="status">
+          {message}
+        </p>
+      )}
+      {failed && (
+        <p className={styles.error} role="alert">
+          一覧を読み込めませんでした。
+          <button type="button" className={styles.linkButton} onClick={load}>
+            もう一度試す
+          </button>
+        </p>
+      )}
+    </>
+  );
 
   return (
-    <div className={styles.shell} data-selected={selected !== null} data-tabs={showTabs}>
+    <div className={styles.shell} data-selected={selected !== null} data-tabs={showTabs} data-view={view}>
       <aside
         className={styles.listPane}
-        aria-label={view === "sessions" ? "セッションの一覧" : "項目の一覧"}
+        aria-label={
+          view === "sessions" ? "セッションの一覧" : view === "work" ? "作業の一覧" : "項目の一覧"
+        }
       >
         <header className={styles.listHeader}>
           <h1 className={styles.brand}>SAYORI</h1>
@@ -241,6 +338,22 @@ export function Inbox() {
 
         {view === "sessions" ? (
           <Sessions waiting={waiting} />
+        ) : view === "work" ? (
+          <>
+            {notices}
+            <Work items={list?.items ?? null} failed={failed} row={(item) => row(item, false)} />
+            {projects.length > 0 && (
+              <WorkAsk
+                projects={projects}
+                to={workTo}
+                text={askText}
+                busy={busy}
+                onTo={setAskTo}
+                onText={writeAsk}
+                onAsk={() => void ask(workTo, "work")}
+              />
+            )}
+          </>
         ) : (
           <>
             {!showArchived && (
@@ -248,7 +361,7 @@ export function Inbox() {
                 className={styles.ask}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (askText.trim() !== "" && !busy) void ask();
+                  if (askText.trim() !== "" && !busy) void ask(askTo, "inbox");
                 }}
               >
                 {projects.length > 0 && (
@@ -378,19 +491,7 @@ export function Inbox() {
               )}
             </div>
 
-            {message && (
-              <p className={styles.info} role="status">
-                {message}
-              </p>
-            )}
-            {failed && (
-              <p className={styles.error} role="alert">
-                一覧を読み込めませんでした。
-                <button type="button" className={styles.linkButton} onClick={load}>
-                  もう一度試す
-                </button>
-              </p>
-            )}
+            {notices}
             {list !== null && items.length === 0 && (
               <p className={styles.empty}>
                 {onlyWork
@@ -402,63 +503,7 @@ export function Inbox() {
             )}
 
             <ul className={styles.list}>
-              {items.map((item) => (
-                <li key={item.id} className={styles.rowLine}>
-                  {picking && (
-                    <input
-                      type="checkbox"
-                      className={styles.pick}
-                      aria-label={`選ぶ：${item.title}`}
-                      checked={picked.has(item.id)}
-                      disabled={!isArchivable(item)}
-                      title={isArchivable(item) ? undefined : "終わった後に片付けられます"}
-                      onChange={() => togglePick(item.id)}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    className={styles.row}
-                    aria-current={item.id === selected ? "true" : undefined}
-                    data-attention={
-                      item.state === "awaiting_go" ||
-                      item.state === "unread" ||
-                      item.state === "needs_answer" ||
-                      item.check_late === true
-                    }
-                    onClick={() => router.push(href(item.id))}
-                  >
-                    <span className={styles.rowTitle}>{item.title}</span>
-                    <span className={styles.rowMeta}>
-                      <span className={styles.badge} data-state={item.state}>
-                        {item.kind === "notice" ? kindLabel.notice : stateLabelOf(item)}
-                      </span>
-                      {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
-                    </span>
-                  </button>
-                  {!picking && showArchived && (
-                    <button
-                      type="button"
-                      className={styles.rowAction}
-                      aria-label={`受信箱に戻す：${item.title}`}
-                      disabled={busy}
-                      onClick={() => restoreOne(item)}
-                    >
-                      戻す
-                    </button>
-                  )}
-                  {!picking && !showArchived && isArchivable(item) && (
-                    <button
-                      type="button"
-                      className={styles.rowAction}
-                      aria-label={`アーカイブ：${item.title}`}
-                      disabled={busy}
-                      onClick={() => archiveOne(item)}
-                    >
-                      片付ける
-                    </button>
-                  )}
-                </li>
-              ))}
+              {items.map((item) => row(item))}
             </ul>
           </>
         )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
 import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
@@ -31,13 +31,21 @@ async function send(item: Item, answer: Answer): Promise<Item> {
   }
 }
 
+/** ほかの項目へのリンク。開いていた一覧（「作業」など）に戻れるよう、`view` を引き継ぐ。 */
+function useItemHref() {
+  const view = useSearchParams().get("view");
+  return (id: number | undefined) =>
+    view === null ? `/?item=${id}` : `/?view=${encodeURIComponent(view)}&item=${id}`;
+}
+
 /** 作業役の作業と、作業役が止まった所の質問・承認。 */
 export function WorkerPanel({ item, busy, act }: Props) {
+  const itemHref = useItemHref();
   if (item.kind === "worker_task") return <Task item={item} busy={busy} act={act} />;
   return (
     <section className={styles.decide} aria-label="作業役の質問">
       <p className={styles.meta}>
-        <a href={`/?item=${item.worker?.task_id}`}>この質問が出た作業を開く</a>（{item.worker?.project}）
+        <a href={itemHref(item.worker?.task_id)}>この質問が出た作業を開く</a>（{item.worker?.project}）
       </p>
       {item.worker?.task_text && (
         <p className={styles.meta}>
@@ -61,6 +69,7 @@ export function WorkerPanel({ item, busy, act }: Props) {
 
 /** 答えた後に、ほかの開いている質問への道を出す。続けて許可を押してしまわないよう、自動では移らない。 */
 function NextAsk({ id }: { id: number }) {
+  const itemHref = useItemHref();
   const [open, setOpen] = useState<number[]>([]);
   useEffect(() => {
     let gone = false;
@@ -80,7 +89,7 @@ function NextAsk({ id }: { id: number }) {
   // 一覧は新しい順なので、最後が一番長く待っている。
   return (
     <p>
-      <a href={`/?item=${open[open.length - 1]}`}>次の質問（あと {open.length} 件）</a>
+      <a href={itemHref(open[open.length - 1])}>次の質問（あと {open.length} 件）</a>
     </p>
   );
 }
@@ -88,6 +97,7 @@ function NextAsk({ id }: { id: number }) {
 /** 終わった作業の続きを、新しい作業として頼む。 */
 function FollowUp({ item, busy, act }: Props) {
   const router = useRouter();
+  const itemHref = useItemHref();
   const [text, setText] = useState("");
   const [key, setKey] = useState(newKey);
   const here = useRef(false);
@@ -108,7 +118,7 @@ function FollowUp({ item, busy, act }: Props) {
       return item;
     }, "受け付けました。");
     // 送っている間に別の項目へ移っていたら、引き戻さない。
-    if (ok && here.current) router.push(`/?item=${made}`);
+    if (ok && here.current) router.push(itemHref(made));
   };
   return (
     <form
@@ -144,6 +154,7 @@ function FollowUp({ item, busy, act }: Props) {
 }
 
 function Task({ item, busy, act }: Props) {
+  const itemHref = useItemHref();
   const asks = item.worker?.asks ?? [];
   const checks = item.worker?.checks ?? [];
   const next = checks.find((check) => check.state === "scheduled");
@@ -152,7 +163,7 @@ function Task({ item, busy, act }: Props) {
     <section className={styles.decide} aria-label="作業">
       {item.worker?.after && (
         <p className={styles.meta}>
-          <a href={`/?item=${item.worker.after.id}`}>{item.worker.after.title}</a> の続き
+          <a href={itemHref(item.worker.after.id)}>{item.worker.after.title}</a> の続き
         </p>
       )}
       {item.worker?.check_late && (
@@ -224,7 +235,7 @@ function Task({ item, busy, act }: Props) {
           <ul className={styles.events}>
             {asks.map((ask) => (
               <li key={ask.id} className={styles.event}>
-                <a href={`/?item=${ask.id}`}>{ask.title}</a>（{stateLabel[ask.state]}）
+                <a href={itemHref(ask.id)}>{ask.title}</a>（{stateLabel[ask.state]}）
               </li>
             ))}
           </ul>

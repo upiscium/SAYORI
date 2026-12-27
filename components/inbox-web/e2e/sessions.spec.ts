@@ -85,10 +85,18 @@ test("様子を読めないときは、待ちが無いのと区別して出す",
   await expect(page.getByRole("status")).toHaveText("セッションの様子を読み込めませんでした。");
 });
 
-test("知らせるホストが無ければ、切り替えは出ない", async ({ page }) => {
+test("知らせるホストも作業役も無ければ、切り替えは出ない", async ({ page }) => {
   await page.route("**/api/hosts/waiting", (route) =>
     route.fulfill({ json: { hosts: [], waiting: [], ended: [] } }),
   );
+  await page.route("**/api/worker/projects", (route) => route.fulfill({ json: [] }));
+  // ほかの試験が作った作業を除く（データベースは全試験で共有する）。
+  await page.route("**/api/items", async (route) => {
+    const response = await route.fetch();
+    const list = await response.json();
+    const items = list.items.filter((i: { kind: string }) => !i.kind.startsWith("worker_"));
+    await route.fulfill({ response, json: { ...list, items } });
+  });
   await login(page);
   await expect(page.getByRole("navigation", { name: "画面" })).toHaveCount(0);
 });
