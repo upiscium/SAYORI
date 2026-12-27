@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -88,6 +90,50 @@ class BackupTest(unittest.TestCase):
             self.assertEqual(backup.main([str(self.base)]), 2)
         self.assertIn("(1 items, ", out.getvalue())
         self.assertIn("backup: failed (the command did not start", err.getvalue())
+
+
+class RestoreTest(unittest.TestCase):
+    """restore.sh のどの段が失敗しても、受信箱を起動し直そうとする（偽の docker）。"""
+
+    def run_with(self, fail: str, times: int = 99) -> tuple[int, list[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            box = Path(tmp)
+            (box / "docker").write_text(
+                "#!/bin/sh\n"
+                'for a in "$@"; do case $a in stop|run|up) step=$a; break;; esac; done\n'
+                f'echo "$step" >> {box}/calls\n'
+                f'[ "$step" = "{fail}" ] || exit 0\n'
+                f'[ "$(grep -c "$step" {box}/calls)" -gt {times} ] || exit 7\n'
+            )
+            (box / "docker").chmod(0o755)
+            (box / "env").touch()
+            (box / "copy").touch()
+            done = subprocess.run(
+                [
+                    "sh",
+                    str(Path(backup.__file__).with_name("restore.sh")),
+                    box / "env",
+                    box / "copy",
+                ],
+                env={"PATH": f"{box}:{os.environ['PATH']}", "RESTORE_RETRY_SECONDS": "0"},
+                capture_output=True,
+                text=True,
+            )
+            calls = (box / "calls").read_text().split()
+        return done.returncode, calls, done.stdout + done.stderr
+
+    def test_every_step(self) -> None:
+        for fail, times, code, calls, said in (
+            ("none", 0, 0, ["stop", "run", "up"], "控えに戻っています"),
+            ("stop", 99, 7, ["stop", "up"], "控えに戻していません"),
+            ("run", 99, 7, ["stop", "run", "up"], "控えに戻していません"),
+            ("up", 1, 0, ["stop", "run", "up", "up"], "控えに戻っています"),
+            ("up", 99, 1, ["stop", "run", "up", "up", "up"], "止まったままです"),
+        ):
+            with self.subTest(fail=fail, times=times):
+                got = self.run_with(fail, times)
+                self.assertEqual(got[:2], (code, calls), got[2])
+                self.assertIn(said, got[2])
 
 
 if __name__ == "__main__":

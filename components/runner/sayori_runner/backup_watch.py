@@ -5,7 +5,7 @@ Only the time of the last success is read. The backups themselves are not readab
 
 import json
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .commands import Context
@@ -16,6 +16,7 @@ from .slot import JST
 
 STATE_ENV = "SAYORI_BACKUP_STATE"
 LIMIT = timedelta(hours=26)  # it is taken once a day
+SINCE = "since"  # beside the record, made when backups were set up: its age is how long ago
 TITLE = "受信箱の控えが取れていません"
 
 
@@ -28,10 +29,22 @@ def last_success(path: Path) -> datetime | None:
     return at if at.tzinfo else None
 
 
+def just_set_up(path: Path, now: datetime) -> bool:
+    """No record at all, and backups were set up less than a day ago: the first is still to come."""
+    try:
+        made = datetime.fromtimestamp((path.parent / SINCE).stat().st_mtime, UTC)
+    except OSError:
+        return False
+    return not path.exists() and timedelta(0) <= now - made <= LIMIT
+
+
 def watch(ctx: Context, env: Mapping[str, str], now: datetime) -> int:
     """One notice a day while the last success is too old. Nothing is set: nothing to watch."""
     given = env.get(STATE_ENV, "").strip()
     if not given:
+        return 0
+    if just_set_up(Path(given), now):
+        print("backup: not yet", file=ctx.out)
         return 0
     at = last_success(Path(given))
     # A time ahead of now says nothing about when it was taken (the clock was set back).

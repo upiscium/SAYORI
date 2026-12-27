@@ -45,6 +45,18 @@ def check(db: sqlite3.Connection) -> int:
         raise BackupError(f"not usable ({type(exc).__name__})") from None
 
 
+def _settle(path: Path) -> None:
+    """Let SQLite finish what a write that was cut off left in the journal, so that the file
+    alone is the whole database. One too damaged for that is kept as it is."""
+    try:
+        with closing(sqlite3.connect(path, isolation_level=None, timeout=30)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ROLLBACK")
+    except sqlite3.DatabaseError as exc:
+        if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+            raise BackupError("the inbox is still running") from None
+
+
 def restore(data: bytes, path: Path, now: datetime) -> tuple[int, Path | None]:
     """Put `data` in place of the database at `path`. Returns the number of items, and where
     the database it replaced is now. Nothing is touched unless `data` can be used."""
@@ -59,13 +71,14 @@ def restore(data: bytes, path: Path, now: datetime) -> tuple[int, Path | None]:
             items = check(db)
         kept = None
         if path.exists():
+            _settle(path)
             kept = path.with_name(f"{path.name}.before-{now.astimezone(UTC):%Y%m%dT%H%M%SZ}")
             if kept.exists():
                 raise BackupError("restored a moment ago; try again")
             # A second name for the same file, so that there is a database at `path` all the time:
             # the inbox would start with an empty one.
             kept.hardlink_to(path)
-            # Its journal goes with it: left behind, it would be played into the new database.
+            # A journal that is still there goes with it: it would be played into the new database.
             for end in ("-journal", "-wal", "-shm"):
                 side = path.with_name(path.name + end)
                 if side.exists():

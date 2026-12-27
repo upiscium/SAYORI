@@ -1,6 +1,7 @@
 """The watchdog tells when the inbox's data has no recent backup."""
 
 import json
+import os
 import tempfile
 from datetime import timedelta
 from pathlib import Path
@@ -52,6 +53,23 @@ class BackupWatchTest(RunnerTestCase):
                 self.assertIn("backup: no recent success", self.out)
         self.watch(hours=-1)
         self.assertIn("backup: no recent success", self.out)
+
+    def test_the_first_day_is_quiet_until_the_first_is_due(self) -> None:
+        since = self.state.with_name("since")
+        since.touch()
+
+        def set_up(**ago: float) -> list[str]:
+            at = (NOW - timedelta(**ago)).timestamp()
+            os.utime(since, (at, at))
+            return self.watch()
+
+        self.assertEqual(set_up(minutes=5), [])
+        self.assertIn("backup: not yet", self.out)
+        self.state.write_text("broken")  # there is a record, so the first day is over
+        self.assertEqual(len(set_up(minutes=5)), 1)
+        self.state.unlink()
+        self.inbox.items.pop()
+        self.assertEqual(len(set_up(hours=27)), 1)
 
     def test_an_unreachable_inbox_exits_1_and_not_set_is_quiet(self) -> None:
         self.inbox.fail_status = 500

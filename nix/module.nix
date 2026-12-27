@@ -27,17 +27,23 @@ let
     [ "$(id -u)" = 0 ] || { echo "root で動かしてください" >&2; exit 1; }
     [ -r "$1" ] || { echo "控えが読めません：$1" >&2; exit 1; }
     export PATH=${lib.makeBinPath [ config.virtualisation.docker.package pkgs.coreutils config.systemd.package ]}
-    start="systemctl start ${lib.concatMapStringsSep " " (t: "${t}.timer") timers}"
-    echo "決まった時刻の処理を止めます。途中でやめたときに動かし直す命令："
-    echo "  $start"
+    begin="systemctl start ${lib.concatMapStringsSep " " (t: "${t}.timer") timers}"
+    # どこで終わっても、止めたままの処理があることと、動かし直す命令を最後に出す。
+    finish() {
+      code=$?
+      [ "$code" = 0 ] || echo "NG: 途中で終わりました（上の表示を見てください）。" >&2
+      echo "決まった時刻の処理（まとめ・見張り・控えなど）は、止めたままです。"
+      echo "受信箱を開いて、控えの後に済ませた「GO 待ち」や作業が待ちに戻っていないかを見てから、次を動かしてください："
+      echo "  $begin"
+    }
+    trap finish EXIT
+    trap 'exit 1' HUP INT TERM
+    echo "決まった時刻の処理を止めます。"
     systemctl stop ${lib.concatMapStringsSep " " (t: "${t}.timer") timers}
     while [ -n "$(systemctl list-units --no-legend --state=activating 'sayori-*.service')" ]; do
       echo "動いている処理が終わるのを待っています"; sleep 5
     done
     ${pkgs.runtimeShell} ${src}/deploy/restore.sh ${cfg.envFile} "$1"
-    echo "戻しました。決まった時刻の処理は、まだ止めてあります。"
-    echo "受信箱を開いて、控えの後に済ませた「GO 待ち」や作業が待ちに戻っていないかを見てから、次を動かしてください："
-    echo "  $start"
   '';
 
   # runner の命令を 1 回動かす service と、それを起動する timer。
@@ -187,6 +193,12 @@ in
     }];
 
     environment.systemPackages = [ restore ];
+
+    # いつから控えを取ることにしたか。最初の 1 つがまだ無い日に、見張りが知らせないため。
+    systemd.tmpfiles.rules = lib.mkIf cfg.backup.enable [
+      "d ${backupDir} 0755 root root -"
+      "f ${backupDir}/since 0644 root root -"
+    ];
 
     systemd.services = {
       # compose を起動する。設定のファイルが無ければ、起動しない（失敗にもしない）。

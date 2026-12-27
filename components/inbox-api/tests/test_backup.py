@@ -1,6 +1,7 @@
 """Taking a copy of the database while it is used, and putting one back (docs/backup/DESIGN.md)."""
 
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -82,13 +83,53 @@ def test_a_copy_that_cannot_be_used_changes_nothing(client, db_path, what):
     assert sorted(p.name for p in Path(db_path).parent.iterdir()) == ["t.sqlite3"]
 
 
-def test_a_journal_left_behind_does_not_reach_the_restored_database(client, db_path):
+def test_a_write_that_was_cut_off_reaches_neither_database(client, db_path, tmp_path):
     add(client, "before")
     copy = take(Path(db_path))
+    add(client, "after")
+    # The files as a power cut in the middle of a large write leaves them.
+    cut = tmp_path / "cut"
+    cut.mkdir()
+    db = sqlite3.connect(db_path, isolation_level=None)
+    db.execute("PRAGMA cache_size = 1")
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("UPDATE items SET body = 'half'")
+    db.execute("CREATE TABLE filler (x)")
+    db.executemany("INSERT INTO filler VALUES (?)", [("x" * 5000,)] * 200)
+    for end in ("", "-journal"):
+        shutil.copy(db_path + end, cut / f"t.sqlite3{end}")
+    db.execute("ROLLBACK")
+    db.close()
+    path = cut / "t.sqlite3"
+    assert (cut / "t.sqlite3-journal").stat().st_size > 1000
+    _, kept = restore(copy, path, NOW)
+    assert sorted(p.name for p in cut.iterdir()) == ["t.sqlite3", kept.name]
+    for file, count in ((path, 1), (kept, 2)):
+        db = sqlite3.connect(file)
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        rows = db.execute("SELECT count(*), sum(body = 'half') FROM items").fetchone()
+        assert rows == (count, 0)
+        db.close()
+
+
+def test_a_damaged_database_can_be_replaced_and_is_kept(client, db_path):
+    add(client, "before")
+    copy = take(Path(db_path))
+    Path(db_path).write_bytes(b"damaged" * 2000)
     Path(db_path + "-journal").write_bytes(b"left behind")
     _, kept = restore(copy, Path(db_path), NOW)
     assert not Path(db_path + "-journal").exists()
-    assert Path(f"{kept}-journal").read_bytes() == b"left behind"
+    assert kept.read_bytes() == b"damaged" * 2000
+    assert titles(client) == {"before"}
+
+
+def test_a_database_in_use_is_not_replaced(client, db_path, monkeypatch):
+    add(client, "before")
+    copy = take(Path(db_path))
+    real = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, **{**k, "timeout": 0.1}))
+    with transaction(db_path), pytest.raises(BackupError, match="still running"):
+        restore(copy, Path(db_path), NOW)
     assert titles(client) == {"before"}
 
 
