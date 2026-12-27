@@ -11,6 +11,7 @@ written the titles are shown alone.
 
 import json
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -29,6 +30,7 @@ TOP = 3
 REST = 20
 MAX_LINE = 45  # the title of a matter that has one line only
 MAX_LOOKUPS = 30  # PRs and Issues named by open questions, looked up at GitHub each morning
+LOOKUP_SECONDS = 120.0  # and no new one is begun after this
 OPEN_PRS = "https://github.com/pulls"
 FRESH = timedelta(days=3)
 SHOWN_DAYS = 3  # a matter shown this often steps back to the list of titles
@@ -56,13 +58,19 @@ _KEY = re.compile(r"github:(?:pr|issue):([^#]+)#(\d+)")
 _RESUME = re.compile(r"^## 再開手順.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 _UNSEEN = re.compile(r"[\s*`_]+")
 # One open question: `- [ ] A にするか（…）。推奨：B（理由：…）`, over several lines or not.
-_QUESTION = re.compile(r"^- (?:\[([ xX])\] )?(.+(?:\n[ \t]+\S.*)*)", re.MULTILINE)
-_ADVICE = re.compile(r"[\s。、（(]*[*_]*推奨[*_]*[：:][*_\s]*")
+_QUESTION = re.compile(
+    r"^(?:[-*+]|\d{1,3}[.)]) +(?:\[([ xX])\] )?(.+(?:\n[ \t]+\S.*)*)", re.MULTILINE
+)
+_HEADING = re.compile(r"^#.*$", re.MULTILINE)
+_UNSURE = re.compile(r"[*_ ]*未確認[*_ ]*[：:]")
+# The repeats have an end: without one a long line costs the square of its length.
+_ADVICE = re.compile(r"[\s。、（(]{0,9}[*_]{0,3}推奨[*_]{0,3}[：:][*_\s]{0,9}")
 _ASIDE = re.compile(r"（[^（）]*）|\([^()]*\)")
-_NAMED = re.compile(r"(?:([A-Za-z0-9_.-]+)\s?)?#(\d+)")
+_NAMED = re.compile(r"(?:([A-Za-z0-9_.-]{1,100})\s?)?#(\d+)")
 # The merge is all that is asked. With anything more in the sentence there may be work left.
 _ONLY_MERGE = re.compile(
-    r"[^、。]*(?:merge|マージ)\s?(?:するか|する|してよいか|可否)?[。？?]?", re.I
+    r"(?:(?!前に|後に|後で|して|した|てから)[^、。])*(?:merge|マージ)\s?(?:するか|する|してよいか|可否)?[。？?]?",
+    re.I,
 )
 _OPEN_QUESTIONS = re.compile(r"^## 未決事項.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 # The screen makes links of these by itself, whatever is escaped.
@@ -310,13 +318,14 @@ def _states(folder: Path, now: datetime, waiting: set[str]) -> tuple[list[Matter
 
 
 def _questions(section: str) -> tuple[Question, ...] | None:
-    """The questions that are still open, or None when they are not written as a list."""
+    """The questions that are still open, or None when they are not all written as a list:
+    then nothing is judged, and the whole section stays."""
     rows = _QUESTION.findall(section)
-    if not rows:
+    if not rows or _HEADING.sub("", _QUESTION.sub("", section)).strip():
         return None
     found = []
     for done, written in rows:
-        if done.strip():
+        if done.strip() and "[ ]" not in written:  # one below it may still be open
             continue
         text = one_line(written)
         advice = _ADVICE.split(text, maxsplit=1)[1:]
@@ -324,7 +333,8 @@ def _questions(section: str) -> tuple[Question, ...] | None:
             Question(
                 text,
                 advice=bool(advice) and not advice[0].startswith("なし"),
-                unsure=text.lstrip("*_ ").startswith("未確認"),
+                # With a recommendation the owner is asked, whatever it begins with.
+                unsure=_UNSURE.match(text) is not None and not advice,
             )
         )
     return tuple(found)
@@ -336,15 +346,11 @@ def _asking(question: Question) -> str:
     return _ASIDE.sub("", _ASIDE.sub("", asked)).replace("**", "").replace("`", "").strip("* 。")
 
 
-def _pairs(text: str) -> set[str]:
-    bare = _bare(text)
-    return {bare[i : i + 2] for i in range(len(bare) - 1)}
-
-
 def _same(one: Question, other: Question) -> bool:
-    """Written twice by one session, in other words. Only used within a session."""
-    a, b = _pairs(_asking(one)), _pairs(_asking(other))
-    return bool(a and b) and len(a & b) / min(len(a), len(b)) >= 0.5
+    """The same words, but for the recommendation. What is only alike stays twice: another
+    number or a 「しない」 makes it another question."""
+    a, b = (_bare(_ADVICE.split(q.text, maxsplit=1)[0]) for q in (one, other))
+    return a == b
 
 
 def _one_a_session(states: list[Matter]) -> list[Matter]:
@@ -378,12 +384,13 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
     """Leave out what is settled. False at the end: GitHub could not be asked about all."""
     dropped, looked = Dropped(), True
     known: dict[tuple[str, str], bool] = {}
+    until = time.monotonic() + LOOKUP_SECONDS
 
     def is_finished(ref: str) -> bool | None:
         nonlocal looked
         repo, number = ref.rsplit("#", 1)
         if (repo, number) not in known:
-            if not looked or len(known) >= MAX_LOOKUPS:
+            if not looked or len(known) >= MAX_LOOKUPS or time.monotonic() > until:
                 looked = False
                 return None
             try:
@@ -399,6 +406,7 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
             kept.append(state)
             continue
         questions = []
+        before = dropped.merged
         for question in state.questions:
             named = _named(_ADVICE.split(question.text, maxsplit=1)[0], state)
             ends = {ref: is_finished(ref) for ref in named if ref}
@@ -412,7 +420,8 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
         asked = [q for q in questions if not q.unsure]
         # A session that stands still on a question asks something, written here or not.
         if not asked and state.rank != STOPPED:
-            dropped.no_question += 1
+            if dropped.merged == before:  # counted once, not twice
+                dropped.no_question += 1
             continue
         lines = [f"- {q.text}" + (f"（注：{q.note}）" if q.note else "") for q in questions]
         kept.append(

@@ -1,6 +1,7 @@
 """今日決めること: what is gathered, what is chosen, what is believed of the model's answer."""
 
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -354,10 +355,77 @@ class TidyTest(DecisionsTestCase):
         self.assertEqual((matter.title, dropped.no_question), ("A か B かを決める", 0))
         self.assertIn("A か B か。", matter.material)
 
+    def test_a_list_of_other_marks_and_text_beside_it_is_not_lost(self) -> None:
+        self.closed = {"octo/app#1"}
+        merge = "- [ ] app #1 を merge するか\n"
+        for more in (
+            "* 本番に出すか\n",
+            "1. 本番に出すか\n",
+            "本番に出すか\n",
+            "\n  本番に出すか\n",
+        ):
+            with self.subTest(more):
+                self.put_state("a/ok", body=f"## 未決事項\n{merge}{more}", links=self.links)
+                (matter,), _, _ = self.gather()
+                self.assertIn("本番に出すか", matter.material)
+
+    def test_an_open_question_below_a_settled_one_stays(self) -> None:
+        self.ask("[x] 親\n  - [ ] 子を決めるか")
+        (matter,), _, _ = self.gather()
+        self.assertIn("子を決めるか", matter.material)
+
+    def test_only_what_is_marked_as_unconfirmed_is_no_question(self) -> None:
+        for question in ("未確認のまま本番に出すか", "**未確認**：出してよいか。推奨：待つ"):
+            with self.subTest(question):
+                self.ask(f"[ ] {question}")
+                self.assertEqual(len(self.gather()[0]), 1)
+
+    def test_a_file_is_counted_once(self) -> None:
+        self.closed = {"octo/app#1"}
+        self.ask("[ ] app #1 を merge するか")
+        matters, _, dropped = self.gather()
+        self.assertEqual((matters, dropped.merged, dropped.no_question), ([], 1, 0))
+
+    def test_another_question_about_a_merge_stays(self) -> None:
+        self.closed = {"octo/app#1"}
+        for question in (
+            "app #1 を merge しないか",
+            "app #1 の merge を取り消すか",
+            "設定を直してから app #1 を merge するか",
+            "本番に出す前に app #1 を merge するか",
+        ):
+            with self.subTest(question):
+                self.ask(f"[ ] {question}")
+                self.assertEqual(len(self.gather()[0]), 1)
+
+    def test_no_lookup_is_begun_when_the_time_is_up(self) -> None:
+        self.ask("[ ] app #1 を merge するか")
+        with mock.patch.object(decisions, "LOOKUP_SECONDS", -1.0):
+            matters, missing, _ = self.gather()
+        self.assertEqual((len(matters), self.looked), (1, []))
+        self.assertEqual(missing, ["PR が済んだかどうか"])
+
+    def test_a_long_line_takes_no_long_time(self) -> None:
+        begun = time.monotonic()
+        for mark in ("a", "（", " ", "。", "*", "推奨"):
+            section = f"## 未決事項\n- [ ] A{mark * 50_000}B\n"
+            for question in decisions._questions(section) or ():
+                decisions._asking(question)
+                decisions._NAMED.findall(question.text)
+                decisions._ONLY_MERGE.fullmatch(question.text)
+        self.assertLess(time.monotonic() - begun, 5)
+
+    def test_what_is_only_alike_is_kept_twice(self) -> None:
+        self.ask("[ ] #11 を merge するか", "[ ] A を出すか", name="a/new", hours=1)
+        self.ask("[ ] #12 を merge するか", "[ ] A を出さないか", name="b/old")
+        (matter,), _, _ = self.gather()
+        assert matter.questions is not None
+        self.assertEqual(len(matter.questions), 4)
+
     def test_two_files_of_one_session_are_one_matter(self) -> None:
-        self.ask("[ ] 前段に 2 つの道を足し、画面で確かめた結果", name="a/new", hours=1)
+        self.ask("[ ] 前段に 2 つの道を足すか。推奨：足す", name="a/new", hours=1)
         self.ask(
-            "[ ] 本人の作業：前段に 2 つの道を足し、画面で確かめる",
+            "[ ] **前段**に 2 つの道を足すか",
             "[ ] 色を青にするか",
             name="b/old",
         )
@@ -367,7 +435,7 @@ class TidyTest(DecisionsTestCase):
         assert first.questions is not None
         self.assertEqual(
             [q.text for q in first.questions],
-            ["前段に 2 つの道を足し、画面で確かめた結果", "色を青にするか"],
+            ["前段に 2 つの道を足すか。推奨：足す", "色を青にするか"],
         )
 
     def test_the_title_is_the_question_and_a_recommendation_is_told(self) -> None:
