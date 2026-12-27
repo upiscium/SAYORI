@@ -1,9 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { HOST_TOKENS } from "../playwright.config";
-import { login, uniqueTitle } from "./helpers";
+import { login, row, seedNotice, uniqueTitle } from "./helpers";
 
 // 報告はホストの一覧を丸ごと置き換えるので、画面の幅ごとに 1 台とし、1 つの試験で順に見る。
-test("返事を待っているセッションが出て、答えると消える", async ({ page, request }) => {
+test("返事を待っているセッションが「セッション」に出て、答えると消える", async ({
+  page,
+  request,
+}) => {
   const host = test.info().project.name as keyof typeof HOST_TOKENS;
   const asks = uniqueTitle("設計");
   const works = uniqueTitle("作業");
@@ -22,14 +25,30 @@ test("返事を待っているセッションが出て、答えると消える",
     { ...first, status: "waiting", waiting_for: "input needed" },
     { ...second, status: "waiting", waiting_for: "permission prompt" },
   ]);
+  const notice = uniqueTitle("知らせ");
+  await seedNotice(request, notice, "本文");
   await login(page);
-  const section = page.getByRole("region", { name: "Claude Code のセッション" });
-  const link = section.getByRole("link", { name: asks });
+
+  // 受信箱には 1 行だけ出て、押すと「セッション」に移る。項目の一覧は今までどおり。
+  await expect(row(page, notice)).toBeVisible();
+  await expect(page.getByText(asks)).toHaveCount(0);
+  const tabs = page.getByRole("navigation", { name: "画面" });
+  const sessionsTab = tabs.getByRole("link", { name: /^セッション/ });
+  await expect(sessionsTab).toHaveAccessibleName(/待っているもの \d+ 件/);
+  await page.getByRole("link", { name: /^返事を待っているセッション \d+ 件/ }).click();
+  await expect(page).toHaveURL(/view=sessions/);
+  await expect(sessionsTab).toHaveAttribute("aria-current", "page");
+
+  const yours = page.getByRole("region", { name: "あなたの番" });
+  const ended = page.getByRole("region", { name: /^終わった/ });
+  const hosts = page.getByRole("region", { name: "ホストの報告" });
+  const link = yours.getByRole("link", { name: asks });
   await expect(link).toHaveAttribute("href", "https://claude.ai/code/session_01Ab");
   await expect(link).toContainText("質問に答えるのを待っています");
-  await expect(section.getByRole("listitem").filter({ hasText: works })).toContainText(
+  await expect(yours.getByRole("listitem").filter({ hasText: works })).toContainText(
     "許可を待っています",
   );
+  await expect(hosts.getByRole("listitem").filter({ hasText: host })).toContainText("に報告");
 
   // 1 つに答え、もう 1 つは仕事を終えた。
   await report([
@@ -37,22 +56,41 @@ test("返事を待っているセッションが出て、答えると消える",
     { ...second, status: "idle" },
   ]);
   await page.reload();
-  await section.getByText(/^終わったセッション/).click();
-  await expect(section.getByRole("listitem").filter({ hasText: works })).toContainText("終わりました");
-  await expect(section.getByText(asks)).toHaveCount(0);
+  await expect(ended.getByRole("listitem").filter({ hasText: works })).toContainText("終わりました");
+  await expect(page.getByText(asks)).toHaveCount(0);
 
-  // ホストが一覧を読めないときは、そう出る。
+  // ホストが一覧を読めないときは、そう出て、「無い」とは言い切らない。
   await report(null);
   await page.reload();
-  await expect(section.getByText(`${host}：`, { exact: false }).first()).toContainText(
+  await expect(hosts.getByRole("listitem").filter({ hasText: host })).toContainText(
     "セッションの一覧を読めていません",
   );
-  await expect(section.getByText("ありません。", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("ありません。", { exact: true })).toHaveCount(0);
 
-  // アーカイブ済みの一覧には出ない。
-  await page.getByRole("button", { name: /^アーカイブ済み/ }).click();
+  // 受信箱に戻ると、項目を開ける。アーカイブ済みからも「セッション」に移れる。
+  await tabs.getByRole("link", { name: /^受信箱/ }).click();
+  await expect(page.getByRole("link", { name: /報告が途切れているホスト \d+ 台/ })).toBeVisible();
+  await row(page, notice).click();
+  await expect(page.getByRole("heading", { level: 2, name: notice })).toBeVisible();
+  await page.goto("/?view=archived");
   await expect(page.getByText(/^アーカイブ済み \d+ 件/)).toBeVisible();
-  await expect(section).toHaveCount(0);
+  await sessionsTab.click();
+  await expect(yours).toBeVisible();
+});
+
+test("様子を読めないときは、待ちが無いのと区別して出す", async ({ page }) => {
+  await page.route("**/api/hosts/waiting", (route) => route.fulfill({ status: 500, body: "{}" }));
+  await login(page);
+  await page.getByRole("link", { name: /^セッションの様子を読み込めませんでした/ }).click();
+  await expect(page.getByRole("status")).toHaveText("セッションの様子を読み込めませんでした。");
+});
+
+test("知らせるホストが無ければ、切り替えは出ない", async ({ page }) => {
+  await page.route("**/api/hosts/waiting", (route) =>
+    route.fulfill({ json: { hosts: [], waiting: [], ended: [] } }),
+  );
+  await login(page);
+  await expect(page.getByRole("navigation", { name: "画面" })).toHaveCount(0);
 });
 
 test("鍵が無いと報告できず、報告のほかの道は中継されない", async ({ request }) => {

@@ -213,39 +213,133 @@ div.row {
   cursor: default;
 }
 
-.sessions {
+.tabs {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 1;
+  display: flex;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.tabs a {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 56px;
+  border-top: 3px solid transparent;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.tabs a[aria-current="page"] {
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 700;
+}
+
+.tabCount {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--attention);
+  color: var(--bg);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+/* 画面には出さず、読み上げにだけ使う。 */
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* 下に固定した切り替えに、最後の行が隠れないようにする。 */
+.shell[data-tabs="true"] .listPane {
+  padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 900px) {
+  .tabs {
+    position: static;
+    border-top: 0;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0;
+  }
+
+  .tabs a {
+    min-height: 44px;
+    border-top: 0;
+    border-bottom: 3px solid transparent;
+  }
+
+  .shell[data-tabs="true"] .listPane {
+    padding-bottom: 0;
+  }
+}
+
+.sessionsLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px var(--space);
   border-bottom: 1px solid var(--border);
+  color: var(--attention);
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.sessionsLine:hover {
+  background: var(--surface);
 }
 
 .sessionsTitle {
+  display: flex;
+  justify-content: space-between;
   margin: 0;
-  padding: 12px var(--space) 4px;
+  padding: 16px var(--space) 6px;
+  border-bottom: 1px solid var(--border);
   font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-muted);
 }
 
+.sessionsTitle[data-attention="true"] {
+  color: var(--attention);
+}
+
 .sessionsNote {
   margin: 0;
-  padding: 0 var(--space) 8px;
+  padding: 10px var(--space);
   color: var(--text-muted);
   font-size: 0.9rem;
 }
 
-.sessionsNote[data-trouble] {
+.sessionsNote[data-trouble],
+.rowMeta[data-trouble="true"] {
   color: var(--attention);
 }
 
 .sessionsOpen {
+  flex: none;
   color: var(--accent);
 }
 
-.sessionsEnded > summary {
-  min-height: 44px;
+.hostLine {
   padding: 10px var(--space);
-  color: var(--text-muted);
-  font-size: 0.9rem;
-  cursor: pointer;
+  border-bottom: 1px solid var(--border);
 }
 
 .detail {
