@@ -24,6 +24,7 @@
 | `components/inbox-web/` | 受信箱の画面（Next.js） |
 | `components/runner/` | 時刻で起動する処理（まとめ・見張り・通知）。設計は `docs/runner/DESIGN.md`。Slack は 澪（Muse）に読ませる（`docs/slack/DESIGN.md`） |
 | `components/report/` | 返事を待っている Claude Code のセッションを、各ホストから知らせる小さなプログラム（`docs/waiting/DESIGN.md`） |
+| `components/previous-version/` | 新しい版で開いたデータで、前の版の API と runner が動くかの試験。CI で動く（`docs/self-change/DESIGN.md` 7.3 節） |
 | `nix/` | NixOS のホストで動かす設定（`nixosModules.sayori`、`nixosModules.report`） |
 | `deploy/` | compose と systemd の定義、配置の手順（[`deploy/README.md`](deploy/README.md)） |
 | `docs/` | 設計文書 |
