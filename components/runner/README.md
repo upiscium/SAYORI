@@ -22,6 +22,7 @@ ruff check . && ruff format --check .           # 検査
 - **回**は、起動したときの日本時間（UTC+9 の固定）の日付と `--slot` で決まる。まとめの `dedupe_key` は `digest:<YYYY-MM-DD>:<slot>`、作れなかった知らせは `digest-missed:<YYYY-MM-DD>:<slot>`。同じ回をもう一度起動しても、項目も通知も増えない。
 - **通知**は、ntfy に 1 件送る：題は項目の題、本文は種類（`知らせ`・`GO 待ち`）、押したときの行き先は `<SAYORI_PUBLIC_URL>/?item=<ID>`。項目の本文と下書きは送らない。項目の `events` に `notified` があれば送らない。送れたら、`inbox-api` に `notified` を記録する。
 - **`watchdog` で `inbox-api` に繋がらないとき**（接続の失敗、時間切れ、5xx）は、項目を作れないので、ntfy にだけ、題「受信箱に繋がりません」（行き先なし）の 1 件を送る。
+- **`watchdog` は、受信箱の控えも見る**（`SAYORI_BACKUP_STATE` があるとき）。最後に取れてから 26 時間を超えたら、知らせの項目「受信箱の控えが取れていません」を 1 日 1 回作り、通知する（`docs/backup/DESIGN.md`）。
 - **`notify`** は、項目を読まない（内部向けに ID で読む経路が無い）。`events` を確かめずに、題「項目 <ID>」で 1 件送り、送れたら `notified` を記録する。すでに記録があっても、失敗にしない。
 - **HTTP**：リダイレクトをたどらない。時間切れは 1 回の要求につき 10 秒。再試行しない（次の起動か、`watchdog` に任せる）。環境変数のプロキシは使わない。
 
@@ -104,6 +105,7 @@ GitHub：通知は 100 件までを載せています。ほかにもあります
 | `SAYORI_NTFY_TOPIC` | ntfy のトピック | `sayori` |
 | `SAYORI_NTFY_TOKEN` | ntfy に書くためのトークン | 終了コード 2 |
 | `SAYORI_GITHUB_OWNER` | 自分のリポジトリの持ち主（GitHub の利用者名）。`digest` だけが使う | `digest` は終了コード 2（`watchdog` と `notify` は、無くても動く） |
+| `SAYORI_BACKUP_STATE` | 控えが最後に取れた時刻のファイル。`watchdog` だけが使う | 控えを見ない |
 
 空の値と空白だけの値は、未設定として扱う。必須のどれかが無ければ、HTTP の要求も `gh` の呼び出しも 1 つも出さずに、足りない名前を標準エラーに出して終わる。
 

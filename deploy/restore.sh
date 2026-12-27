@@ -1,0 +1,18 @@
+#!/bin/sh
+# 受信箱のデータを、控えに戻す（docs/backup/DESIGN.md 5 節）。
+# 使い方：deploy/restore.sh <env ファイル> <控えのファイル>
+# 今のデータは消さず、同じ volume の中に inbox.sqlite3.before-<時刻> として残す。
+set -eu
+[ $# -eq 2 ] || { echo "usage: restore.sh ENV_FILE BACKUP_FILE" >&2; exit 2; }
+env_file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+file=$2
+dir=$(cd "$(dirname "$0")" && pwd)
+[ -r "$file" ] || { echo "NG: 控えが読めません：$file" >&2; exit 1; }
+compose() { SAYORI_ENV_FILE="$env_file" docker compose -f "$dir/compose.yaml" --env-file "$env_file" "$@"; }
+
+# 途中で失敗しても、受信箱は必ず起動し直す（データは、差し替える前か後のどちらか）。
+trap 'compose up -d --wait inbox-api inbox-web' EXIT
+compose stop inbox-web inbox-api
+compose run --rm --no-deps -T inbox-api python -m sayori_inbox.backup restore < "$file"
+trap - EXIT
+compose up -d --wait inbox-api inbox-web

@@ -192,5 +192,8 @@ SAYORI を別の場所に移すときは、各ホストの `url` だけを変え
 - ログインの失敗の制限（5 回で 15 分）は、画面を通すと接続元がすべて同じになるので、全員まとめてかかる
   （本人の決定、2026-12-15）。
 - 画面の中継先（`inbox-api`）は build のときに決まる。サービス名を変えたら、build し直す。
-- データの控え：`docker run --rm -v sayori_inbox-data:/data -v "$PWD":/out busybox cp /data/inbox.sqlite3 /out/`
-  （書き込みの少ない時間に行う）。
+- データの控え：NixOS のモジュールでは、毎日 `/var/lib/sayori-backup` に取る（`services.sayori.backup`）。初めて入れたら、1 回手で動かす（`systemctl start sayori-backup`）。
+  ほかのホストでは、`deploy/` で次を毎日動かす（控えの中にメールの文があるので、置き場所に気をつける）：
+  `SAYORI_ENV_FILE=<env ファイル> python3 backup.py <控えのディレクトリ> -- docker compose --env-file <env ファイル> exec -T inbox-api python -m sayori_inbox.backup take`
+  取れていないことを知らせるには、runner に `SAYORI_BACKUP_STATE=<控えのディレクトリ>/last-success.json` を渡す。
+- 控えに戻す：`sayori-restore <控え>`（NixOS）か、`deploy/restore.sh <env ファイル> <控え>`。先に [`docs/backup/DESIGN.md`](../docs/backup/DESIGN.md) の 5 節を読む。

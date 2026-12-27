@@ -11,6 +11,7 @@ from typing import TextIO
 
 from . import (
     ask_work,
+    backup_watch,
     commands,
     decisions,
     github,
@@ -111,7 +112,8 @@ def main(
         decide = decisions.from_env(env, ctx.inbox) if args.slot == "morning" else None
         return commands.digest(run_for(args.slot, started), ctx, collectors, started, decide)
     if args.command == "watchdog":
-        return commands.watchdog(run_for(args.slot, now()), ctx)
+        code = commands.watchdog(run_for(args.slot, now()), ctx)
+        return max(code, backup_watch.watch(ctx, env, now()))
     if args.command == "work":
         return work.work(ctx, env)
     if args.command == "urgent":

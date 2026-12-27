@@ -18,6 +18,28 @@ let
     evening = { digest = cfg.times.evening; watchdog = cfg.times.eveningWatchdog; };
   };
 
+  backupDir = "/var/lib/sayori-backup";
+  # 受信箱のデータを控えに戻す命令（docs/backup/DESIGN.md 5 節）。root が動かす。
+  timers = lib.filter (lib.hasPrefix "sayori-") (lib.attrNames config.systemd.timers);
+  restore = pkgs.writeShellScriptBin "sayori-restore" ''
+    set -eu
+    [ $# -eq 1 ] || { echo "usage: sayori-restore ${backupDir}/db/<file>" >&2; exit 2; }
+    [ "$(id -u)" = 0 ] || { echo "root で動かしてください" >&2; exit 1; }
+    [ -r "$1" ] || { echo "控えが読めません：$1" >&2; exit 1; }
+    export PATH=${lib.makeBinPath [ config.virtualisation.docker.package pkgs.coreutils config.systemd.package ]}
+    start="systemctl start ${lib.concatMapStringsSep " " (t: "${t}.timer") timers}"
+    echo "決まった時刻の処理を止めます。途中でやめたときに動かし直す命令："
+    echo "  $start"
+    systemctl stop ${lib.concatMapStringsSep " " (t: "${t}.timer") timers}
+    while [ -n "$(systemctl list-units --no-legend --state=activating 'sayori-*.service')" ]; do
+      echo "動いている処理が終わるのを待っています"; sleep 5
+    done
+    ${pkgs.runtimeShell} ${src}/deploy/restore.sh ${cfg.envFile} "$1"
+    echo "戻しました。決まった時刻の処理は、まだ止めてあります。"
+    echo "受信箱を開いて、控えの後に済ませた「GO 待ち」や作業が待ちに戻っていないかを見てから、次を動かしてください："
+    echo "  $start"
+  '';
+
   # runner の命令を 1 回動かす service と、それを起動する timer。
   runnerService = command: slot: {
     description = "SAYORI ${command} (${slot})";
@@ -32,6 +54,9 @@ let
       // lib.optionalAttrs (cfg.decisions.enable && command == "digest") {
         SAYORI_DECISIONS = "true";
         SAYORI_HANDOFF_DIR = cfg.decisions.handoffDir;
+      }
+      // lib.optionalAttrs (cfg.backup.enable && command == "watchdog") {
+        SAYORI_BACKUP_STATE = "${backupDir}/last-success.json";
       };
     path = cfg.runnerPath;
     serviceConfig = {
@@ -123,6 +148,19 @@ in
       };
     };
 
+    backup = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "受信箱のデータの控えを、毎日 ${backupDir} に取る（docs/backup/DESIGN.md）。";
+      };
+      time = lib.mkOption {
+        type = lib.types.str;
+        default = "23:30";
+        description = "控えを取る時刻。ホストを丸ごと控える仕組みが夜中にあるなら、その前にする。";
+      };
+    };
+
     workInterval = lib.mkOption {
       type = lib.types.str;
       default = "1min";
@@ -147,6 +185,8 @@ in
       assertion = config.virtualisation.docker.enable;
       message = "services.sayori needs virtualisation.docker.enable = true.";
     }];
+
+    environment.systemPackages = [ restore ];
 
     systemd.services = {
       # compose を起動する。設定のファイルが無ければ、起動しない（失敗にもしない）。
@@ -271,9 +311,34 @@ in
           TimeoutStartSec = "20min";
         };
       };
+    } // lib.optionalAttrs cfg.backup.enable {
+      # 受信箱のデータの控え（モデルなし）。取れないまま 26 時間たつと、見張りが知らせる。
+      sayori-backup = {
+        description = "SAYORI backup of the inbox";
+        after = [ "sayori.service" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        environment.SAYORI_ENV_FILE = cfg.envFile;
+        serviceConfig = {
+          Type = "oneshot";
+          StateDirectory = baseNameOf backupDir;
+          ExecStart = "${pkgs.python313}/bin/python3 ${src}/deploy/backup.py ${backupDir} -- "
+            + "${compose} exec -T inbox-api python -m sayori_inbox.backup take";
+          TimeoutStartSec = "10min";
+        };
+      };
     } // perSlot (command: slot: _time: runnerService command slot);
 
-    systemd.timers = perSlot runnerTimer // lib.optionalAttrs (cfg.urgentCalendar != null) {
+    systemd.timers = lib.optionalAttrs cfg.backup.enable {
+      sayori-backup = {
+        description = "SAYORI backup of the inbox";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "*-*-* ${cfg.backup.time}:00 ${cfg.timeZone}";
+          Persistent = true;
+          Unit = "sayori-backup.service";
+        };
+      };
+    } // perSlot runnerTimer // lib.optionalAttrs (cfg.urgentCalendar != null) {
       sayori-urgent = {
         description = "SAYORI urgent mail";
         wantedBy = [ "timers.target" ];
