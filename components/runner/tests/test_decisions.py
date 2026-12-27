@@ -71,9 +71,12 @@ class DecisionsTestCase(DigestCommandTestCase):
         self.results = {"github": Result(ok=True)}
         self.answers: Any = None  # None: one good answer for each material
         self.prompts: list[str] = []
+        self.closed: set[str] = set()  # `owner/repo#number`
+        self.looked: list[str] = []
         patches = (
             mock.patch.object(claude_cli, "run", side_effect=self.claude),
             mock.patch.object(github, "body", side_effect=self.pr_body),
+            mock.patch.object(github, "finished", side_effect=self.pr_finished),
         )
         for patch in patches:
             patch.start()
@@ -81,6 +84,10 @@ class DecisionsTestCase(DigestCommandTestCase):
 
     def pr_body(self, repo: str, number: str, gh: str = "gh") -> str:
         return f"{repo} {number} の本文。推奨：A にする。"
+
+    def pr_finished(self, repo: str, number: str, gh: str = "gh") -> bool:
+        self.looked.append(f"{repo}#{number}")
+        return f"{repo}#{number}" in self.closed
 
     def claude(self, prompt: str, **options: Any) -> mock.Mock:
         self.prompts.append(prompt)
@@ -97,9 +104,9 @@ class DecisionsTestCase(DigestCommandTestCase):
         path.parent.mkdir(exist_ok=True)
         path.write_text(state_text(**fields), encoding="utf-8")
 
-    def body(self, slot: str = "morning", now: datetime = NOW) -> str:
-        code, _, err = self.digest(slot, now)
-        self.assertEqual((code, err), (0, ""))
+    def body(self, slot: str = "morning", now: datetime = NOW, err: str = "") -> str:
+        code, _, printed = self.digest(slot, now)
+        self.assertEqual((code, printed), (0, err))
         return self.digests()[-1]["body"]
 
 
@@ -139,7 +146,7 @@ class DigestTest(DecisionsTestCase):
     def test_the_titles_stay_when_the_model_fails(self) -> None:
         self.results = {"github": Result(ok=True, action=(pr("octo/app", 1),))}
         self.answers = ClaudeError("timeout")
-        body = self.body()
+        body = self.body(err="digest: decisions wrote 0 of 1 (timeout)\n")
         self.assertIn("### 1. [PR の題](https://github.com/octo/app/pull/1)", body)
         self.assertIn("> 文を書けなかった件は、題だけを出しています。", body)
 
@@ -157,7 +164,7 @@ class DigestTest(DecisionsTestCase):
             self.body("evening", NOW + timedelta(days=day, hours=10))
         body = self.body(now=NOW + timedelta(days=3))
         self.assertNotIn("## 今日決めること", body)
-        self.assertIn("・3 日続けて出しました）", body)
+        self.assertIn("（3 日続けて出した件）", body)
         self.assertEqual(len(self.prompts), 3)
 
     def test_a_morning_that_could_not_read_starts_no_count_anew(self) -> None:
@@ -173,7 +180,7 @@ class DigestTest(DecisionsTestCase):
 
 
 class GatherTest(DecisionsTestCase):
-    def gather(self) -> tuple[list[Matter], list[str]]:
+    def gather(self) -> tuple[list[Matter], list[str], decisions.Dropped]:
         from sayori_runner.config import load
         from sayori_runner.inbox import InboxClient
 
@@ -196,13 +203,13 @@ class GatherTest(DecisionsTestCase):
         self.put_state("a/active", status="active", session=OTHER)
         self.put_state("a/other", schema="claude-handoff.status/2")
         (self.folder / "a" / "broken.md").write_bytes(b"---\nstate: \xff")
-        matters, missing = self.gather()
+        matters, missing, _ = self.gather()
         self.assertEqual([m.key for m in matters], ["state:a/ok"])
         self.assertEqual(missing, ["引き継ぎの現状の一部"])  # broken.md
         self.assertNotIn("SECRET-RESUME", matters[0].material)
         material = matters[0].material
         self.assertLess(material.index("未決事項"), material.index("状況"))
-        self.assertEqual(matters[0].title, "A か B かを決める")
+        self.assertEqual(matters[0].title, "A にするか")
 
     def test_a_waiting_session_gives_its_time_and_place_to_its_file(self) -> None:
         self.put_state("a/ok", status="active")
@@ -211,7 +218,7 @@ class GatherTest(DecisionsTestCase):
             "ended": [],
             "hosts": [{"host": "h3", "trouble": "new"}, {"host": "h1", "trouble": None}],
         }
-        matters, missing = self.gather()
+        matters, missing, _ = self.gather()
         by_key = {m.key: m for m in matters}
         mine = by_key["state:a/ok"]
         self.assertEqual(mine.rank, decisions.STOPPED)
@@ -223,13 +230,13 @@ class GatherTest(DecisionsTestCase):
     def test_an_ended_session_only_gives_the_link(self) -> None:
         self.put_state("a/ok")
         self.inbox.waiting = {"waiting": [], "ended": [self.session(kind="ended")], "hosts": []}
-        (matter,), _ = self.gather()
+        (matter,), _, _ = self.gather()
         self.assertEqual(matter.url, "https://claude.ai/code/session_1")
         self.assertEqual(matter.rank, decisions.APPROVAL)
 
     def test_an_older_inbox_is_not_a_failure(self) -> None:
         self.inbox.waiting, self.inbox.has_workers = None, False
-        self.assertEqual(self.gather(), ([], []))
+        self.assertEqual(self.gather()[:2], ([], []))
 
     def test_a_pr_named_by_a_file_is_one_matter(self) -> None:
         self.put_state(
@@ -237,7 +244,7 @@ class GatherTest(DecisionsTestCase):
         )
         entries = (pr("octo/app", 1), pr("octo/b", 2), pr("octo/app", 11))
         self.results = {"github": Result(ok=True, action=entries)}
-        matters, _ = self.gather()
+        matters, _, _ = self.gather()
         self.assertEqual([m.key for m in matters], ["state:a/ok", "github:pr:octo/app#11"])
         self.assertEqual([e.headline for e in matters[0].related], ["octo/app #1", "octo/b #2"])
         self.assertEqual(matters[0].url, "https://github.com/octo/app/pull/1")
@@ -259,13 +266,126 @@ class GatherTest(DecisionsTestCase):
             draft={"body": "下書き"},
             created_at=created,
         )
-        matters, missing = self.gather()
+        matters, missing, _ = self.gather()
         self.assertEqual(missing, [])
         ask, out = matters
         self.assertEqual((ask.rank, ask.url), (decisions.STOPPED, "/?item=12"))
         self.assertIn("どちら？", ask.material)
         self.assertEqual((out.rank, out.url), (decisions.OUTGOING, "/?item=13"))
         self.assertIn("下書き", out.material)
+
+
+def asks(*questions: str) -> str:
+    return "## 状況\n書いた。\n\n## 未決事項\n" + "".join(f"- {q}\n" for q in questions)
+
+
+class TidyTest(DecisionsTestCase):
+    """What is settled, told twice or not for the owner does not come up as a decision."""
+
+    gather, session = GatherTest.gather, GatherTest.session
+
+    links = "  - octo/app#1（Draft）\n  - octo/app#2\n  - octo/web#2\n"
+
+    def ask(self, *questions: str, name: str = "a/ok", **fields: Any) -> None:
+        self.put_state(name, body=asks(*questions), links=self.links, **fields)
+
+    def titles(self) -> list[str]:
+        return [m.title for m in self.gather()[0]]
+
+    def test_a_merge_that_is_done_is_not_asked_again(self) -> None:
+        self.closed = {"octo/app#1", "octo/web#2"}
+        self.ask("[ ] app の PR #1（見た目）を merge するか。推奨：なし", "[ ] 次はどちらにするか")
+        (matter,), _, dropped = self.gather()
+        self.assertEqual((matter.title, dropped.merged), ("次はどちらにするか", 1))
+        self.assertNotIn("PR #1", matter.material)
+
+    def test_what_may_have_work_left_stays_with_a_note(self) -> None:
+        self.closed = {"octo/app#1", "octo/web#2"}
+        for question in (
+            "[ ] app #1・web #2 のマージ、反映、設定の追加",
+            "[ ] app #1 を本番に反映するか",
+            "[ ] app #1 を merge してよいか。反映は本人の操作",
+        ):
+            with self.subTest(question):
+                self.ask(question)
+                (matter,), _, dropped = self.gather()
+                self.assertEqual(dropped.merged, 0)
+                self.assertIn("octo/app#1", matter.material.split("（注：")[1])
+
+    def test_a_merge_is_only_done_when_each_pr_is(self) -> None:
+        self.closed = {"octo/app#1"}
+        for question in (
+            "[ ] app #1・web #2 を merge するか",  # one is open
+            "[ ] #1・#2 を merge するか",  # two of the links are #2
+            "[ ] #1 と #9 を merge するか",  # not among the links
+            "[ ] site #1 を merge するか",  # another repository
+        ):
+            with self.subTest(question):
+                self.ask(question)
+                self.assertEqual(len(self.gather()[0]), 1)
+
+    def test_github_that_does_not_answer_hides_nothing(self) -> None:
+        self.ask("[ ] app #1 を merge するか", "[ ] web #2 を merge するか")
+        with mock.patch.object(github, "finished", side_effect=github.GhError("x")) as asked:
+            matters, missing, dropped = self.gather()
+        self.assertEqual((len(matters), dropped.merged), (1, 0))
+        self.assertEqual(missing, ["PR が済んだかどうか"])
+        self.assertEqual(asked.call_count, 1)  # it is not waited for again and again
+
+    def test_the_lookups_have_an_end_and_none_is_made_twice(self) -> None:
+        self.links = "".join(f"  - octo/app#{n}\n" for n in range(1, 60))
+        self.ask(*[f"[ ] #{n} を merge するか" for n in range(1, 60)], "[ ] #1 を反映するか")
+        _, missing, _ = self.gather()
+        self.assertEqual(len(self.looked), decisions.MAX_LOOKUPS)
+        self.assertEqual(missing, ["PR が済んだかどうか"])
+
+    def test_a_file_without_a_question_for_the_owner_is_left_out_and_counted(self) -> None:
+        self.ask("[ ] 未確認：動くか", "[x] A にするか")
+        matters, _, dropped = self.gather()
+        self.assertEqual((matters, dropped.no_question), ([], 1))
+        self.assertIn("本人への質問が無く外した作業の記録：1 件", self.body())
+        # But a session that stands still on a question asks something.
+        self.inbox.waiting = {"waiting": [self.session()], "ended": [], "hosts": []}
+        self.assertEqual(len(self.gather()[0]), 1)
+
+    def test_questions_that_are_no_list_are_not_judged(self) -> None:
+        self.put_state("a/ok", body="## 未決事項\nA か B か。\n")
+        (matter,), _, dropped = self.gather()
+        self.assertEqual((matter.title, dropped.no_question), ("A か B かを決める", 0))
+        self.assertIn("A か B か。", matter.material)
+
+    def test_two_files_of_one_session_are_one_matter(self) -> None:
+        self.ask("[ ] 前段に 2 つの道を足し、画面で確かめた結果", name="a/new", hours=1)
+        self.ask(
+            "[ ] 本人の作業：前段に 2 つの道を足し、画面で確かめる",
+            "[ ] 色を青にするか",
+            name="b/old",
+        )
+        self.ask("[ ] 別のセッションの質問", name="c/other", session=OTHER)
+        first, other = self.gather()[0]
+        self.assertEqual((first.key, other.key), ("state:a/new", "state:c/other"))
+        assert first.questions is not None
+        self.assertEqual(
+            [q.text for q in first.questions],
+            ["前段に 2 つの道を足し、画面で確かめた結果", "色を青にするか"],
+        )
+
+    def test_the_title_is_the_question_and_a_recommendation_is_told(self) -> None:
+        self.ask(
+            "[ ] **色**を青にするか（選択肢：青／赤）。推奨：青（理由：\n  見やすい）", "[ ] B か"
+        )
+        (matter,), _, _ = self.gather()
+        self.assertEqual(matter.title, "色を青にするか")
+        assert matter.questions is not None
+        self.assertEqual([q.advice for q in matter.questions], [True, False])
+        self.assertIn("ほかに決めること：1 点", self.body())
+
+    def test_a_file_that_names_no_repository_takes_that_of_most_links(self) -> None:
+        self.ask("[ ] A か", repo="null")
+        self.assertEqual(self.gather()[0][0].project, "octo/app")
+        self.links = "  - octo/app#1\n  - octo/web#2\n"
+        self.ask("[ ] A か", repo="null")
+        self.assertEqual(self.gather()[0][0].project, decisions.OTHERS)
 
 
 class ChooseTest(unittest.TestCase):
@@ -410,10 +530,50 @@ class BuildTest(DecisionsTestCase):
         for n in range(30):
             self.assertEqual(body.count(f"/octo/r{n}/pull/{n})"), 1)
 
+    def test_the_first_ones_show_the_decision_and_the_recommendation_first(self) -> None:
+        self.results = {"github": Result(ok=True, action=(pr("octo/app", 1),))}
+        self.answers = [answer(1, weak="速さは測っていない。")]
+        self.assertIn(
+            "### 1. [PR の題](https://github.com/octo/app/pull/1)\n\n"
+            "- **決めること**：A にするか。\n- **推奨**：A にする。\n\n"
+            "（app・1 日前から）今：設計を書いた。 ／ 気をつける点：速さは測っていない。\n",
+            self.body(),
+        )
+
+    def test_the_others_are_one_line_each_by_project(self) -> None:
+        def matter(n: int, project: str, *questions: decisions.Question) -> Matter:
+            since = NOW - timedelta(hours=n)
+            return Matter(str(n), 3, project, f"題{n}" + "あ" * 90, since, questions=questions)
+
+        question = decisions.Question
+        body = self.build(
+            [
+                matter(1, "octo/app", question("Q", advice=True), question("Q"), question("Q")),
+                matter(2, "octo/web", question("Q")),
+                matter(3, "octo/app"),
+            ]
+        ).body
+        lines = [line for line in body.splitlines() if line.startswith("- ")]
+        self.assertEqual(
+            [line[:12] for line in lines],
+            [f"- **{p}**：題{n}" for p, n in (("app", 1), ("app", 3), ("web", 2))],
+        )
+        self.assertTrue(lines[0].endswith("…（推奨あり・ほか 2 点）"))
+        self.assertLess(max(map(len, lines)), 80)
+
+    def test_long_open_ones_are_one_line_with_their_number(self) -> None:
+        entries = (pr("octo/a", 1, days=15), pr("octo/b", 2, days=300))
+        self.results = {"github": Result(ok=True, action=entries)}
+        body = self.body()
+        self.assertTrue(body.startswith("おはようございます。決めることはありません。\n\n"))
+        self.assertIn("14 日より前から開いたままの PR と Issue：2 件", body)
+        self.assertNotIn("octo/a", body)
+        self.assertEqual(self.prompts, [])
+
     def test_a_pr_that_cannot_be_read_keeps_its_title(self) -> None:
         self.results = {"github": Result(ok=True, action=(pr("octo/app", 1),))}
         with mock.patch.object(github, "body", side_effect=github.GhError("x")):
-            body = self.body()
+            body = self.body(err="digest: decisions wrote 0 of 1\n")
         self.assertIn("### 1. [PR の題]", body)
         self.assertEqual(self.prompts, [])
 

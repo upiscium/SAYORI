@@ -41,6 +41,8 @@ def _decide(
         print(f"digest: decisions failed ({type(exc).__name__})", file=ctx.err)
         return None
     print(f"digest: decisions ok ({len(block.covered)} covered)", file=ctx.out)
+    if block.trouble:
+        print(f"digest: decisions {block.trouble}", file=ctx.err)
     return block
 
 
