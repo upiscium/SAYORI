@@ -11,6 +11,7 @@ written the titles are shown alone.
 
 import json
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -27,6 +28,10 @@ MODEL = "haiku"
 TIMEOUT_SECONDS = 180.0
 TOP = 3
 REST = 20
+MAX_LINE = 45  # the title of a matter that has one line only
+MAX_LOOKUPS = 30  # PRs and Issues named by open questions, looked up at GitHub each morning
+LOOKUP_SECONDS = 120.0  # and no new one is begun after this
+OPEN_PRS = "https://github.com/pulls"
 FRESH = timedelta(days=3)
 SHOWN_DAYS = 3  # a matter shown this often steps back to the list of titles
 MAX_MATERIAL = 6000
@@ -34,6 +39,7 @@ MAX_FIELD = 200
 MAX_TITLE = 60
 MIN_QUOTE = 6  # without spaces and marks: 「推奨：A にする」 has 7
 NO_RECOMMENDATION = "推奨はまだありません"
+OTHERS = "ほか"  # the project of a state file that names none
 
 # The order in which matters are taken. There is no field with a due date yet (section 3.4).
 STOPPED, OUTGOING, APPROVAL, OLD = 1, 2, 3, 4
@@ -51,6 +57,21 @@ _REF = re.compile(
 _KEY = re.compile(r"github:(?:pr|issue):([^#]+)#(\d+)")
 _RESUME = re.compile(r"^## 再開手順.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 _UNSEEN = re.compile(r"[\s*`_]+")
+# One open question: `- [ ] A にするか（…）。推奨：B（理由：…）`, over several lines or not.
+_QUESTION = re.compile(
+    r"^(?:[-*+]|\d{1,3}[.)]) +(?:\[([ xX])\] )?(.+(?:\n[ \t]+\S.*)*)", re.MULTILINE
+)
+_HEADING = re.compile(r"^#.*$", re.MULTILINE)
+_UNSURE = re.compile(r"[*_ ]*未確認[*_ ]*[：:]")
+# The repeats have an end: without one a long line costs the square of its length.
+_ADVICE = re.compile(r"[\s。、（(]{0,9}[*_]{0,3}推奨[*_]{0,3}[：:][*_\s]{0,9}")
+_ASIDE = re.compile(r"（[^（）]*）|\([^()]*\)")
+_NAMED = re.compile(r"(?:([A-Za-z0-9_.-]{1,100})\s?)?#(\d+)")
+# The merge is all that is asked. With anything more in the sentence there may be work left.
+_ONLY_MERGE = re.compile(
+    r"(?:(?!前に|後に|後で|して|した|てから)[^、。])*(?:merge|マージ)\s?(?:するか|する|してよいか|可否)?[。？?]?",
+    re.I,
+)
 _OPEN_QUESTIONS = re.compile(r"^## 未決事項.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 # The screen makes links of these by itself, whatever is escaped.
 _ADDRESS = re.compile(r"(?:https?://|www\.)[^\s）」]+|[\w.+-]+@[\w-]+\.[\w.-]+", re.I | re.A)
@@ -80,6 +101,24 @@ class Matter:
     refs: tuple[str, ...] = ()  # `owner/repo#number`
     session: str | None = None
     names_itself: bool = True  # False: the title is a stopgap, the model gives a better one
+    # What a state file asks. None: not written as a list, so nothing is known of its parts.
+    questions: "tuple[Question, ...] | None" = None
+
+
+@dataclass(frozen=True)
+class Question:
+    text: str
+    advice: bool = False  # a recommendation is written with it
+    unsure: bool = False  # 「未確認：…」: something to find out, not for the owner to decide
+    note: str = ""  # what GitHub says now of the PRs it names
+
+
+@dataclass
+class Dropped:
+    """What was left out, so that it can be said how much."""
+
+    merged: int = 0  # questions whether to merge what is merged or closed
+    no_question: int = 0  # state files with nothing left for the owner to answer
 
 
 @dataclass(frozen=True)
@@ -99,6 +138,7 @@ class Block:
     covered: frozenset[str] = frozenset()
     shown: Mapping[str, list[Any]] = field(default_factory=dict)
     usage: str | None = None
+    trouble: str = ""  # for the log: why sentences are missing. Never any content
 
 
 Shown = Mapping[str, list[Any]]  # key -> [times at the top, the state it was in]
@@ -113,8 +153,8 @@ def from_env(env: Mapping[str, str], inbox: InboxClient, gh: str = "gh") -> Deci
     folder = Path(given) if given else None
 
     def decide(results: Mapping[str, Result], shown: Shown, now: datetime) -> Block:
-        matters, missing = gather(results, inbox, folder, now)
-        return build(matters, missing, shown, now, env, gh)
+        matters, missing, dropped = gather(results, inbox, folder, now, gh)
+        return build(matters, missing, shown, now, env, gh, dropped)
 
     return decide
 
@@ -133,9 +173,13 @@ def _when(value: Any) -> datetime | None:
 
 
 def gather(
-    results: Mapping[str, Result], inbox: InboxClient, folder: Path | None, now: datetime
-) -> tuple[list[Matter], list[str]]:
-    """Everything that waits for the owner, and what could not be read."""
+    results: Mapping[str, Result],
+    inbox: InboxClient,
+    folder: Path | None,
+    now: datetime,
+    gh: str = "gh",
+) -> tuple[list[Matter], list[str], Dropped]:
+    """Everything that waits for the owner, what could not be read, and what was left out."""
     missing: list[str] = []
     found: list[Matter] = []
     for name, read in (("作業役の質問", _asks), ("GO 待ちの項目", _outgoing)):
@@ -183,8 +227,11 @@ def gather(
                 rank=STOPPED if stopped else state.rank,
             )
     known = {s.session for s in states}
+    states, dropped, looked = _tidy(_one_a_session(states), gh)
+    if not looked and "GitHub" not in missing:
+        missing.append("PR が済んだかどうか")
     found += [_unknown(sessions[i]) for i in sessions if i in waiting and i not in known]
-    return found + _together(states, entries, now), missing
+    return found + _together(states, entries, now), missing, dropped
 
 
 def _asks(inbox: InboxClient) -> list[Matter]:
@@ -270,6 +317,136 @@ def _states(folder: Path, now: datetime, waiting: set[str]) -> tuple[list[Matter
     return sorted(found, key=lambda m: m.as_of or now, reverse=True), broken
 
 
+def _questions(section: str) -> tuple[Question, ...] | None:
+    """The questions that are still open, or None when they are not all written as a list:
+    then nothing is judged, and the whole section stays."""
+    rows = _QUESTION.findall(section)
+    if not rows or _HEADING.sub("", _QUESTION.sub("", section)).strip():
+        return None
+    found = []
+    for done, written in rows:
+        if done.strip() and "[ ]" not in written:  # one below it may still be open
+            continue
+        text = one_line(written)
+        advice = _ADVICE.split(text, maxsplit=1)[1:]
+        found.append(
+            Question(
+                text,
+                advice=bool(advice) and not advice[0].startswith("なし"),
+                # With a recommendation the owner is asked, whatever it begins with.
+                unsure=_UNSURE.match(text) is not None and not advice,
+            )
+        )
+    return tuple(found)
+
+
+def _asking(question: Question) -> str:
+    """The sentence that asks, without its asides and its recommendation."""
+    asked = _ADVICE.split(question.text, maxsplit=1)[0]
+    return _ASIDE.sub("", _ASIDE.sub("", asked)).replace("**", "").replace("`", "").strip("* 。")
+
+
+def _same(one: Question, other: Question) -> bool:
+    """The same words, but for the recommendation. What is only alike stays twice: another
+    number or a 「しない」 makes it another question."""
+    a, b = (_bare(_ADVICE.split(q.text, maxsplit=1)[0]) for q in (one, other))
+    return a == b
+
+
+def _one_a_session(states: list[Matter]) -> list[Matter]:
+    """Two files of one session are one matter. `states` has the newest first: it leads, and
+    takes over what only the older one asks."""
+    kept: list[Matter] = []
+    for state in states:
+        home = next(
+            (n for n, k in enumerate(kept) if state.session and k.session == state.session), None
+        )
+        if home is None:
+            kept.append(state)
+            continue
+        first = kept[home]
+        both = None
+        if first.questions is not None and state.questions is not None:
+            both = first.questions + tuple(
+                q for q in state.questions if not any(_same(q, k) for k in first.questions)
+            )
+        kept[home] = replace(
+            first,
+            project=first.project if "/" in first.project else state.project,
+            refs=tuple(dict.fromkeys((*first.refs, *state.refs))),
+            questions=both,
+            material=f"{first.material}\n\n{state.material}",
+        )
+    return kept
+
+
+def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
+    """Leave out what is settled. False at the end: GitHub could not be asked about all."""
+    dropped, looked = Dropped(), True
+    known: dict[tuple[str, str], bool] = {}
+    until = time.monotonic() + LOOKUP_SECONDS
+
+    def is_finished(ref: str) -> bool | None:
+        nonlocal looked
+        repo, number = ref.rsplit("#", 1)
+        if (repo, number) not in known:
+            if not looked or len(known) >= MAX_LOOKUPS or time.monotonic() > until:
+                looked = False
+                return None
+            try:
+                known[repo, number] = github.finished(repo, number, gh)
+            except github.GhError:
+                looked = False
+                return None
+        return known[repo, number]
+
+    kept = []
+    for state in states:
+        if state.questions is None:
+            kept.append(state)
+            continue
+        questions = []
+        before = dropped.merged
+        for question in state.questions:
+            named = _named(_ADVICE.split(question.text, maxsplit=1)[0], state)
+            ends = {ref: is_finished(ref) for ref in named if ref}
+            done = [ref for ref, end in ends.items() if end]
+            whole = bool(named) and None not in named and len(done) == len(ends)
+            if whole and not question.unsure and _ONLY_MERGE.fullmatch(_asking(question)):
+                dropped.merged += 1
+                continue
+            note = "、".join(done) + " は merge か close 済み" if done else ""
+            questions.append(replace(question, note=note))
+        asked = [q for q in questions if not q.unsure]
+        # A session that stands still on a question asks something, written here or not.
+        if not asked and state.rank != STOPPED:
+            if dropped.merged == before:  # counted once, not twice
+                dropped.no_question += 1
+            continue
+        lines = [f"- {q.text}" + (f"（注：{q.note}）" if q.note else "") for q in questions]
+        kept.append(
+            replace(
+                state,
+                title=_asking(asked[0]) or state.title if asked else state.title,
+                questions=tuple(asked),
+                material="## 未決事項\n" + "\n".join(lines) + f"\n\n{state.material}",
+            )
+        )
+    return kept, dropped, looked
+
+
+def _named(text: str, state: Matter) -> list[str | None]:
+    """The PRs and Issues a question names (`service #9`, `#9`), by the links of its file.
+    None for one that is not among them, or could be two of them."""
+    found: list[str | None] = []
+    for name, number in _NAMED.findall(text):
+        same = [r for r in state.refs if r.rsplit("#", 1)[1] == number]
+        if name.lower() not in ("", "pr", "issue"):
+            same = [r for r in same if r.rsplit("#", 1)[0].split("/")[1] == name]
+        found.append(same[0] if len(same) == 1 else None)
+    return found
+
+
 def _stopgap(next_action: str) -> str:
     first = one_line(next_action).split("。")[0]
     return first if len(first) <= MAX_TITLE else first[: MAX_TITLE - 1] + "…"
@@ -289,20 +466,25 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> Matter | None:
     if values.get("state") != "waiting_human" and session_id not in waiting:
         return None
     links = re.search(r"^links:\n((?:[ \t]+-.*\n?)*)", head, re.MULTILINE)
-    refs = tuple(f"{r}#{n}" for r, n in _REF.findall(links.group(1) if links else ""))
+    refs = tuple(
+        dict.fromkeys(f"{r}#{n}" for r, n in _REF.findall(links.group(1) if links else ""))
+    )
     repo = values.get("repo", "")
-    known_repo = repo if repo not in ("", "null") else ""
+    known_repo = repo if repo not in ("", "null") else _mostly(refs)
     next_action = values.get("next_action", "")
     # How to go on (commands, folders) is for a session, not for a decision.
     # The open questions come first: a long file is cut at its end.
-    questions = "".join(_OPEN_QUESTIONS.findall(body))
-    others = _RESUME.sub("", _OPEN_QUESTIONS.sub("", body))
-    material = f"{NEXT}{next_action}\n\n{questions.strip()}\n\n{others.strip()}"
+    section = "".join(_OPEN_QUESTIONS.findall(body))
+    questions = _questions(section)
+    others = _RESUME.sub("", _OPEN_QUESTIONS.sub("", body)).strip()
+    if questions is None and section:  # `_tidy` writes the list again, without what is settled
+        others = f"{section.strip()}\n\n{others}"
+    material = f"{others}\n\n{NEXT}{next_action}"
     return Matter(
         # On one line: it is kept in a record that is read line by line.
         key=one_line(f"state:{path.parent.name}/{path.stem}"),
         rank=APPROVAL,
-        project=known_repo or path.stem,
+        project=known_repo or OTHERS,
         title=_stopgap(next_action) or path.stem,
         since=written,
         material=material,
@@ -310,7 +492,14 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> Matter | None:
         refs=refs,
         session=session_id,
         names_itself=False,
+        questions=questions,
     )
+
+
+def _mostly(refs: Sequence[str]) -> str:
+    """The repository that more than half of the links are about."""
+    repos = [r.rsplit("#", 1)[0] for r in refs]
+    return next((r for r in repos if repos.count(r) * 2 > len(repos)), "")
 
 
 def _together(states: list[Matter], entries: list[Entry], now: datetime) -> list[Matter]:
@@ -364,7 +553,8 @@ def _times(matter: Matter, shown: Shown) -> int:
 def choose(
     matters: Sequence[Matter], shown: Shown, now: datetime
 ) -> tuple[list[Matter], list[Matter]]:
-    """(the first few, the others). One of each project first, then whatever is next."""
+    """(the first few, the others). One of each project first, then whatever is next.
+    A PR that has been open for long is never among the first few."""
 
     def place(matter: Matter) -> tuple[int, float]:
         since = (matter.since or now).timestamp()
@@ -372,7 +562,11 @@ def choose(
         return matter.rank, since if matter.rank in (STOPPED, OUTGOING) else -since
 
     order = sorted(matters, key=place)
-    able = [m for m in order if (m.material or m.related) and _times(m, shown) < SHOWN_DAYS]
+    able = [
+        m
+        for m in order
+        if m.rank != OLD and (m.material or m.related) and _times(m, shown) < SHOWN_DAYS
+    ]
     top: list[Matter] = []
     for spread in (True, False):
         for matter in able:
@@ -411,11 +605,13 @@ PROMPT = """\
 
 - id：材料の番号
 - title：何の用件か。30 字まで。記号だけの名前や略号を題にしない
-- progress：今どこまで進んだか。1 文
-- decide：本人が何を決めるか。1 文。いくつもあれば、いちばん先に要るもの 1 つ
-- recommend：推奨と、その理由。1〜2 文。材料に推奨が書かれていなければ空にする。自分では考えない
+- decide：本人が何を決めるか。「〜するか」の形で 1 文、60 字まで。いくつもあれば、\
+いちばん先に要るもの 1 つ。初めて読む人に分かる言葉で書く
+- progress：今どこまで進んだか。1 文、40 字まで
+- recommend：decide への推奨と、その理由。80 字まで。\
+材料に推奨が書かれていなければ空にする。自分では考えない
 - quote：推奨が書かれている材料の一節を、1 字も変えずに写す。推奨が無ければ空
-- weak：推奨の弱い点か、まだ確かめていない点。1 文。材料に無ければ空
+- weak：推奨の弱い点か、まだ確かめていない点。1 文、40 字まで。材料に無ければ空
 
 決まり：
 - それぞれの件は、同じ番号の材料だけから書く。ほかの番号の材料を混ぜない。
@@ -523,11 +719,36 @@ def _waited(matter: Matter, now: datetime) -> str:
     return f"{hours // 24} 日前から" if hours >= 24 else f"{max(hours, 0)} 時間前から"
 
 
-def _about(matter: Matter, now: datetime, *more: str) -> str:
-    parts = [plain(matter.project), _waited(matter, now)]
+def _short(project: str) -> str:
+    return plain(project.split("/")[-1])
+
+
+def _line(matter: Matter, often: bool) -> str:
+    """A matter among the others: the project, what is asked, and little more."""
+    title = one_line(matter.title)
+    for entry in matter.related:
+        if entry.dedupe_key == matter.key:  # a PR by itself: its number tells more than its age
+            title = f"#{matter.key.rsplit('#', 1)[1]} {title}"
+    if len(title) > MAX_LINE:
+        title = title[: MAX_LINE - 1] + "…"
+    more = []
+    if matter.questions:
+        if matter.questions[0].advice:
+            more.append("推奨あり")
+        if len(matter.questions) > 1:
+            more.append(f"ほか {len(matter.questions) - 1} 点")
+    if often:
+        more.append(f"{SHOWN_DAYS} 日続けて出した件")
+    return f"- **{_short(matter.project)}**：{_linked(title, matter.url)}" + (
+        f"（{'・'.join(more)}）" if more else ""
+    )
+
+
+def _about(matter: Matter, now: datetime) -> str:
+    parts = [_short(matter.project), _waited(matter, now)]
     if matter.as_of is not None:
         parts.append(f"{_day(matter.as_of)} の様子")
-    return "（" + "・".join(p for p in (*parts, *more) if p) + "）"
+    return "（" + "・".join(p for p in parts if p) + "）"
 
 
 def _linked(title: str, url: str | None) -> str:
@@ -551,23 +772,29 @@ def build(
     now: datetime,
     env: Mapping[str, str],
     gh: str = "gh",
+    dropped: Dropped | None = None,
 ) -> Block:
-    top, rest = choose(matters, shown, now)
+    top, others = choose(matters, shown, now)
+    rest = [m for m in others if m.rank != OLD]
+    old = [m for m in others if m.rank == OLD]
     top = [_with_bodies(m, gh) for m in top]
     texts: dict[int, Text] = {}
-    usage, failed = None, False
+    usage, trouble = None, ""
     if top:
         try:
             texts, usage = write(top, env)
-        except claude_cli.ClaudeError:
-            failed = True
-    failed = failed or len(texts) < len(top)
+        except claude_cli.ClaudeError as exc:
+            trouble = f" ({exc.kind})"
+    failed = len(texts) < len(top)
+    if failed:
+        trouble = f"wrote {len(texts)} of {len(top)}{trouble}"
 
-    if not matters:
+    waiting = len(top) + len(rest)
+    if not waiting:
         head = "おはようございます。"
         head += "読めた分には、決めることはありません。" if missing else "決めることはありません。"
     else:
-        head = f"おはようございます。決めることは {len(matters)} 件です。"
+        head = f"おはようございます。決めることは {waiting} 件です。"
         if top and rest:
             head += f"先に見てほしい {len(top)} 件を並べました。"
     blocks = [head]
@@ -581,31 +808,43 @@ def build(
     for n, matter in enumerate(top):
         text = texts.get(n)
         title = _linked(text.title if text else matter.title, matter.url)
-        lines = [f"### {n + 1}. {title}", _about(matter, now)]
+        lines = [f"### {n + 1}. {title}"]
+        behind = [_about(matter, now)]
         if text:
-            points = [
-                ("今", text.progress),
-                ("決めること", text.decide),
-                ("推奨", text.recommend),
-                ("気をつける点", text.weak),
-            ]
-            lines.append("\n".join(f"- **{name}**：{plain(v)}" for name, v in points if v))
-        if _related(matter):
-            lines.append(_related(matter))
-        blocks.append("\n\n".join(lines))
-    listed = rest[:REST]
-    if listed:
-        lines = []
-        for matter in listed:
-            often = _times(matter, shown) >= SHOWN_DAYS
-            about = _about(matter, now, f"{SHOWN_DAYS} 日続けて出しました" if often else "")
-            related = _related(matter)
             lines.append(
-                f"- {_linked(matter.title, matter.url)}{about}" + (f" {related}" if related else "")
+                f"- **決めること**：{plain(text.decide)}\n- **推奨**：{plain(text.recommend)}"
             )
+            behind += [
+                f"{name}：{plain(value)}"
+                for name, value in (("今", text.progress), ("気をつける点", text.weak))
+                if value
+            ]
+        if matter.questions and len(matter.questions) > 1:
+            behind.append(f"ほかに決めること：{len(matter.questions) - 1} 点")
+        if _related(matter):
+            behind.append(_related(matter))
+        blocks.append("\n\n".join([*lines, behind[0] + " ／ ".join(behind[1:])]))
+    # One line each, those of one project together, in the order in which the projects come.
+    places = {p: n for n, p in reversed(list(enumerate(m.project for m in rest)))}
+    listed = sorted(rest[:REST], key=lambda m: places[m.project])
+    if listed:
+        lines = [_line(m, _times(m, shown) >= SHOWN_DAYS) for m in listed]
         if len(rest) > REST:
             lines.append(f"- ほかに {len(rest) - REST} 件あります。")
         blocks.append(f"### ほかに決めること（{len(rest)} 件）\n\n" + "\n".join(lines))
+
+    notes = []
+    if old:
+        notes.append(
+            f"{LIVE.days} 日より前から開いたままの PR と Issue：{len(old)} 件"
+            f"（[GitHub で見る]({OPEN_PRS})）"
+        )
+    if dropped and dropped.merged:
+        notes.append(f"merge か close が済んでいて外した質問：{dropped.merged} 件")
+    if dropped and dropped.no_question:
+        notes.append(f"本人への質問が無く外した作業の記録：{dropped.no_question} 件")
+    if notes:
+        blocks.append("ほかに：" + "、".join(notes))
 
     present = {m.key for m in matters}
     # What was not read today may still wait: a morning without GitHub starts no count anew.
@@ -616,5 +855,5 @@ def build(
         times = _times(matter, shown) + (matter in top)
         if times and len(counts) < REST:
             counts[matter.key] = [times, _version(matter)]
-    covered = frozenset(e.dedupe_key for m in [*top, *listed] for e in m.related)
-    return Block("\n\n".join(blocks), covered, counts, usage)
+    covered = frozenset(e.dedupe_key for m in [*top, *listed, *old] for e in m.related)
+    return Block("\n\n".join(blocks), covered, counts, usage, trouble)

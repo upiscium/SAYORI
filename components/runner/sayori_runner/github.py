@@ -108,6 +108,13 @@ def body(repo: str, number: str, gh: str = "gh") -> str:
     return text if isinstance(text, str) else ""
 
 
+def finished(repo: str, number: str, gh: str = "gh") -> bool:
+    """Is this PR or Issue merged or closed?"""
+    row = _gh(gh, "api", f"repos/{repo}/issues/{number}")
+    _shape(isinstance(row, dict) and row.get("state") in ("open", "closed"))
+    return row["state"] == "closed"
+
+
 def _search(
     gh: str, what: str, owner: str, key: str, kind: str, *filters: str, fields: str = ""
 ) -> tuple[list[Entry], bool]:
