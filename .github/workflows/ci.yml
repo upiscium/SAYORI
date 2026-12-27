@@ -107,6 +107,32 @@ jobs:
       - run: npx playwright test
         working-directory: components/inbox-web
 
+  previous-version:
+    # 新しい版で開いたデータで、前の版が動くか（docs/self-change/DESIGN.md 7.3 節）。
+    runs-on: ubuntu-latest
+    env:
+      # PR では入れる先の commit、main では直前の commit。
+      OLD: ${{ github.event.pull_request.base.sha || github.event.before }}
+    defaults:
+      run:
+        working-directory: components/previous-version
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uvx ruff check .
+      - run: uvx ruff format --check .
+      - run: git worktree add --detach "$RUNNER_TEMP/old" "$OLD"
+      - run: python3 run.py --old "$RUNNER_TEMP/old"
+      - name: この試験が、落ちるべきときに落ちるか
+        run: python3 selftest.py
+
   deploy-smoke:
     runs-on: ubuntu-latest
     steps:
