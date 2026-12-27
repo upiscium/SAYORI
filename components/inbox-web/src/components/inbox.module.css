@@ -730,3 +730,77 @@ div.row {
   font-size: 0.9rem;
   cursor: pointer;
 }
+
+/* やりとり：本人の言葉は右の吹き出し、相手の言葉は幅いっぱい。 */
+.thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+
+.message {
+  min-width: 0;
+  scroll-margin-top: 64px;
+}
+
+.message[data-mine="true"] {
+  justify-self: end;
+  max-width: 88%;
+}
+
+.messageHead {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.message[data-mine="true"] .messageHead {
+  text-align: right;
+}
+
+.message[data-mine="true"] .messageBody {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px 14px 4px 14px;
+  background: var(--surface);
+}
+
+/* 本人が答えるまで進まないもの。 */
+.message[data-open="true"] .messageBody {
+  padding: 12px 14px;
+  border: 1px solid var(--attention);
+  border-radius: var(--radius);
+}
+
+.messageBody > :first-child,
+.messageBody > .prose > :first-child {
+  margin-top: 0;
+}
+
+.messageBody > :last-child,
+.messageBody > .prose > :last-child {
+  margin-bottom: 0;
+}
+
+.messageBody summary,
+.record summary {
+  padding: 8px 0;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.record {
+  margin-top: 24px;
+}
+
+/* 下の方で押しても、結果の知らせが見えるようにする。 */
+.notice {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+  background: var(--bg);
+}
