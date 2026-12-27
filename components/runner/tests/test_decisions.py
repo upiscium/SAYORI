@@ -160,6 +160,12 @@ class DigestTest(DecisionsTestCase):
         self.assertIn("・3 日続けて出しました）", body)
         self.assertEqual(len(self.prompts), 3)
 
+    def test_a_morning_that_could_not_read_starts_no_count_anew(self) -> None:
+        entry = pr("octo/app", 1)
+        gone = {entry.dedupe_key: [2, ""]}
+        self.assertEqual(decisions.build([], ["GitHub"], gone, NOW, {}).shown, gone)
+        self.assertEqual(decisions.build([], [], gone, NOW, {}).shown, {})
+
     def test_no_text_of_the_owner_on_the_streams(self) -> None:
         self.put_state()
         self.digest()
@@ -192,8 +198,10 @@ class GatherTest(DecisionsTestCase):
         (self.folder / "a" / "broken.md").write_bytes(b"---\nstate: \xff")
         matters, missing = self.gather()
         self.assertEqual([m.key for m in matters], ["state:a/ok"])
-        self.assertEqual(missing, [])
+        self.assertEqual(missing, ["引き継ぎの現状の一部"])  # broken.md
         self.assertNotIn("SECRET-RESUME", matters[0].material)
+        material = matters[0].material
+        self.assertLess(material.index("未決事項"), material.index("状況"))
         self.assertEqual(matters[0].title, "A か B かを決める")
 
     def test_a_waiting_session_gives_its_time_and_place_to_its_file(self) -> None:
@@ -201,7 +209,7 @@ class GatherTest(DecisionsTestCase):
         self.inbox.waiting = {
             "waiting": [self.session(), self.session(OTHER, "reply", host="h2", name="別")],
             "ended": [],
-            "hosts": [{"host": "h3", "trouble": "silent"}],
+            "hosts": [{"host": "h3", "trouble": "new"}, {"host": "h1", "trouble": None}],
         }
         matters, missing = self.gather()
         by_key = {m.key: m for m in matters}
@@ -320,6 +328,23 @@ class CheckTest(unittest.TestCase):
                 text = self.check(**fields)
                 assert text is not None
                 self.assertEqual(text.recommend, decisions.NO_RECOMMENDATION)
+
+    def test_the_labels_of_the_program_are_no_ground(self) -> None:
+        matter = Matter(
+            "k", 3, "p", "題", material=f"{decisions.TASK}直して\n\n{decisions.ASKED}\n質問"
+        )
+        for quote in ("頼まれた作業：", "作業役が本人に聞いていること：", "頼まれた作業：直して"):
+            text = decisions.check(answer(1, quote=quote), matter)
+            assert text is not None
+            self.assertEqual(text.recommend, decisions.NO_RECOMMENDATION)
+
+    def test_addresses_do_not_come_through(self) -> None:
+        text = self.check(
+            progress="見る https://evil.example/x と www.evil.example と a.b@evil.example。"
+        )
+        assert text is not None
+        self.assertNotIn("evil", text.progress)
+        self.assertTrue(text.progress.endswith("（リンクは省略）。"))
 
     def test_an_answer_that_says_nothing_is_none(self) -> None:
         for fields in ({"decide": " "}, {"progress": ""}, {"weak": None}, {"title": 3}):

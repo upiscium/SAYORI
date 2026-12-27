@@ -51,6 +51,17 @@ _REF = re.compile(
 _KEY = re.compile(r"github:(?:pr|issue):([^#]+)#(\d+)")
 _RESUME = re.compile(r"^## 再開手順.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 _UNSEEN = re.compile(r"[\s*`_]+")
+_OPEN_QUESTIONS = re.compile(r"^## 未決事項.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+# The screen makes links of these by itself, whatever is escaped.
+_ADDRESS = re.compile(r"(?:https?://|www\.)[^\s）」]+|[\w.+-]+@[\w-]+\.[\w.-]+", re.I | re.A)
+# What this module itself writes into the material: no ground for a recommendation.
+TASK, ASKED, DRAFT, NEXT = (
+    "頼まれた作業：",
+    "作業役が本人に聞いていること：",
+    "出す前の下書き：",
+    "次の一手：",
+)
+_OWN = re.compile("|".join((TASK, ASKED, DRAFT, NEXT, "の本文：\n")))
 
 
 @dataclass(frozen=True)
@@ -143,11 +154,7 @@ def gather(
         for row in [*seen.get("ended", []), *seen["waiting"]]:
             sessions[row["id"]] = row
         waiting = {row["id"] for row in seen["waiting"]}
-        missing += [
-            f"{h['host']} のセッション"
-            for h in seen["hosts"]
-            if h.get("trouble") in ("silent", "unreadable")
-        ]
+        missing += [f"{h['host']} のセッション" for h in seen["hosts"] if h.get("trouble")]
     except (InboxError, KeyError, TypeError, AttributeError) as exc:
         waiting = set()
         sessions = {}
@@ -157,7 +164,9 @@ def gather(
     states: list[Matter] = []
     if folder is not None:
         try:
-            states = _states(folder, now, waiting)
+            states, broken = _states(folder, now, waiting)
+            if broken:
+                missing.append("引き継ぎの現状の一部")
         except OSError:
             missing.append("引き継ぎの現状")
     for n, state in enumerate(states):
@@ -188,11 +197,7 @@ def _asks(inbox: InboxClient) -> list[Matter]:
     found = []
     for row in rows:
         worker = row["worker"]
-        asked = worker["input"] if worker.get("shown") is None else worker["shown"]
-        material = (
-            f"頼まれた作業：{worker['task_text']}\n\n"
-            f"作業役が本人に聞いていること：\n{json.dumps(asked, ensure_ascii=False, indent=1)}"
-        )
+        material = f"{TASK}{worker['task_text']}\n\n{ASKED}\n{_asked(worker)}"
         found.append(
             Matter(
                 key=f"item:{row['id']}",
@@ -205,6 +210,17 @@ def _asks(inbox: InboxClient) -> list[Matter]:
             )
         )
     return found
+
+
+def _asked(worker: Mapping[str, Any]) -> str:
+    if worker.get("shown") is not None:
+        return "許可：" + json.dumps(worker["shown"], ensure_ascii=False)
+    lines = []
+    for question in worker["input"]["questions"]:
+        lines.append(f"質問：{question['question']}")
+        for option in question.get("options") or []:
+            lines.append(f"- {option['label']}：{option.get('description') or ''}")
+    return "\n".join(lines)
 
 
 def _outgoing(inbox: InboxClient) -> list[Matter]:
@@ -220,7 +236,7 @@ def _outgoing(inbox: InboxClient) -> list[Matter]:
                 title=str(row["title"]),
                 since=_when(row.get("created_at")),
                 url=f"/?item={int(row['id'])}",
-                material=f"{row.get('body') or ''}\n\n出す前の下書き：\n{text or ''}",
+                material=f"{row.get('body') or ''}\n\n{DRAFT}\n{text or ''}",
             )
         )
     return found
@@ -239,18 +255,19 @@ def _unknown(row: Mapping[str, Any]) -> Matter:
     )
 
 
-def _states(folder: Path, now: datetime, waiting: set[str]) -> list[Matter]:
-    """The state files that wait for the owner, the newest first."""
+def _states(folder: Path, now: datetime, waiting: set[str]) -> tuple[list[Matter], bool]:
+    """The state files that wait for the owner, the newest first; and was one unreadable?"""
     list(folder.iterdir())  # a folder that is not there is a failure, not an empty one
-    found = []
+    found, broken = [], False
     for path in folder.glob("*/*.md"):
         try:
             state = _state(path, now, waiting)
         except (OSError, ValueError):
-            continue  # one broken or half-written file
+            broken = True
+            continue
         if state is not None:
             found.append(state)
-    return sorted(found, key=lambda m: m.as_of or now, reverse=True)
+    return sorted(found, key=lambda m: m.as_of or now, reverse=True), broken
 
 
 def _stopgap(next_action: str) -> str:
@@ -277,9 +294,13 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> Matter | None:
     known_repo = repo if repo not in ("", "null") else ""
     next_action = values.get("next_action", "")
     # How to go on (commands, folders) is for a session, not for a decision.
-    material = f"次の一手：{next_action}\n\n{_RESUME.sub('', body).strip()}"
+    # The open questions come first: a long file is cut at its end.
+    questions = "".join(_OPEN_QUESTIONS.findall(body))
+    others = _RESUME.sub("", _OPEN_QUESTIONS.sub("", body))
+    material = f"{NEXT}{next_action}\n\n{questions.strip()}\n\n{others.strip()}"
     return Matter(
-        key=f"state:{path.parent.name}/{path.stem}",
+        # On one line: it is kept in a record that is read line by line.
+        key=one_line(f"state:{path.parent.name}/{path.stem}"),
         rank=APPROVAL,
         project=known_repo or path.stem,
         title=_stopgap(next_action) or path.stem,
@@ -440,6 +461,10 @@ def write(matters: Sequence[Matter], env: Mapping[str, str]) -> tuple[dict[int, 
     return kept, claude_cli.usage_line(session.usage)
 
 
+def _no_address(text: str) -> str:
+    return _ADDRESS.sub("（リンクは省略）", text)
+
+
 def _bare(text: str) -> str:
     return _UNSEEN.sub("", text)
 
@@ -449,11 +474,12 @@ def check(row: Mapping[str, Any], matter: Matter) -> Text | None:
     values = {name: row.get(name) for name in ANSWER}
     if not matter.material or not all(isinstance(v, str) for v in values.values()):
         return None
-    line = {name: one_line(str(value)) for name, value in values.items()}
+    quote = _bare(str(values["quote"]))
+    line = {name: _no_address(one_line(str(value))) for name, value in values.items()}
     if not line["progress"] or not line["decide"]:
         return None
-    quote = _bare(line["quote"])
-    if not line["recommend"] or len(quote) < MIN_QUOTE or quote not in _bare(matter.material):
+    given = _bare(_OWN.sub("\0", matter.material))
+    if not line["recommend"] or len(quote) < MIN_QUOTE or quote not in given:
         line["recommend"] = NO_RECOMMENDATION
     cut = {n: v if len(v) <= MAX_FIELD else v[: MAX_FIELD - 1] + "…" for n, v in line.items()}
     return Text(
@@ -505,6 +531,7 @@ def _about(matter: Matter, now: datetime, *more: str) -> str:
 
 
 def _linked(title: str, url: str | None) -> str:
+    title = _no_address(title)
     text = plain(title if len(title) <= MAX_FIELD else title[: MAX_FIELD - 1] + "…")
     return f"[{text}]({url})" if url else text
 
@@ -580,7 +607,11 @@ def build(
             lines.append(f"- ほかに {len(rest) - REST} 件あります。")
         blocks.append(f"### ほかに決めること（{len(rest)} 件）\n\n" + "\n".join(lines))
 
-    counts: dict[str, list[Any]] = {}
+    present = {m.key for m in matters}
+    # What was not read today may still wait: a morning without GitHub starts no count anew.
+    counts: dict[str, list[Any]] = {
+        key: record for key, record in shown.items() if missing and key not in present
+    }
     for matter in [*top, *rest]:
         times = _times(matter, shown) + (matter in top)
         if times and len(counts) < REST:
