@@ -237,6 +237,14 @@ class PromptAndCommandTest(unittest.TestCase):
         self.assertIn("--verbose", argv)
         self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), gmail_triage.SCHEMA)
 
+    def test_none_of_the_owners_settings_but_time_for_the_connections(self) -> None:
+        argv = claude_cli.command("claude", "P", model="haiku", tools=gmail_triage.TOOLS, schema={})
+        self.assertIn("--setting-sources=", argv)
+        # Without the connections there is no mail to read: they must not be switched off.
+        self.assertNotIn("--strict-mcp-config", argv)
+        (start,) = json.loads(argv[argv.index("--settings") + 1])["hooks"]["SessionStart"]
+        self.assertEqual(start["hooks"][0]["command"], f"sleep {claude_cli.CONNECT_SECONDS}")
+
     def test_child_env_passes_no_secrets(self) -> None:
         env = {
             "HOME": "/home/u",
