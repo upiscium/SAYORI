@@ -5,9 +5,7 @@
 | 操作 | 条件 |
 |---|---|
 | Issue の起票と本文の編集 | criteria.md#C6 |
-| `kagari:approved` の付与 | 本人か設計セッションが書いた Issue で、criteria.md#C6 |
-| PR の merge | 初期段階の間は、自動で行わない（criteria.md#C8） |
+| PR の merge | 自動で行わない。初期段階が終わった後も同じ（criteria.md#C8） |
 | Epic の子 Issue の close | criteria.md#C7 |
 | 本番への反映の提案（dotnix の lock 更新の案） | criteria.md#C4。実行（push）は本人に聞く |
-| KAGARI の `blocked` での方針の選択 | 選ぶ根拠を principles.md か criteria.md から引用できるとき |
 | 設計セッションの commit・push | 今の扱いのまま（毎回、本人の許可を得る） |

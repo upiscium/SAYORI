@@ -7,7 +7,7 @@
 # 必須にする CI の名前は CHECKS で変えられる（空白区切り）。
 set -euo pipefail
 
-CHECKS=${CHECKS:-inbox-api runner worker inbox-web inbox-e2e deploy-smoke}
+CHECKS=${CHECKS:-inbox-api runner worker inbox-web inbox-e2e deploy-smoke previous-version}
 OWNER_ONLY="main: only the owner updates"
 CI_AND_PR="main: pull request and CI"
 
