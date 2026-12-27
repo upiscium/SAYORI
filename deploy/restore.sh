@@ -10,12 +10,16 @@ dir=$(cd "$(dirname "$0")" && pwd)
 [ -r "$file" ] || { echo "NG: 控えが読めません：$file" >&2; exit 1; }
 compose() { SAYORI_ENV_FILE="$env_file" docker compose -f "$dir/compose.yaml" --env-file "$env_file" "$@"; }
 
-restored=
+restored=no
 finish() { # 成功でも失敗でも、受信箱を起動し直す。だめなら、止まったままだと言って失敗で終わる。
   code=$?
   trap - EXIT
   trap '' HUP INT TERM
-  if [ -n "$restored" ]; then echo "データは、控えに戻っています。"; else echo "NG: 控えに戻していません。" >&2; fi
+  case $restored in
+  yes) echo "データは、控えに戻っています。" ;;
+  no) echo "NG: 控えに戻していません。" >&2 ;;
+  *) echo "NG: 途中で止められました。上に「restored:」と出ていれば控えに戻っています。無ければ前のままです。" >&2 ;;
+  esac
   for _ in 1 2 3; do
     if compose up -d --wait inbox-api inbox-web; then exit "$code"; fi
     sleep "${RESTORE_RETRY_SECONDS:-10}"
@@ -28,5 +32,7 @@ trap finish EXIT
 # 合図で止められても、動いている差し替えが終わってから起動し直す。
 trap 'exit 1' HUP INT TERM
 compose stop inbox-web inbox-api
-compose run --rm --no-deps -T inbox-api python -m sayori_inbox.backup restore < "$file"
+restored=unsure
+compose run --rm --no-deps -T inbox-api python -m sayori_inbox.backup restore < "$file" ||
+  { code=$?; restored=no; exit "$code"; }
 restored=yes

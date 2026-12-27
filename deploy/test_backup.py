@@ -103,6 +103,7 @@ class RestoreTest(unittest.TestCase):
                 'for a in "$@"; do case $a in stop|run|up) step=$a; break;; esac; done\n'
                 f'echo "$step" >> {box}/calls\n'
                 f'[ "$step" = "{fail}" ] || exit 0\n'
+                f"[ {times} != -1 ] || {{ kill -TERM $PPID; exit 0; }}\n"
                 f'[ "$(grep -c "$step" {box}/calls)" -gt {times} ] || exit 7\n'
             )
             (box / "docker").chmod(0o755)
@@ -127,6 +128,7 @@ class RestoreTest(unittest.TestCase):
             ("none", 0, 0, ["stop", "run", "up"], "控えに戻っています"),
             ("stop", 99, 7, ["stop", "up"], "控えに戻していません"),
             ("run", 99, 7, ["stop", "run", "up"], "控えに戻していません"),
+            ("run", -1, 1, ["stop", "run", "up"], "途中で止められました"),
             ("up", 1, 0, ["stop", "run", "up", "up"], "控えに戻っています"),
             ("up", 99, 1, ["stop", "run", "up", "up", "up"], "止まったままです"),
         ):

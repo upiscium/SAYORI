@@ -195,5 +195,6 @@ SAYORI を別の場所に移すときは、各ホストの `url` だけを変え
 - データの控え：NixOS のモジュールでは、毎日 `/var/lib/sayori-backup` に取る（`services.sayori.backup`）。すぐ取りたいときは `systemctl start sayori-backup`。
   ほかのホストでは、`deploy/` で次を毎日動かす（控えの中にメールの文があるので、置き場所に気をつける）：
   `SAYORI_ENV_FILE=<env ファイル> python3 backup.py <控えのディレクトリ> -- docker compose --env-file <env ファイル> exec -T inbox-api python -m sayori_inbox.backup take`
+  初めて入れたら、すぐに 1 回手で動かす（記録が無いと、見張りが「取れていません」と知らせる）。
   取れていないことを知らせるには、runner に `SAYORI_BACKUP_STATE=<控えのディレクトリ>/last-success.json` を渡す。
 - 控えに戻す：`sayori-restore <控え>`（NixOS）か、`deploy/restore.sh <env ファイル> <控え>`。先に [`docs/backup/DESIGN.md`](../docs/backup/DESIGN.md) の 5 節を読む。
