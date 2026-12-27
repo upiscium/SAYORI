@@ -24,6 +24,20 @@ TOOLS_UNAVAILABLE = "tools unavailable"
 # has no such tools. Waiting a little and starting again usually gets them.
 RETRIES_WHEN_UNAVAILABLE = 2
 RETRY_WAIT_SECONDS = 20.0
+# The connections of the account are fetched while the CLI starts, and nothing in the CLI waits
+# for them. The owner's own start hook used to take long enough by chance; without it every
+# start came up with no tools (measured 2026-12-27). So a hook of ours takes the time: 1 second
+# was enough in every try, the rest is margin.
+CONNECT_SECONDS = 8
+WAIT_FOR_CONNECTIONS = json.dumps(
+    {
+        "hooks": {
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": f"sleep {CONNECT_SECONDS}"}]}
+            ]
+        }
+    }
+)
 # Only external (MCP) tools are remembered and left out; the name has a fixed, safe shape.
 TOOL_NAME = re.compile(r"mcp__[A-Za-z0-9_.-]+")
 
@@ -205,6 +219,10 @@ def command(
         "stream-json",
         "--verbose",
         "--no-session-persistence",
+        # None of the owner's settings: with them, the owner's own instructions and what the
+        # start hooks print (the list of other work) reach the model too (seen 2026-12-26).
+        # `=`: the value is empty.
+        "--setting-sources=",
     ]
     if without:
         # Tools the session would have but does not need. Their definitions are most of
@@ -212,9 +230,9 @@ def command(
         # 105 tools of the owner's setup, about 26,000 with only the needed ones).
         argv += ["--disallowedTools", ",".join(without)]
     if bare:
-        # Without this, the owner's own instructions and what the start hooks print (the list
-        # of other work) reach the model too (seen 2026-12-26). `=`: the value is empty.
-        argv += ["--setting-sources=", "--strict-mcp-config"]
+        argv += ["--strict-mcp-config"]
+    else:
+        argv += ["--settings", WAIT_FOR_CONNECTIONS]
     return argv
 
 
@@ -280,7 +298,7 @@ def run(
     Tools seen at earlier starts and not needed now are left out, to keep the start small.
     A tool that is new since then is simply there once, and left out from the next start on.
 
-    `bare`: no tools from outside and none of the owner's settings, for work on given text only.
+    `bare`: no tools from outside, for work on given text only.
     """
     without = [] if bare else [name for name in known_tools(env) if name not in tools]
     # `deny`: tools that must not be usable in this start even if never seen before.

@@ -385,6 +385,7 @@ class WriteTest(DecisionsTestCase):
         argv = claude_cli.command("claude", "P", model="haiku", tools=(), schema={}, bare=True)
         self.assertIn("--setting-sources=", argv)
         self.assertIn("--strict-mcp-config", argv)
+        self.assertNotIn("--settings", argv)  # nothing to wait for
 
 
 class BuildTest(DecisionsTestCase):
