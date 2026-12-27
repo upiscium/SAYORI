@@ -59,7 +59,7 @@
 入れる前に見ること：
 
 - 開いている PR の CI が、最後まで動いている。
-- CI の名前が、スクリプトの `CHECKS` の既定と同じ。違う名前が 1 つでもあると、**どの PR も merge できなくなる**。S-1 の `previous-version` が main に入っていれば、足す：`CHECKS="inbox-api runner worker inbox-web inbox-e2e deploy-smoke previous-version"`。
+- CI の名前が、スクリプトの `CHECKS` の既定と同じ。違う名前が 1 つでもあると、**どの PR も merge できなくなる**。
 - KAGARI が、本人のサインインで merge していない。使っていれば、KAGARI には効かない。KAGARI のブランチの PR も、これまでの merge は本人のアカウントで記録されているので、記録だけでは分からない。
 
 入れる：
