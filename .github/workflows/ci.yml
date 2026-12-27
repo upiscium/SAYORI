@@ -137,6 +137,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
       - name: Write a throwaway env file
         working-directory: deploy
         run: |
@@ -197,6 +198,27 @@ jobs:
           test -z "$(python3 -m sayori_runner work)"
           # runner が送った通知は 2 件（作れなかった知らせと、まとめ）。smoke.sh の確認用の 1 件は数えない。
           curl -s -u phone:ci-phone "http://127.0.0.1:3401/sayori/json?poll=1" | grep -v '"title":"smoke"' | grep -c '"click":"http://127.0.0.1:3400/?item=' | grep -qx 2
+      - name: 控えを取り、変えた後に戻す（docs/backup/DESIGN.md）
+        run: |
+          uvx ruff check --config components/runner/pyproject.toml deploy
+          uvx ruff format --check --config components/runner/pyproject.toml deploy
+          (cd deploy && python3 -m unittest test_backup)
+          token=$(grep '^SAYORI_INBOX_INTERNAL_TOKEN=' deploy/sayori.env | cut -d= -f2-)
+          add() { curl -sf -o /dev/null http://127.0.0.1:8400/internal/items -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' --data-binary "{\"kind\":\"notice\",\"title\":\"$1\",\"source\":\"manual\",\"body\":\"b\",\"dedupe_key\":\"$1\"}"; }
+          key() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:8400/internal/items/by-key/$1"; }
+          export SAYORI_ENV_FILE="$PWD/deploy/sayori.env"
+          compose="docker compose -f deploy/compose.yaml --env-file deploy/sayori.env"
+          add before-backup
+          python3 deploy/backup.py "$RUNNER_TEMP/backup" -- $compose exec -T inbox-api python -m sayori_inbox.backup take
+          add after-backup
+          test "$(key before-backup) $(key after-backup)" = "200 200"
+          deploy/restore.sh deploy/sayori.env "$RUNNER_TEMP"/backup/db/inbox-*.sqlite3
+          test "$(key before-backup) $(key after-backup)" = "200 404"
+          # 壊れた控えでは戻さず、受信箱は今のデータのまま動き続ける。
+          echo broken > "$RUNNER_TEMP/broken"
+          if deploy/restore.sh deploy/sayori.env "$RUNNER_TEMP/broken"; then exit 1; fi
+          test "$(key before-backup)" = 200
       - name: Logs on failure
         if: failure()
         working-directory: deploy
