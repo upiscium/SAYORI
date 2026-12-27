@@ -136,6 +136,15 @@ watchdog: item 13 already exists
 watchdog: sent inbox-unreachable alert
 ```
 
+## 今日決めること（`sayori_runner.decisions`）
+
+- 設計は [`docs/briefing/DESIGN.md`](../../docs/briefing/DESIGN.md)。`SAYORI_DECISIONS=true` のときだけ、朝のまとめの先頭に出る。無ければ、まとめは今までと同じ。
+- 材料は、作業役の質問、GO 待ちの項目、判断待ちの PR と止まった Issue、引き継ぎの現状ファイル（`SAYORI_HANDOFF_DIR`。無ければ使わない）、返事を待っているセッションの待ち時間。
+- 選ぶところではモデルを使わない。選んだ 3 件の文だけを、Haiku を 1 回起動して書く。道具も、本人の Claude Code の設定も渡さない。
+- 推奨は、根拠の一節がその件の材料にあるときだけ出す。無ければ「推奨はまだありません」。
+- ここで何が失敗しても、まとめは作る。文を書けなければ題だけを出し、読めなかった材料は名前を書く。
+- 何回続けて出したかは、まとめの項目の記録（`sayori-digest-state`）の `shown` に残す。夕のまとめも、それをそのまま引き継ぐ。
+
 ## Gmail の仕分け（`sayori_runner.gmail_triage`）
 
 - Claude の CLI を、非対話で 1 回起動する（モデルは Haiku）。使えるツールは、Gmail の検索と、スレッドの取得の 2 つだけ（どちらも読み取り）。組み込みのツールは外す。

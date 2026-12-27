@@ -28,6 +28,7 @@ class Entry:
     # A reply draft (plain text). With one, the single item waits for GO instead of being a notice.
     draft: str | None = None
     caution: str | None = None  # what the owner should check before GO
+    since: str | None = None  # when it was opened (ISO 8601), when the source says so
 
 
 @dataclass(frozen=True)

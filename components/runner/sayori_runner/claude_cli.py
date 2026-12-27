@@ -184,6 +184,7 @@ def command(
     tools: Sequence[str],
     schema: dict[str, Any],
     without: Sequence[str] = (),
+    bare: bool = False,
 ) -> list[str]:
     argv = [
         claude_bin,
@@ -210,6 +211,10 @@ def command(
         # what one start costs (measured 2026-12-16: about 178,000 input tokens with all
         # 105 tools of the owner's setup, about 26,000 with only the needed ones).
         argv += ["--disallowedTools", ",".join(without)]
+    if bare:
+        # Without this, the owner's own instructions and what the start hooks print (the list
+        # of other work) reach the model too (seen 2026-12-26). `=`: the value is empty.
+        argv += ["--setting-sources=", "--strict-mcp-config"]
     return argv
 
 
@@ -268,17 +273,26 @@ def run(
     env: Mapping[str, str],
     timeout: float = TIMEOUT_SECONDS,
     deny: Sequence[str] = (),
+    bare: bool = False,
 ) -> Session:
     """Start the CLI once and return the session. The session had all of `tools`.
 
     Tools seen at earlier starts and not needed now are left out, to keep the start small.
     A tool that is new since then is simply there once, and left out from the next start on.
+
+    `bare`: no tools from outside and none of the owner's settings, for work on given text only.
     """
-    without = [name for name in known_tools(env) if name not in tools]
+    without = [] if bare else [name for name in known_tools(env) if name not in tools]
     # `deny`: tools that must not be usable in this start even if never seen before.
     without += [name for name in deny if name not in tools and name not in without]
     argv = command(
-        claude_bin(env), prompt, model=model, tools=tools, schema=schema, without=without
+        claude_bin(env),
+        prompt,
+        model=model,
+        tools=tools,
+        schema=schema,
+        without=without,
+        bare=bare,
     )
     # An empty working directory: no project files or instructions are picked up.
     with tempfile.TemporaryDirectory(prefix="sayori-claude-") as workdir:

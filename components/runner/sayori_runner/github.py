@@ -100,6 +100,14 @@ def _time(text: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def body(repo: str, number: str, gh: str = "gh") -> str:
+    """The text of one PR or Issue."""
+    row = _gh(gh, "api", f"repos/{repo}/issues/{number}")
+    _shape(isinstance(row, dict))
+    text = row.get("body")
+    return text if isinstance(text, str) else ""
+
+
 def _search(
     gh: str, what: str, owner: str, key: str, kind: str, *filters: str, fields: str = ""
 ) -> tuple[list[Entry], bool]:
@@ -112,7 +120,7 @@ def _search(
         "--state=open",
         *filters,
         f"--limit={LIMIT + 1}",
-        "--json=number,title,url,repository" + fields,
+        "--json=number,title,url,repository,createdAt" + fields,
     )
     _shape(isinstance(rows, list))
     # The search already leaves drafts out; this holds even if it did not.
@@ -138,6 +146,7 @@ def _search(
                 title=title,
                 url=url,
                 dedupe_key=f"github:{key}:{repo}#{number}",
+                since=opened if isinstance(opened := row.get("createdAt"), str) else None,
             )
         )
     return entries, len(rows) > LIMIT

@@ -12,6 +12,7 @@ from typing import TextIO
 from . import (
     ask_work,
     commands,
+    decisions,
     github,
     gmail_muse,
     gmail_triage,
@@ -106,7 +107,9 @@ def main(
         started = now()
         if collectors is None:
             collectors = default_collectors(config, env)
-        return commands.digest(run_for(args.slot, started), ctx, collectors, started)
+        # In the evening it would only repeat the morning, at twice the cost.
+        decide = decisions.from_env(env, ctx.inbox) if args.slot == "morning" else None
+        return commands.digest(run_for(args.slot, started), ctx, collectors, started, decide)
     if args.command == "watchdog":
         return commands.watchdog(run_for(args.slot, now()), ctx)
     if args.command == "work":
