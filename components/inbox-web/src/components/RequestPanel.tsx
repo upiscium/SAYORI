@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { api, type Item } from "@/lib/api";
+import { api, type EventType, type Item } from "@/lib/api";
+import { describeEvent } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
+import { Message, Thread } from "./Thread";
 import styles from "./inbox.module.css";
 
 interface Props {
@@ -18,7 +20,10 @@ const WAITING: Partial<Record<Item["state"], string>> = {
   undo_requested: "取り消しています（1〜2 分）。",
 };
 
-/** 頼んだ用件の操作：続きを書く・取り消す・GO・閉じる。やりとりは、下の記録に時刻順で出る。 */
+/** やりとりに並べる記録。ほかの記録（通知・片付けなど）は、下の「記録」にだけ出す。 */
+const TALK: EventType[] = ["asked", "answered", "go", "undo", "closed"];
+
+/** 頼んだ用件の操作：続きを書く・取り消す・GO・閉じる。頼んだことと結果は、時刻の順に並べる。 */
 export function RequestPanel({ item, busy, act }: Props) {
   const [text, setText] = useState("");
   const actions = item.actions ?? [];
@@ -28,8 +33,7 @@ export function RequestPanel({ item, busy, act }: Props) {
     item.archived_at === null &&
     (item.state === "done" || item.state === "failed" || item.state === "needs_answer");
   const waiting = WAITING[item.state];
-  // いちばん新しい結果（または質問）を、上に出す。全部のやりとりは、下の記録にある。
-  const latest = [...item.events].reverse().find((event) => event.type === "answered");
+  const talk = item.events.filter((event) => TALK.includes(event.type));
 
   const follow = async () => {
     const ok = await act(
@@ -41,14 +45,27 @@ export function RequestPanel({ item, busy, act }: Props) {
 
   return (
     <section className={styles.decide} aria-label="頼んだ用件">
+      <Thread>
+        {talk.map((event, index) => (
+          <Message
+            key={index}
+            from={event.actor === "human" ? "あなた" : "SAYORI"}
+            at={event.created_at}
+            open={item.state === "needs_answer" && index === talk.length - 1}
+          >
+            {event.type === "answered" && event.body ? (
+              <Prose label="結果" breaks>
+                {event.body}
+              </Prose>
+            ) : (
+              <p className={styles.draftText}>{event.body ?? describeEvent(event, item.source)}</p>
+            )}
+          </Message>
+        ))}
+      </Thread>
       {waiting && <p className={styles.waiting}>{waiting}</p>}
-      {!waiting && latest?.body && (
-        <Prose label="結果" breaks>
-          {latest.body}
-        </Prose>
-      )}
       {item.state === "needs_answer" && (
-        <p className={styles.waiting}>聞いています。下の記録の質問に、続きの欄で答えてください。</p>
+        <p className={styles.waiting}>聞いています。下の欄で答えてください。</p>
       )}
 
       {actions.length > 0 && (

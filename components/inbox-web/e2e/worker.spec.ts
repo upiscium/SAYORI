@@ -60,7 +60,12 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
   await page.getByRole("link", { name: "この質問が出た作業を開く" }).click();
   await expect(page.getByRole("heading", { level: 2, name: text })).toBeVisible();
   await expect(page.getByText("直しました。").first()).toBeVisible();
-  await expect(page.getByRole("link", { name: first })).toBeVisible();
+  const talk = page.getByRole("list", { name: "やりとり" });
+  await expect(talk.getByText(first)).toBeVisible();
+  await expect(talk.getByRole("link", { name: /これだけを開く/ }).first()).toHaveAttribute(
+    "href",
+    new RegExp(`item=${id}$`),
+  );
   await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeVisible();
 });
 
@@ -402,4 +407,72 @@ test("「作業」を読めないときは、作業が無いのと区別して�
   await page.goto("/?view=work");
   await expect(page.getByText("一覧を読み込めませんでした。")).toBeVisible();
   await expect(page.getByText("ありません。", { exact: true })).toHaveCount(0);
+});
+
+test("作業のページで、頼んだことから結果までを 1 つのやりとりで見て、その場で答えられる", async ({
+  page,
+  request,
+}) => {
+  const text = uniqueTitle("やりとりの作業");
+  const question = uniqueTitle("どこに残しますか");
+  const command = uniqueTitle("git push");
+  const t = await task(request, text);
+  const first = await ask(request, t, "AskUserQuestion", {
+    questions: [{ question, options: [{ label: "端末" }, { label: "サーバ" }] }],
+  });
+  await page.goto(`/?view=work&item=${t}`);
+  const talk = page.getByRole("list", { name: "やりとり" });
+  await page.getByRole("link", { name: "答えを待っている質問へ" }).click();
+  await expect(talk.getByRole("group", { name: question })).toBeInViewport();
+  await talk.getByLabel("端末").check();
+  await talk.getByRole("button", { name: "答える" }).click();
+  await expect(page.getByText("答えを送りました。")).toBeInViewport();
+  await expect(talk.getByText("端末", { exact: true })).toBeVisible();
+  await expect(page.getByText("答えがそろいました。")).toBeVisible();
+  expect((await fetchItem(page, first)).worker.answer).toEqual({ answers: { [question]: "端末" } });
+
+  // 許可は、操作の全文を見せたうえで、確かめの 1 段を挟む。
+  await worker(request, "POST", `/asks/${first}/resumed`);
+  const second = await ask(request, t, "Bash", { command, description: "出す" });
+  await page.goto(`/?view=work&item=${t}`);
+  await expect(talk.locator("pre").filter({ hasText: command })).toBeVisible();
+  await talk.getByRole("button", { name: "許可する", exact: true }).click();
+  expect((await fetchItem(page, second)).state).toBe("awaiting_go");
+  await talk.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
+  await expect(talk.getByText("許可しました。")).toBeVisible();
+  // 終わった許可はたたむ。押せば、全文がまた見える。
+  await expect(talk.locator("pre").filter({ hasText: command })).toBeHidden();
+  await talk.locator("summary").click();
+  await expect(talk.locator("pre").filter({ hasText: command })).toBeVisible();
+
+  await worker(request, "POST", `/asks/${second}/resumed`);
+  await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "done", text: "残しました。" });
+  await page.goto(`/?view=work&item=${t}`);
+  await expect(talk.getByText("許可しました。")).toBeVisible();
+  const said = await talk.getByRole("listitem").allInnerTexts();
+  const order = [text, question, "端末", "許可しました。", "残しました。"].map((part) =>
+    said.findIndex((one) => one.includes(part)),
+  );
+  expect(order).toEqual([0, 1, 2, 4, 5]);
+});
+
+test("作業のページで質問の中身を読めないときは、答えさせずに、そう出す", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("読めない質問の作業"));
+  const id = await ask(request, t, "Bash", { command: "ls" });
+  await page.route(`**/api/items/${id}`, (route) => route.abort());
+  await page.goto(`/?view=work&item=${t}`);
+  await expect(page.getByText("中身を読み込めませんでした。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "許可する", exact: true })).toHaveCount(0);
+});
+
+test("作業のページで答えた後の読み直しに失敗しても、失敗とは見せない", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("読み直せない作業"));
+  await ask(request, t, "Bash", { command: "ls" });
+  await page.goto(`/?view=work&item=${t}`);
+  await page.getByRole("button", { name: "許可する", exact: true }).click();
+  await page.route(`**/api/items/${t}`, (route) => route.abort());
+  await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
+  await expect(page.getByText("許可しました。").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
+  await expect(page.getByText("操作に失敗しました")).toBeHidden();
 });

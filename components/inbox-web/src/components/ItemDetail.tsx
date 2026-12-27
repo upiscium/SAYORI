@@ -168,6 +168,29 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     if (ok) setInstruction("");
   };
 
+  // 頼んだ用件と作業は、やりとりの形で上に見せる。記録は、時刻と操作だけをたたんで残す。
+  const talked = item.kind === "request" || item.worker !== undefined;
+  const record = (
+    <ol className={styles.events}>
+      {item.events.filter((event) => !isInternalEvent(event)).map((event, index) => {
+        const shown = talked && (event.type === "asked" || event.type === "answered");
+        const body = shown ? null : eventBody(event);
+        return (
+          <li key={index} className={styles.event}>
+            <p className={styles.eventHead}>
+              <time dateTime={event.created_at}>{formatTime(event.created_at)}</time>
+              <span>
+                {event.actor === "human" ? "本人" : "SAYORI"}：{describeEvent(event, item.source)}
+                {event.draft_version !== null && `（第 ${event.draft_version} 版）`}
+              </span>
+            </p>
+            {body && <p className={styles.eventBody}>{linkify(body)}</p>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+
   return (
     <article className={styles.detail}>
       <BackButton onBack={onBack} />
@@ -236,7 +259,10 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       </div>
 
       {notice && (
-        <p className={notice.kind === "error" ? styles.error : styles.info} role="status">
+        <p
+          className={`${notice.kind === "error" ? styles.error : styles.info} ${styles.notice}`}
+          role="status"
+        >
           {notice.text}
         </p>
       )}
@@ -412,28 +438,17 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         </section>
       )}
 
-      <section aria-label="記録">
-        <h3 className={styles.sectionTitle}>記録</h3>
-        <ol className={styles.events}>
-          {item.events.filter((event) => !isInternalEvent(event)).map((event, index) => {
-            // 作業の結果は、上に見せている。
-            const shown = item.kind === "worker_task" && event.type === "answered";
-            const body = shown ? null : eventBody(event);
-            return (
-              <li key={index} className={styles.event}>
-                <p className={styles.eventHead}>
-                  <time dateTime={event.created_at}>{formatTime(event.created_at)}</time>
-                  <span>
-                    {event.actor === "human" ? "本人" : "SAYORI"}：{describeEvent(event, item.source)}
-                    {event.draft_version !== null && `（第 ${event.draft_version} 版）`}
-                  </span>
-                </p>
-                {body && <p className={styles.eventBody}>{linkify(body)}</p>}
-              </li>
-            );
-          })}
-        </ol>
-      </section>
+      {talked ? (
+        <details className={styles.record}>
+          <summary>記録</summary>
+          {record}
+        </details>
+      ) : (
+        <section aria-label="記録">
+          <h3 className={styles.sectionTitle}>記録</h3>
+          {record}
+        </section>
+      )}
     </article>
   );
 }
