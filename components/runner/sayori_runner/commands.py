@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TextIO
 
-from . import render, state
-from .collect import Collectors, TwoStep, failed
+from . import decisions, render, state
+from .collect import Collectors, Result, TwoStep, failed
 from .config import Config
 from .inbox import InboxClient, InboxError, InboxUnreachable
 from .notify import item_url, notify_item
@@ -26,13 +26,39 @@ class Context:
     err: TextIO
 
 
-def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) -> int:
+def _decide(
+    decide: decisions.Decide,
+    results: dict[str, Result],
+    shown: decisions.Shown,
+    ctx: Context,
+    now: datetime,
+) -> decisions.Block | None:
+    """今日決めること. Whatever goes wrong there, the digest itself is made."""
+    try:
+        block = decide(results, shown, now)
+    except Exception as exc:
+        # Only the exception's type: its message may carry what was being read.
+        print(f"digest: decisions failed ({type(exc).__name__})", file=ctx.err)
+        return None
+    print(f"digest: decisions ok ({len(block.covered)} covered)", file=ctx.out)
+    return block
+
+
+def digest(
+    run: Run,
+    ctx: Context,
+    collectors: Collectors,
+    started: datetime,
+    decide: decisions.Decide | None = None,
+) -> int:
     """Collect, make the single items (not notified), then the digest item, and notify.
 
     `started` is when this run began collecting: a source that succeeds is collected up to it.
+    `decide` makes 今日決めること (docs/briefing/DESIGN.md); None leaves the digest as it was.
     """
     try:
-        previous = state.cursors(ctx.inbox.latest(DIGEST_PREFIX), started, collectors)
+        latest = ctx.inbox.latest(DIGEST_PREFIX)
+        previous = state.cursors(latest, started, collectors)
     except InboxError as exc:
         print(f"digest: inbox failed ({exc})", file=ctx.err)
         return 1
@@ -58,10 +84,16 @@ def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) ->
     if not good:
         print("digest: nothing could be collected", file=ctx.err)
         return 1
-    body = render.digest_body(results)
+    shown = state.shown(latest)  # a run without 今日決めること hands it on as it is
+    block = _decide(decide, results, shown, ctx, started) if decide else None
+    body = render.digest_body(results, block)
     # A source that failed keeps its previous time, so its part comes with the next digest.
     times = previous | {source: started for source in good}
     usage = {s: render.one_line(r.usage) for s, r in good.items() if r.usage}
+    if block is not None:
+        shown = block.shown
+        if block.usage:
+            usage["decisions"] = block.usage
     recorded = True
     try:
         made = 0
@@ -81,7 +113,7 @@ def digest(run: Run, ctx: Context, collectors: Collectors, started: datetime) ->
         _report_item("digest", item["id"], created, ctx)
         if created:
             try:
-                ctx.inbox.add_comment(item["id"], state.line(times, usage))
+                ctx.inbox.add_comment(item["id"], state.line(times, usage, shown))
                 print(f"digest: recorded state on item {item['id']}", file=ctx.out)
             except InboxError as exc:
                 # The item stays. The next run collects again from the record before this one.

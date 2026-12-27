@@ -6,8 +6,12 @@ text. The only links are to the original matter, and only when its URL is `https
 
 import re
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from .collect import SOURCE_LABELS, SOURCES, Entry, Result
+
+if TYPE_CHECKING:
+    from .decisions import Block
 
 KIND_MARKS = {
     "mail": "**[メール]**",
@@ -30,6 +34,7 @@ MISSING_LINES = {
 }
 ORACLE_HEADING = "### 自動で決めたこと"
 NOTHING_NEW = "新しいものはありません。"
+NOTHING_ELSE = "ほかに新しいものはありません。"
 
 _SPECIAL = re.compile(r"([\\`*_\[\]<>#|!])")
 _SPACES = re.compile(r"\s+")
@@ -93,10 +98,13 @@ def item_body(entry: Entry) -> str:
     return "\n\n".join(parts)
 
 
-def digest_body(results: Mapping[str, Result]) -> str:
-    """The digest in the form of the design (section 8). `results` is keyed by source."""
+def digest_body(results: Mapping[str, Result], decisions: "Block | None" = None) -> str:
+    """The digest in the form of the design (section 8). `results` is keyed by source.
+
+    `decisions` comes first, and what it covers is not listed again below."""
     order = [s for s in SOURCES if s in results] + [s for s in results if s not in SOURCES]
-    blocks = []
+    blocks = [decisions.body] if decisions else []
+    covered = decisions.covered if decisions else frozenset()
     missing = [
         MISSING_LINES[s]
         if s in MISSING_LINES
@@ -115,13 +123,16 @@ def digest_body(results: Mapping[str, Result]) -> str:
         for result in good:
             if not result.note or not one_line(result.note):
                 continue
-            place = "action" if result.action else "info" if result.info else "none"
+            action = [e for e in result.action if e.dedupe_key not in covered]
+            place = "action" if action else "info" if result.info else "none"
             if place == wanted:
                 found.append(plain(result.note))
         return found
 
     for name, heading in (("action", "要対応"), ("info", "知っておくこと")):
-        entries = [e for result in good for e in getattr(result, name)]
+        entries = [
+            e for result in good for e in getattr(result, name) if e.dedupe_key not in covered
+        ]
         lines = [entry_line(e) for e in entries if e.kind != "oracle"]
         decided = [entry_line(e) for e in entries if e.kind == "oracle"]
         if entries:
@@ -133,10 +144,13 @@ def digest_body(results: Mapping[str, Result]) -> str:
             for note in notes(name):
                 block += f"\n\n{note}"
             blocks.append(block)
-    if not any(r.action or r.info for r in good) and not missing:
-        blocks.append(NOTHING_NEW)
+    left = [e for r in good for e in (*r.action, *r.info) if e.dedupe_key not in covered]
+    if not left and not missing:
+        blocks.append(NOTHING_ELSE if decisions else NOTHING_NEW)
     blocks.extend(notes("none"))
     usage = [plain(r.usage) for r in good if r.usage and one_line(r.usage)]
+    if decisions and decisions.usage:
+        usage.append(plain(decisions.usage))
     if usage:
         blocks.append("---\n利用量：" + "／".join(usage))
     return "\n\n".join(blocks) + "\n"

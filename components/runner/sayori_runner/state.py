@@ -11,6 +11,7 @@ from .collect import SOURCES
 PREFIX = "sayori-digest-state: "
 DEFAULT_BACK = timedelta(hours=24)
 MAX_BACK = timedelta(days=7)
+MAX_COMMENT = 4000  # what inbox-api takes
 
 
 def _recorded(item: Mapping[str, Any] | None) -> Any:
@@ -63,7 +64,18 @@ def cursors(
     return result
 
 
-def line(times: Mapping[str, datetime], usage: Mapping[str, str]) -> str:
+def shown(item: Mapping[str, Any] | None) -> dict[str, list[Any]]:
+    """What stood under 今日決めること and how often (docs/briefing/DESIGN.md, section 3.2)."""
+    data = _recorded(item)
+    found = data.get("shown") if isinstance(data, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def line(
+    times: Mapping[str, datetime],
+    usage: Mapping[str, str],
+    shown: Mapping[str, list[Any]] | None = None,
+) -> str:
     """The comment to add to a new digest item."""
     data: dict[str, Any] = {
         "cursors": {
@@ -73,4 +85,9 @@ def line(times: Mapping[str, datetime], usage: Mapping[str, str]) -> str:
     }
     if usage:
         data["usage"] = dict(usage)
-    return PREFIX + json.dumps(data, ensure_ascii=False, sort_keys=True)
+    plain = PREFIX + json.dumps(data, ensure_ascii=False, sort_keys=True)
+    if not shown:
+        return plain
+    full = PREFIX + json.dumps(data | {"shown": dict(shown)}, ensure_ascii=False, sort_keys=True)
+    # The times matter more than the counts: a comment that is refused would lose both.
+    return full if len(full) <= MAX_COMMENT else plain

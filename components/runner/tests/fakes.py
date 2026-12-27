@@ -108,6 +108,11 @@ class FakeInbox(_Fake):
             }
             self.items.append(item)
             return 201, item, {}
+        if method == "GET" and path.startswith("/internal/items?"):
+            wanted = parse_qs(urlsplit(path).query)["state"][0]
+            kinds = ("notice", "approval")
+            rows = [i for i in self.items if i["kind"] in kinds]
+            return 200, [i for i in rows if wanted in ("any", i["state"])], {}
         if method == "GET" and path.startswith("/internal/items/latest?"):
             prefix = parse_qs(urlsplit(path).query)["key_prefix"][0]
             for item in reversed(self.items):

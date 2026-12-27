@@ -28,7 +28,11 @@ let
     environment = {
       PYTHONPATH = "${src}/components/runner";
       PYTHONDONTWRITEBYTECODE = "1";
-    } // lib.optionalAttrs (cfg.selfDir != null) { SAYORI_SELF_DIR = cfg.selfDir; };
+    } // lib.optionalAttrs (cfg.selfDir != null) { SAYORI_SELF_DIR = cfg.selfDir; }
+      // lib.optionalAttrs (cfg.decisions.enable && command == "digest") {
+        SAYORI_DECISIONS = "true";
+        SAYORI_HANDOFF_DIR = cfg.decisions.handoffDir;
+      };
     path = cfg.runnerPath;
     serviceConfig = {
       Type = "oneshot";
@@ -107,6 +111,16 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = "返信の文体の資料のディレクトリ（style/voice.md・principles.md・never.md・people/）。無ければ資料なし。";
+    };
+
+    decisions = {
+      enable = lib.mkEnableOption "朝のまとめの先頭の「今日決めること」（docs/briefing/DESIGN.md。朝 1 回、Haiku を使う）";
+      handoffDir = lib.mkOption {
+        type = lib.types.str;
+        default = "${config.users.users.${cfg.user}.home}/.local/state/claude-handoff/status";
+        defaultText = lib.literalExpression "\"\${home of user}/.local/state/claude-handoff/status\"";
+        description = "引き継ぎの現状ファイルのディレクトリ（<repo>/<topic>.md）。読むだけ。";
+      };
     };
 
     workInterval = lib.mkOption {
