@@ -26,12 +26,21 @@ class SessionIn(_In):
     state: Word | None = None
 
 
+class StateIn(_In):
+    name: str = Field(min_length=1, max_length=250)
+    text: str = Field(max_length=30_000)
+
+
 class ReportIn(_In):
     """`sessions` is null when the host could not read its own list."""
 
     sessions: list[SessionIn] | None = Field(max_length=200)
     # Some entries of the list could not be read, and are not in `sessions`.
     partial: bool = False
+    # The state files of the host that wait for the owner. Not said in every report; null when
+    # the host could not read them.
+    states: list[StateIn] | None = Field(default=None, max_length=100)
+    states_partial: bool = False
 
 
 class ToldSession(_In):
@@ -61,9 +70,11 @@ def _view(request: Request) -> dict[str, Any]:
 def report(request: Request, body: ReportIn) -> dict[str, Any]:
     """Which host this is comes from the key (set by the gate), never from what it says."""
     sessions = None if body.sessions is None else [s.model_dump() for s in body.sessions]
-    return hosts.report(
-        _path(request), request.app.state.clock(), request.state.host, sessions, body.partial
-    )
+    path, now, host = _path(request), request.app.state.clock(), request.state.host
+    if "states" in body.model_fields_set:
+        states = None if body.states is None else {s.name: s.text for s in body.states}
+        hosts.put_states(path, now, host, states, body.states_partial)
+    return hosts.report(path, now, host, sessions, body.partial)
 
 
 @browser.get("/waiting")
@@ -74,6 +85,13 @@ def browser_waiting(request: Request) -> dict[str, Any]:
 @internal.get("/waiting")
 def internal_waiting(request: Request) -> dict[str, Any]:
     return _view(request)
+
+
+@internal.get("/states")
+def states(request: Request) -> dict[str, Any]:
+    """For the runner only: the texts are not shown in the browser."""
+    state = request.app.state
+    return {"hosts": hosts.states(_path(request), list(state.settings.host_tokens))}
 
 
 @internal.post("/told")

@@ -15,7 +15,7 @@ from sayori_runner.decisions import Matter
 
 from .test_digest import MAIL, NOW, DigestCommandTestCase
 
-SESSION = "5aa4546e-c4b8-5b73-ac7f-679ffc3c2428"
+SESSION = "11111111-2222-4333-8444-555555555555"
 OTHER = "a72625d2-6ced-5f94-823c-2211b8d64128"
 
 
@@ -235,8 +235,178 @@ class GatherTest(DecisionsTestCase):
         self.assertEqual(matter.url, "https://claude.ai/code/session_1")
         self.assertEqual(matter.rank, decisions.APPROVAL)
 
+    def from_host(self, *names: str, host: str = "h1", minutes: float = 3, **fields: Any) -> None:
+        partial = fields.pop("partial", False)
+        assert self.inbox.host_states is not None
+        self.inbox.host_states.append(
+            {
+                "host": host,
+                "at": (NOW - timedelta(minutes=minutes)).isoformat(),
+                "partial": partial,
+                "states": [{"name": n, "text": state_text(**fields)} for n in names],
+            }
+        )
+
+    def test_the_files_of_other_hosts_are_read_like_those_here(self) -> None:
+        self.put_state("a/here", session=OTHER)
+        self.from_host("b/there", hours=1)
+        self.inbox.waiting = {"waiting": [self.session()], "ended": [], "hosts": []}
+        matters, missing, _ = self.gather()
+        self.assertEqual([m.key for m in matters], ["state:h1:b/there", "state:a/here"])
+        self.assertEqual((missing, matters[0].rank), ([], decisions.STOPPED))
+        self.assertEqual(matters[0].url, "https://claude.ai/code/session_1")
+
+    def test_no_folder_here_is_no_failure_when_others_send_theirs(self) -> None:
+        self.folder = self.folder / "nowhere"
+        self.assertEqual(self.gather()[1], ["引き継ぎの現状"])
+        self.from_host()  # it has none that waits
+        self.assertEqual(self.gather()[:2], ([], []))
+
+    def test_a_file_that_is_here_and_was_sent_is_one_matter(self) -> None:
+        self.put_state("a/ok", hours=1)
+        self.from_host("a/ok", hours=2)
+        self.assertEqual([m.as_of for m in self.gather()[0]], [NOW - timedelta(hours=1)])
+
+    def test_a_folder_that_cannot_be_read_is_said_whatever_the_others_send(self) -> None:
+        self.from_host()
+        with mock.patch.object(decisions, "_states", side_effect=PermissionError):
+            self.assertEqual(self.gather()[1], ["引き継ぎの現状"])
+        self.folder = self.folder / "nowhere"
+        assert self.inbox.host_states is not None
+        self.inbox.host_states.clear()
+        self.from_host(minutes=9999)
+        self.assertEqual(self.gather()[1], ["引き継ぎの現状"])
+
+    def test_a_host_takes_the_place_of_no_other(self) -> None:
+        real = "## 未決事項\n- [ ] A にするか\n"
+        for sid in ("null", SESSION):
+            with self.subTest(sid):
+                self.inbox.host_states = []
+                self.from_host("r/main", hours=2, session=sid, body=real)
+                # The same name and session, newer, with all of it settled or far too much.
+                for body in ("## 未決事項\n- [x] A\n", "あ" * 9000):
+                    self.from_host("r/main", host="h2", hours=1, session=sid, body=body)
+                found = {m.key: m for m in self.gather()[0]}
+                self.assertEqual(found["state:h1:r/main"].title, "A にするか")
+        self.put_state("r/main", hours=2, body=real)
+        self.inbox.host_states = []
+        self.from_host("r/other", host="h2", hours=1, body="あ" * 9000)
+        self.assertIn("state:r/main", {m.key for m in self.gather()[0]})
+
+    def test_a_host_speaks_for_its_own_sessions_only(self) -> None:
+        self.inbox.waiting = {"waiting": [self.session()], "ended": [], "hosts": []}
+        self.from_host("a/x", host="h2")
+        found = {m.key: m for m in self.gather()[0]}
+        self.assertEqual(set(found), {"state:h2:a/x", f"session:h1:{SESSION}"})
+        self.assertIsNone(found["state:h2:a/x"].url)
+        self.inbox.host_states = []
+        self.from_host("a/active", host="h2", status="active")
+        self.assertEqual([m.key for m in self.gather()[0]], [f"session:h1:{SESSION}"])
+
+    def test_the_same_id_from_two_hosts_is_two_sessions(self) -> None:
+        both = [self.session(), self.session(host="h2", url="https://claude.ai/code/session_2")]
+        self.inbox.waiting = {"waiting": both, "ended": [], "hosts": []}
+        self.assertEqual(len(self.gather()[0]), 2)
+        self.from_host("a/x", status="active")
+        self.from_host("a/y", host="h2", status="active")
+        found = {m.key: (m.url, m.rank) for m in self.gather()[0]}
+        self.assertEqual(
+            found,
+            {
+                "state:h1:a/x": ("https://claude.ai/code/session_1", decisions.STOPPED),
+                "state:h2:a/y": ("https://claude.ai/code/session_2", decisions.STOPPED),
+            },
+        )
+
+    def test_a_pr_that_does_not_exist_does_not_end_the_others(self) -> None:
+        def finished(repo: str, number: str, gh: str = "gh") -> bool:
+            if repo == "no/such":
+                raise github.GhError("gh exited with 1")
+            return True
+
+        def ask(*refs: str) -> dict[str, str]:
+            return {
+                "links": "".join(f"  - {r}\n" for r in refs),
+                "body": "## 未決事項\n"
+                + "".join(f"- [ ] #{r.split('#')[1]} を merge するか\n" for r in refs),
+            }
+
+        self.from_host("a/typo", hours=1, **ask("no/such#1", "octo/app#7"))
+        self.from_host("b/one", host="h2", hours=2, **ask("octo/app#8"))
+        with mock.patch.object(github, "finished", side_effect=finished):
+            matters, missing, dropped = self.gather()
+        self.assertEqual((dropped.merged, len(matters)), (2, 1))
+        self.assertEqual(missing, ["PR が済んだかどうか"])
+
+    def test_a_time_that_cannot_be_costs_its_own_file_only(self) -> None:
+        self.from_host("a/ok", session=OTHER)
+        self.from_host("a/wrong", host="h2", hours=-24 * 365 * 7000)
+        self.put_state("a/wrong", hours=-2)
+        matters, missing, _ = self.gather()
+        self.assertEqual([m.key for m in matters], ["state:h1:a/ok"])
+        self.assertEqual(missing, ["h2 の引き継ぎの現状の一部", "引き継ぎの現状の一部"])
+        self.assertIn("決めることは 1 件", self.body())
+
+    def test_a_host_that_reports_and_sends_no_new_files_is_said(self) -> None:
+        self.from_host(minutes=31)
+        self.assertEqual(self.gather()[1], [])
+        hosts = [{"host": "h1", "trouble": None}]
+        self.inbox.waiting = {"waiting": [], "ended": [], "hosts": hosts}
+        self.assertEqual(self.gather()[1], ["h1 の引き継ぎの現状の新しい分"])
+
+    def test_the_questions_of_one_host_leave_room_for_another(self) -> None:
+        many = range(100, 100 + decisions.MAX_LOOKUPS + 5)
+        self.closed = {"octo/app#7"}
+        self.from_host(
+            "a/many",
+            hours=1,
+            links="".join(f"  - octo/x#{n}\n" for n in many),
+            body="## 未決事項\n" + "".join(f"- [ ] #{n} を merge するか\n" for n in many),
+        )
+        merge = "## 未決事項\n- [ ] #7 を merge するか\n"
+        self.from_host("b/one", host="h2", hours=2, links="  - octo/app#7\n", body=merge)
+        matters, missing, dropped = self.gather()
+        self.assertEqual((dropped.merged, [m.key for m in matters]), (1, ["state:h1:a/many"]))
+        self.assertEqual(missing, ["PR が済んだかどうか"])
+
+    def test_long_texts_take_no_long_time(self) -> None:
+        few = "".join(f"- [ ] {n}\n" for n in range(2500))
+        for n in range(17):  # as much as the inbox takes from a host
+            body = ("## 未決事項\n- [ ] " + "a" * 28_000, "## 未決事項\n" + few)[n % 2]
+            links = "  - " + "a" * 28_000 + "\n" if n % 5 == 0 else ""
+            sid = "null" if n % 2 == 0 else SESSION
+            self.from_host(f"a/{n}", session=sid, links=links, body="" if links else body)
+        began = time.monotonic()
+        self.body()
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_the_work_grows_with_the_length_and_not_with_its_square(self) -> None:
+        questions = tuple(decisions.Question(str(n)) for n in range(20_000))
+        one = Matter("a", 3, "p", "t", session=SESSION, questions=questions)
+        refs = tuple(f"o/r#{n}" for n in range(20_000))
+        asked = tuple(decisions.Question(f"p{n} #{n} か") for n in range(20_000))
+        many = Matter("a", 3, "p", "t", refs=refs, questions=asked)
+        for work in (
+            lambda: decisions._no_address("a" * 300_000),
+            lambda: decisions._REF.findall("a" * 300_000),
+            lambda: decisions._one_a_session([one, one]),
+            lambda: decisions._tidy([many], "gh"),
+        ):
+            began = time.monotonic()
+            work()
+            self.assertLess(time.monotonic() - began, 5)
+
+    def test_old_or_missing_files_of_a_host_are_said(self) -> None:
+        self.from_host("a/late", minutes=31)
+        self.from_host("a/part", host="h2", partial=True, session=OTHER)
+        self.from_host("a/gone", host="h3", minutes=9999, hours=80)  # off for days: no word
+        matters, missing, _ = self.gather()
+        self.assertEqual({m.key for m in matters}, {"state:h1:a/late", "state:h2:a/part"})
+        self.assertEqual(missing, ["h1 の引き継ぎの現状の新しい分", "h2 の引き継ぎの現状の一部"])
+
     def test_an_older_inbox_is_not_a_failure(self) -> None:
         self.inbox.waiting, self.inbox.has_workers = None, False
+        self.inbox.host_states = None
         self.assertEqual(self.gather()[:2], ([], []))
 
     def test_a_pr_named_by_a_file_is_one_matter(self) -> None:
@@ -326,12 +496,13 @@ class TidyTest(DecisionsTestCase):
                 self.assertEqual(len(self.gather()[0]), 1)
 
     def test_github_that_does_not_answer_hides_nothing(self) -> None:
-        self.ask("[ ] app #1 を merge するか", "[ ] web #2 を merge するか")
+        self.links = "".join(f"  - octo/app#{n}\n" for n in range(1, 10))
+        self.ask(*[f"[ ] #{n} を merge するか" for n in range(1, 10)])
         with mock.patch.object(github, "finished", side_effect=github.GhError("x")) as asked:
             matters, missing, dropped = self.gather()
         self.assertEqual((len(matters), dropped.merged), (1, 0))
         self.assertEqual(missing, ["PR が済んだかどうか"])
-        self.assertEqual(asked.call_count, 1)  # it is not waited for again and again
+        self.assertEqual(asked.call_count, decisions.MAX_FAILURES)  # not waited for again and again
 
     def test_the_lookups_have_an_end_and_none_is_made_twice(self) -> None:
         self.links = "".join(f"  - octo/app#{n}\n" for n in range(1, 60))

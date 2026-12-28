@@ -79,6 +79,7 @@ class FakeInbox(_Fake):
         self.fail_comments: int | None = None  # answer only `comments` with this status
         # What the hosts reported. None: an inbox-api from before that.
         self.waiting: dict[str, Any] | None = {"waiting": [], "ended": [], "hosts": []}
+        self.host_states: list[dict[str, Any]] | None = []  # None: from before this
         self.has_workers = True  # False: an inbox-api from before the workers
         super().__init__()
 
@@ -134,6 +135,10 @@ class FakeInbox(_Fake):
         if path.startswith("/internal/hosts/"):
             if self.waiting is None:
                 return 404, {"detail": "Not Found"}, {}
+            if method == "GET" and path == "/internal/hosts/states":
+                if self.host_states is None:
+                    return 404, {"detail": "Not Found"}, {}
+                return 200, {"hosts": self.host_states}, {}
             if method == "GET" and path == "/internal/hosts/waiting":
                 return 200, self.waiting, {}
             if method == "POST" and path == "/internal/hosts/told":
