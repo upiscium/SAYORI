@@ -1,14 +1,22 @@
 """SQLite storage: schema and connection helper."""
 
+import logging
 import os
 import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
 DEFAULT_DB_PATH = "./inbox.sqlite3"
 DB_ENV = "SAYORI_INBOX_DB"
+BUSY_SECONDS = 10
+
+# One write at a time, with the write-back of the log that may follow it. SQLite before 3.51.3 can
+# damage a WAL database when two connections do these at the same instant (sqlite.org/wal.html,
+# section 11), and the image has an older one. All writes of the inbox go through `transaction`.
+_WRITING = threading.Lock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -288,12 +296,21 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("COMMIT")
 
 
+def _use_wal(conn: sqlite3.Connection) -> None:
+    """A write that waits for the disk then holds back no reader (docs/inbox/WAL.md). It is kept
+    in the file. `synchronous` stays FULL: what was answered for is on the disk."""
+    try:
+        mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+    except sqlite3.OperationalError as exc:
+        mode = type(exc).__name__
+    if mode != "wal":  # it works as it did before, only worse with a slow disk
+        logging.getLogger("uvicorn.error").warning("the database is not in WAL mode (%s)", mode)
+
+
 def init_db(path: str) -> None:
     conn = sqlite3.connect(path, isolation_level=None, timeout=10)
     try:
-        # Kept in the file from then on. A write that waits for the disk holds back no reader
-        # (docs/inbox/WAL.md). `synchronous` stays FULL: what was answered for is on the disk.
-        conn.execute("PRAGMA journal_mode = WAL")
+        _use_wal(conn)
         _migrate(conn)
         conn.executescript(SCHEMA)
     finally:
@@ -315,16 +332,21 @@ def held_open(path: str) -> Iterator[None]:
 @contextmanager
 def transaction(path: str) -> Iterator[sqlite3.Connection]:
     """Open a connection and run one write transaction (commit or roll back)."""
-    conn = sqlite3.connect(path, isolation_level=None, timeout=10)
-    conn.row_factory = sqlite3.Row
+    if not _WRITING.acquire(timeout=BUSY_SECONDS):
+        raise sqlite3.OperationalError("database is locked")  # as SQLite itself says it
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        conn = sqlite3.connect(path, isolation_level=None, timeout=BUSY_SECONDS)
+        conn.row_factory = sqlite3.Row
         try:
-            yield conn
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-        else:
-            conn.execute("COMMIT")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            else:
+                conn.execute("COMMIT")
+        finally:
+            conn.close()
     finally:
-        conn.close()
+        _WRITING.release()

@@ -76,6 +76,15 @@ case "$created" in 200|201) echo "ok: 鍵つきで項目を作れる" ;; *) echo
 curl -s -b "$jar" "$web/api/items" | grep -q '"title":"smoke"' \
   && echo "ok: 作った項目が画面の API から読める" || { echo "NG: 作った項目が読めない"; exit 1; }
 
+# 書き込みがディスクを待つ間も読める形か（docs/inbox/WAL.md）。
+compose exec -T inbox-api python -c '
+import os, sqlite3
+db = sqlite3.connect(os.environ["SAYORI_INBOX_DB"])
+mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+print("sqlite", sqlite3.sqlite_version, mode)
+raise SystemExit(mode != "wal")
+' && echo "ok: 受信箱のデータが WAL になっている" || { echo "NG: 受信箱のデータが WAL になっていない"; exit 1; }
+
 # 再起動しても、項目とログインが残る（保存はボリューム）。
 compose restart inbox-api >/dev/null
 compose up -d --wait >/dev/null

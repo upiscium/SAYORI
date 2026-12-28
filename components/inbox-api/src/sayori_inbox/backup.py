@@ -57,9 +57,14 @@ def _settle(path: Path) -> None:
             db.execute("BEGIN IMMEDIATE")
             db.execute("ROLLBACK")
             db.execute("PRAGMA journal_mode = DELETE")  # the inbox sets WAL again when it starts
-    except sqlite3.DatabaseError as exc:
-        if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc):
             raise BackupError("the inbox is still running") from None
+        # The disk is full, or fails. The file may be half written now, and is whole only with
+        # its log: they must not be parted.
+        raise BackupError("the database there cannot be written") from None
+    except sqlite3.DatabaseError:
+        pass
 
 
 def restore(data: bytes, path: Path, now: datetime) -> tuple[int, Path | None]:

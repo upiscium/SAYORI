@@ -160,6 +160,58 @@ def test_a_damaged_database_can_be_replaced_and_is_kept(client, db_path):
     assert titles(client) == {"before"}
 
 
+def test_the_log_of_a_damaged_database_is_not_read_into_the_new_one(client, db_path, tmp_path):
+    left = tmp_path / "left"
+    left.mkdir()
+    path = left / "t.sqlite3"
+    add(client, "before")
+    copy = take(Path(db_path))
+    with held_open(db_path):
+        add(client, "last")
+        shutil.copy(db_path + "-wal", left / "t.sqlite3-wal")
+    log = (left / "t.sqlite3-wal").read_bytes()
+    path.write_bytes(b"damaged" * 2000)
+    _, kept = restore(copy, path, NOW)
+    assert not [p.name for p in left.glob("t.sqlite3-*")]
+    assert kept.with_name(kept.name + "-wal").read_bytes() == log
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert db.execute("SELECT count(*) FROM items").fetchone() == (1,)
+    db.close()
+
+
+def test_a_disk_that_cannot_be_written_changes_nothing(client, db_path, tmp_path):
+    """The log cannot be brought into the file (here: no file may grow). Both stay as they are."""
+    left = tmp_path / "left"
+    left.mkdir()
+    copy = take(Path(db_path))
+    with held_open(db_path):
+        for n in range(20):
+            add(client, f"{n}-" + "x" * 90)
+        for end in ("", "-wal"):
+            shutil.copy(db_path + end, left / f"t.sqlite3{end}")
+    path = left / "t.sqlite3"
+    code = (
+        "import resource, signal, sys; from pathlib import Path;"
+        "from datetime import datetime, UTC;"
+        "from sayori_inbox import backup;"
+        "signal.signal(signal.SIGXFSZ, signal.SIG_IGN);"
+        "size = int(sys.argv[2]); real = backup._settle\n"
+        "def settle(p): resource.setrlimit(resource.RLIMIT_FSIZE, (size, size)); real(p)\n"
+        "backup._settle = settle\n"
+        "try: backup.restore(sys.stdin.buffer.read(), Path(sys.argv[1]), datetime.now(UTC))\n"
+        "except backup.BackupError as exc: print(exc)"
+    )
+    command = [sys.executable, "-c", code, str(path), str(path.stat().st_size // 2)]
+    done = subprocess.run(command, input=copy, capture_output=True)
+    assert b"cannot be written" in done.stdout, done
+    assert not list(left.glob("*.before-*"))
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert db.execute("SELECT count(*) FROM items").fetchone() == (20,)
+    db.close()
+
+
 def test_a_database_in_use_is_not_replaced(client, db_path, monkeypatch):
     add(client, "before")
     copy = take(Path(db_path))
