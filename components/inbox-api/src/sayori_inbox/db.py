@@ -291,8 +291,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
 def init_db(path: str) -> None:
     conn = sqlite3.connect(path, isolation_level=None, timeout=10)
     try:
+        # Kept in the file from then on. A write that waits for the disk holds back no reader
+        # (docs/inbox/WAL.md). `synchronous` stays FULL: what was answered for is on the disk.
+        conn.execute("PRAGMA journal_mode = WAL")
         _migrate(conn)
         conn.executescript(SCHEMA)
+    finally:
+        conn.close()
+
+
+@contextmanager
+def held_open(path: str) -> Iterator[None]:
+    """Keep one idle connection while the inbox runs. Without it every request that ends would
+    be the last one out, which writes the log back to the file and locks everybody out."""
+    conn = sqlite3.connect(path, isolation_level=None, timeout=10, check_same_thread=False)
+    try:
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchall()  # it is not open before this
+        yield
     finally:
         conn.close()
 

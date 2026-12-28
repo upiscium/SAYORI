@@ -14,7 +14,7 @@ nix develop --command just api-dev    # 開発用に起動（127.0.0.1:8400）
 
 | 環境変数 | 内容 | 未設定のとき |
 |---|---|---|
-| `SAYORI_INBOX_DB` | SQLite ファイルのパス。`create_app(db_path)` の引数でも渡せる。表は起動時に無ければ作る。 | `./inbox.sqlite3` |
+| `SAYORI_INBOX_DB` | SQLite ファイルのパス。`create_app(db_path)` の引数でも渡せる。表は起動時に無ければ作る。動いている間は横に `-wal` と `-shm` ができる（`docs/inbox/WAL.md`）。 | `./inbox.sqlite3` |
 | `SAYORI_INBOX_PASSPHRASE_HASH` | 合言葉のハッシュ（下の手順で作る 1 行）。平文の合言葉は置かない。 | ログインは 503。`/api/*` は 401 のまま（開かない）。形が違う値も同じ。 |
 | `SAYORI_INBOX_ALLOWED_ORIGINS` | 変更を伴う `/api/*` の要求に許す `Origin`。カンマ区切り（例 `http://sayori.lan:3000,https://sayori.example.ts.net`）。完全に一致するものだけ通す。 | 変更を伴う要求（ログインを含む）はすべて 403。 |
 | `SAYORI_INBOX_COOKIE_SECURE` | `true` のとき、セッションの Cookie に `Secure` を付ける（HTTPS で届けるとき）。 | 付けない。 |

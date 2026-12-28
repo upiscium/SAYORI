@@ -168,6 +168,7 @@ def test_health_old_items_not_waiting_for_runner_are_ok(ready, db_path, clock, k
 def test_health_locked_db_fails_within_two_seconds(ready, db_path) -> None:
     locker = sqlite3.connect(db_path, isolation_level=None)
     try:
+        locker.execute("PRAGMA locking_mode = EXCLUSIVE")  # a write alone holds back no reader
         locker.execute("BEGIN EXCLUSIVE")
         start = time.monotonic()
         code, body = _get(ready)

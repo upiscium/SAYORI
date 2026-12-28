@@ -32,7 +32,10 @@ def take(path: Path) -> bytes:
     ):
         db.backup(copy)
         check(copy)
-        return copy.serialize()
+        data = copy.serialize()
+    # The copy says of itself that it has a write-ahead log beside it (bytes 18 and 19 of the
+    # file format). It has none: without this, looking at it would leave two files next to it.
+    return data[:18] + b"\1\1" + data[20:] if data[18:20] == b"\2\2" else data
 
 
 def check(db: sqlite3.Connection) -> int:
@@ -46,12 +49,14 @@ def check(db: sqlite3.Connection) -> int:
 
 
 def _settle(path: Path) -> None:
-    """Let SQLite finish what a write that was cut off left in the journal, so that the file
-    alone is the whole database. One too damaged for that is kept as it is."""
+    """Let SQLite finish what a write that was cut off left in the journal, and bring in what is
+    still in the write-ahead log, so that the file alone is the whole database. That takes the
+    file for itself: with the inbox still running it fails. One too damaged is kept as it is."""
     try:
         with closing(sqlite3.connect(path, isolation_level=None, timeout=30)) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("ROLLBACK")
+            db.execute("PRAGMA journal_mode = DELETE")  # the inbox sets WAL again when it starts
     except sqlite3.DatabaseError as exc:
         if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
             raise BackupError("the inbox is still running") from None

@@ -1,21 +1,30 @@
 """Application factory for the inbox API."""
 
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import api, auth, hosts_api, jobs, service, worker_api
 from .config import load_settings
-from .db import init_db, resolve_db_path
+from .db import held_open, init_db, resolve_db_path
 from .health import check as check_health
 from .ratelimit import LoginLimiter
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    with held_open(app.state.db_path):
+        yield
+
+
 def create_app(db_path: str | None = None, clock: Callable[[], float] = time.time) -> FastAPI:
     """`clock` returns the time in epoch seconds (session expiry and the login limit use it)."""
-    app = FastAPI(title="SAYORI inbox", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="SAYORI inbox", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan
+    )
     app.state.db_path = resolve_db_path(db_path)
     app.state.settings = load_settings()
     app.state.clock = clock

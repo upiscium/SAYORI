@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from sayori_inbox.backup import BackupError, restore, take
-from sayori_inbox.db import transaction
+from sayori_inbox.db import held_open, transaction
 
 NOW = datetime(2026, 12, 27, 14, 30, tzinfo=UTC)
 
@@ -83,25 +83,61 @@ def test_a_copy_that_cannot_be_used_changes_nothing(client, db_path, what):
     assert sorted(p.name for p in Path(db_path).parent.iterdir()) == ["t.sqlite3"]
 
 
-def test_a_write_that_was_cut_off_reaches_neither_database(client, db_path, tmp_path):
+def test_a_copy_is_one_file_that_can_be_looked_at(client, db_path, tmp_path):
+    add(client, "before")
+    with held_open(db_path):
+        copy = take(Path(db_path))
+    box = tmp_path / "box"
+    box.mkdir()
+    (box / "copy").write_bytes(copy)
+    db = sqlite3.connect(f"{(box / 'copy').as_uri()}?mode=ro", uri=True)
+    assert db.execute("SELECT count(*) FROM items").fetchone() == (1,)
+    assert [p.name for p in box.iterdir()] == ["copy"]
+    db.close()
+
+
+def test_what_is_only_in_the_log_is_copied_and_kept(client, db_path, tmp_path):
+    """The inbox was killed: what was answered for last is in the log, not in the file."""
+    add(client, "before")
+    left = tmp_path / "left"
+    left.mkdir()
+    with held_open(db_path):
+        add(client, "last")
+        for end in ("", "-wal"):
+            shutil.copy(db_path + end, left / f"t.sqlite3{end}")
+    path = left / "t.sqlite3"
+    assert (left / "t.sqlite3-wal").stat().st_size > 0
+    copy = take(path)
+    _, kept = restore(copy, path, NOW)
+    assert sorted(p.name for p in left.iterdir()) == ["t.sqlite3", kept.name]
+    for file in (path, kept):
+        db = sqlite3.connect(file)
+        assert db.execute("SELECT count(*) FROM items").fetchone() == (2,)
+        db.close()
+
+
+@pytest.mark.parametrize("mode", ["DELETE", "WAL"])
+def test_a_write_that_was_cut_off_reaches_neither_database(client, db_path, tmp_path, mode):
     add(client, "before")
     copy = take(Path(db_path))
     add(client, "after")
     # The files as a power cut in the middle of a large write leaves them.
     cut = tmp_path / "cut"
     cut.mkdir()
+    side = {"DELETE": "-journal", "WAL": "-wal"}[mode]
     db = sqlite3.connect(db_path, isolation_level=None)
+    assert db.execute(f"PRAGMA journal_mode = {mode}").fetchone() == (mode.lower(),)
     db.execute("PRAGMA cache_size = 1")
     db.execute("BEGIN IMMEDIATE")
     db.execute("UPDATE items SET body = 'half'")
     db.execute("CREATE TABLE filler (x)")
     db.executemany("INSERT INTO filler VALUES (?)", [("x" * 5000,)] * 200)
-    for end in ("", "-journal"):
+    for end in ("", side):
         shutil.copy(db_path + end, cut / f"t.sqlite3{end}")
     db.execute("ROLLBACK")
     db.close()
     path = cut / "t.sqlite3"
-    assert (cut / "t.sqlite3-journal").stat().st_size > 1000
+    assert (cut / f"t.sqlite3{side}").stat().st_size > 1000
     _, kept = restore(copy, path, NOW)
     assert sorted(p.name for p in cut.iterdir()) == ["t.sqlite3", kept.name]
     for file, count in ((path, 1), (kept, 2)):
@@ -116,9 +152,10 @@ def test_a_damaged_database_can_be_replaced_and_is_kept(client, db_path):
     add(client, "before")
     copy = take(Path(db_path))
     Path(db_path).write_bytes(b"damaged" * 2000)
-    Path(db_path + "-journal").write_bytes(b"left behind")
+    for end in ("-journal", "-wal", "-shm"):
+        Path(db_path + end).write_bytes(b"left behind")
     _, kept = restore(copy, Path(db_path), NOW)
-    assert not Path(db_path + "-journal").exists()
+    assert not [p.name for p in Path(db_path).parent.glob("t.sqlite3-*")]
     assert kept.read_bytes() == b"damaged" * 2000
     assert titles(client) == {"before"}
 
@@ -128,9 +165,10 @@ def test_a_database_in_use_is_not_replaced(client, db_path, monkeypatch):
     copy = take(Path(db_path))
     real = sqlite3.connect
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, **{**k, "timeout": 0.1}))
-    with transaction(db_path), pytest.raises(BackupError, match="still running"):
-        restore(copy, Path(db_path), NOW)
-    assert titles(client) == {"before"}
+    for use in (transaction, held_open):  # in the middle of a write; running, and quiet
+        with use(db_path), pytest.raises(BackupError, match="still running"):
+            restore(copy, Path(db_path), NOW)
+        assert titles(client) == {"before"}
 
 
 def test_a_missing_database_can_be_restored_but_not_copied(client, db_path):
