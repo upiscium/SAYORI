@@ -156,8 +156,15 @@ _SENT_FIELDS = ("schema", "repo", "updated_at", "updated_by", "state", "next_act
 _LINKS = re.compile(r"^links:[ \t]*\n((?:[ \t]+-.*\n?)*)", re.MULTILINE)
 _SENT_SECTION = re.compile(r"## (?:状況|未決事項|次の一手)")
 _SECTION = re.compile(r"\s{0,3}#{1,2}\s")
-_RESUME = re.compile(r"\s*#+.*再開")
-_FENCE = re.compile(r"\s*(?:```|~~~)")
+_QUESTIONS = re.compile(r"^## 未決事項.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)  # as it is read
+# A heading of any form, or a line with nothing else.
+_RESUME = re.compile(
+    r"(?!## 未決事項)[\s>]*#+\s.*再開手順|[\s>*_\d.)]*再開手順[\s*_:：]*$",
+)
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
+_REF = re.compile(
+    r"([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})(?:#|/pull/|/issues/)(\d{1,10})(?!\d)"
+)
 _NAME = re.compile(r"[^\x00-\x1f\x7f/]{1,100}/[^\x00-\x1f\x7f/]{1,100}")
 
 
@@ -165,26 +172,44 @@ def waits(entry: dict[str, Any]) -> bool:
     return entry.get("status") == "waiting" or entry.get("state") == "blocked"
 
 
+def _in_code(lines: list[str]) -> set[int]:
+    """The lines of the code blocks. One that is never closed is none: its lines are read as
+    headings like the others."""
+    inside: set[int] = set()
+    begin, mark = 0, ""
+    for n, line in enumerate(lines):
+        fence = _FENCE.match(line)
+        if fence is None:
+            continue
+        run, rest = fence.groups()
+        if not mark:
+            if run[0] == "~" or "`" not in rest:  # else it opens and closes on one line
+                begin, mark = n, run
+        elif run[0] == mark[0] and len(run) >= len(mark) and not rest.strip():
+            inside.update(range(begin, n + 1))
+            mark = ""
+    return inside
+
+
 def _sections(body: str) -> str:
-    """The sections that are sent. When in doubt a line stays here: a heading of how to go on
-    ends them even where it may be part of a code block, and none begins inside one."""
-    kept, sending, fenced = [], False, False
-    for line in body.splitlines(keepends=True):
-        if _FENCE.match(line):
-            fenced = not fenced
-        elif _RESUME.match(line):
+    """The sections that are sent. A heading of how to go on ends them wherever it stands."""
+    lines = body.splitlines(keepends=True)
+    code = _in_code(lines)
+    kept, sending = [], False
+    for n, line in enumerate(lines):
+        if _RESUME.match(line):
             sending = False
-        elif not fenced and _SECTION.match(line):
+        elif n not in code and _SECTION.match(line):
             sending = _SENT_SECTION.match(line) is not None
         if sending:
             kept.append(line)
     return "".join(kept)
 
 
-def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str] | None:
+def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str, bool] | None:
     """What the digest uses of a state file that waits for the owner. How to go on (commands,
-    folders) stays here. None: not one of them. Raises OSError or ValueError when it cannot be
-    read."""
+    folders) stays here. The last value: whether every open question is in it. None: not one of
+    them. Raises OSError or ValueError when it cannot be read."""
     if not path.is_file() or path.stat().st_size > FILE_BYTES:
         raise ValueError("not a file, or far too long")
     text = path.read_text(encoding="utf-8")
@@ -194,11 +219,10 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str]
     values = {name: value.strip().strip('"') for name, value in _FIELD.findall(parts[1])}
     if values.get("schema") != STATES_SCHEMA:
         return None
-    try:
-        written = datetime.fromisoformat(values.get("updated_at", ""))
-    except ValueError:
-        return None
-    if written.tzinfo is None or now - written > STATES_FRESH:
+    written = datetime.fromisoformat(values.get("updated_at", ""))
+    if written.tzinfo is None:
+        raise ValueError("a time without its zone")
+    if now - written > STATES_FRESH:
         return None
     if written - now > STATES_AHEAD:
         raise ValueError("written in the future")
@@ -208,8 +232,11 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str]
     fields = dict(_FIELD.findall(parts[1]))
     head = "".join(f"{name}: {fields[name]}\n" for name in _SENT_FIELDS if name in fields)
     if links := _LINKS.search(parts[1]):
-        head += f"links:\n{links.group(1)}"
-    return written, f"---\n{head}---\n{_sections(parts[2])}"
+        refs = [f"  - {repo}#{number}\n" for repo, number in _REF.findall(links.group(1))]
+        head += "links:\n" + "".join(refs)
+    sent = _sections(parts[2])
+    every = _QUESTIONS.findall(sent) == _QUESTIONS.findall(parts[2])
+    return written, f"---\n{head}---\n{sent}", every
 
 
 def _paths(folder: Path) -> tuple[list[Path], bool]:
@@ -246,6 +273,7 @@ def read_states(
             continue
         if state is None:
             continue
+        whole = whole and state[2]
         size = len(json.dumps(state[1], ensure_ascii=False).encode())
         if size > STATE_BYTES or not _NAME.fullmatch(name):
             whole = False

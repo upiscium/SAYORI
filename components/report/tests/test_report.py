@@ -154,7 +154,6 @@ class ReportTest(unittest.TestCase):
         self.put_state("app/old", hours=73)
         self.put_state("app/active", state="active")
         self.put_state("app/other", schema="another/1")
-        self.put_state("app/no-time", updated_at="yesterday")
         (self.dir / "status" / "app" / "notes.md").write_text(SECRET)
         (self.dir / "status" / "app" / "ok.md.bak").write_text(SECRET)
         self.assertEqual(self.names(), ["app/newer", "app/ok"])
@@ -169,7 +168,7 @@ class ReportTest(unittest.TestCase):
         self.put_state("app/ok", worktree=SECRET, branch=SECRET, repo="octo/app")
         path = self.dir / "status" / "app" / "ok.md"
         head = path.read_text().split("---\n")[1]
-        links = "links:\n  - octo/app#5\n"
+        links = f"links:\n  - https://github.com/octo/app/pull/5\n  - /home/{SECRET}\n"
         for hidden in (
             f"## 再開手順\n```sh\n## {SECRET}\n```\n{SECRET}\n",
             f"## 再開手順\n```sh\n## 状況 {SECRET}\n```\n",
@@ -179,6 +178,13 @@ class ReportTest(unittest.TestCase):
             f"  ## 再開手順\n{SECRET}\n",
             f"# 再開手順\n{SECRET}\n",
             f"## メモ\n{SECRET}\n",
+            f"再開手順\n----\n{SECRET}\n",
+            f"**再開手順**\n{SECRET}\n",
+            f"> ## 再開手順\n{SECRET}\n",
+            f"```make test```\n## 環境\n{SECRET}\n```\n",
+            f"````\n```\n````\n## 環境\n{SECRET}\n```\n",
+            f"```\n~~~\n```\n## 環境\n{SECRET}\n~~~\n",
+            f"```\n## 環境\n{SECRET}\n",
             f"```\n## 再開手順\n{SECRET}\n",  # the block before it was never closed
         ):
             path.write_text(
@@ -191,6 +197,24 @@ class ReportTest(unittest.TestCase):
             self.assertIn("  - octo/app#5", text)
         path.write_text(f"---\n{head}---\n## 再開手順\n{SECRET}\n## 次の一手\n### 細目\nB\n")
         self.assertIn("## 次の一手\n### 細目\nB\n", self.states()["states"][0]["text"])
+
+    def test_a_question_is_sent_or_said_to_be_missing(self) -> None:
+        self.put_state("app/ok")
+        path = self.dir / "status" / "app" / "ok.md"
+        head = path.read_text().split("---\n")[1]
+        for body, whole in (
+            ("## 未決事項（再開手順の前に決める）\n- [ ] Q\n", True),
+            ("## 未決事項\n- [x] A\n### 配信の再開\n- [ ] Q\n", True),
+            ("## 未決事項\n- [ ] A\n  #12 の再開手順\n- [ ] Q\n", True),
+            ("## 未決事項\n- [ ] A\n  ```\n  ## x\n  ```\n- [ ] Q\n", True),
+            ("## メモ\n```\n## 未決事項\n- [ ] Q\n", True),  # never closed
+            ("## 未決事項\n### 再開手順を変えるか\n- [ ] Q\n", False),
+            ("## メモ\n```\n## 未決事項\n- [ ] Q\n```\n", False),
+        ):
+            path.write_text(f"---\n{head}---\n{body}")
+            report = self.states()
+            self.assertEqual("- [ ] Q" in report["states"][0]["text"], whole, body)
+            self.assertEqual(report["states_partial"], not whole, body)
 
     def test_nothing_outside_the_folder_and_nothing_that_is_no_file(self) -> None:
         self.put_state("app/ok")
@@ -213,13 +237,16 @@ class ReportTest(unittest.TestCase):
 
     def test_a_time_that_cannot_be_is_said_and_not_sent(self) -> None:
         self.put_state("app/ok")
-        for wrong in ("9999-12-31T23:59:59+00:00", "2099-01-01T00:00:00+09:00"):
+        for wrong in (
+            "9999-12-31T23:59:59+00:00",
+            "2099-01-01T00:00:00+09:00",
+            "yesterday",
+            "2027-01-15T00:00:00",  # of which zone?
+        ):
             self.put_state("app/wrong", updated_at=wrong)
             report = self.states()
             self.assertEqual([s["name"] for s in report["states"]], ["app/ok"])
             self.assertTrue(report["states_partial"])
-        self.put_state("app/wrong", updated_at="2027-01-15T00:00:00")  # of which zone?
-        self.assertFalse(self.states()["states_partial"])
 
     def test_the_bounds_of_what_is_sent(self) -> None:
         self.put_state("app/ok")

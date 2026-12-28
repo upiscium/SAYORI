@@ -111,10 +111,14 @@ def put_states(
     path: str, now: float, host: str, states: dict[str, str] | None, partial: bool
 ) -> None:
     """Take in the state files of a host in place of those it sent before. `None`: it could not
-    read them, so what is known stays, and gets old."""
-    if states is None:
-        return
+    read them, so what is known stays, and gets old. With nothing known it is old at once."""
     with transaction(path) as conn:
+        if states is None:
+            conn.execute(
+                "INSERT OR IGNORE INTO host_state_lists (host, at, partial) VALUES (?, 0, 1)",
+                (host,),
+            )
+            return
         conn.execute(
             "INSERT OR REPLACE INTO host_state_lists (host, at, partial) VALUES (?, ?, ?)",
             (host, now, partial),

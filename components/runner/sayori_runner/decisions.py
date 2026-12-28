@@ -30,6 +30,7 @@ TOP = 3
 REST = 20
 MAX_LINE = 45  # the title of a matter that has one line only
 MAX_LOOKUPS = 30  # PRs and Issues named by open questions, looked up at GitHub, for each host
+MAX_FAILURES = 3  # and no more for this host after this many that failed
 LOOKUP_SECONDS = 120.0  # and no new one is begun after this
 OPEN_PRS = "https://github.com/pulls"
 FRESH = timedelta(days=3)
@@ -198,13 +199,13 @@ def gather(
         missing.append("GitHub")
     entries = [e for e in (on_github.action if on_github else ()) if _KEY.fullmatch(e.dedupe_key)]
 
-    sessions: dict[str, dict[str, Any]] = {}
+    sessions: dict[tuple[str, str], dict[str, Any]] = {}  # by host and ID
     alive: set[str] = set()  # the hosts whose reports arrive
     try:
         seen = inbox.waiting_sessions()
         for row in [*seen.get("ended", []), *seen["waiting"]]:
-            sessions[row["id"]] = row
-        waiting = {row["id"] for row in seen["waiting"]}
+            sessions[row["host"], row["id"]] = row
+        waiting = {(row["host"], row["id"]) for row in seen["waiting"]}
         alive = {h["host"] for h in seen["hosts"] if not h.get("trouble")}
         missing += [f"{h['host']} のセッション" for h in seen["hosts"] if h.get("trouble")]
     except (InboxError, KeyError, TypeError, AttributeError) as exc:
@@ -213,16 +214,18 @@ def gather(
         if str(exc) != "status 404":  # an inbox-api from before the hosts' reports
             missing.append("返事待ちのセッション")
 
-    waits = {i: str(sessions[i].get("host")) for i in waiting}
-    states, unread = _all_states(folder, inbox, now, waits, alive)
+    states, unread = _all_states(folder, inbox, now, waiting, alive)
     missing += unread
     for n, state in enumerate(states):
-        row = sessions.get(state.session or "")
-        if row is None or state.host not in ("", row.get("host")):
+        # Which host this one is, is not known: its own files may be of any.
+        places = [p for p in sessions if p[1] == state.session and state.host in ("", p[0])]
+        if not places:
             continue
+        place = next((p for p in places if p in waiting), places[0])
+        row = sessions[place]
         url = safe_url(row["url"]) if isinstance(row.get("url"), str) else None
         states[n] = replace(state, url=url)
-        if state.session in waiting:
+        if place in waiting:
             stopped = row.get("state") in STOPPED_STATES
             states[n] = replace(
                 states[n],
@@ -234,9 +237,9 @@ def gather(
     if not looked and "GitHub" not in missing:
         missing.append("PR が済んだかどうか")
     found += [
-        _unknown(sessions[i])
-        for i in sessions
-        if i in waiting and not known & {(i, ""), (i, waits[i])}
+        _unknown(sessions[host, i])
+        for host, i in sessions
+        if (host, i) in waiting and not known & {(i, ""), (i, host)}
     ]
     return found + _together(states, entries, now), missing, dropped
 
@@ -313,25 +316,25 @@ def _all_states(
     folder: Path | None,
     inbox: InboxClient,
     now: datetime,
-    waits: Mapping[str, str],
+    waiting: set[tuple[str, str]],
     alive: set[str],
 ) -> tuple[list[Matter], list[str]]:
     """The state files of this host and those the others sent, the newest first; and what could
-    not be read. `waits`: the sessions that wait, with their hosts."""
+    not be read. `waiting`: the hosts and IDs of the sessions that wait."""
     missing: list[str] = []
     sent: list[Matter] = []
     fresh = False
     try:
         hosts = inbox.host_states()
         fresh = any(not _late(host, now) for host in hosts)
-        sent = _sent_states(hosts, now, waits, alive, missing)
+        sent = _sent_states(hosts, now, waiting, alive, missing)
     except (InboxError, KeyError, TypeError, AttributeError) as exc:
         if str(exc) != "status 404":  # an inbox-api from before this
             missing.append("ほかのホストの引き継ぎの現状")
     own: list[Matter] = []
     if folder is not None:
         try:
-            own, broken = _states(folder, now, set(waits))
+            own, broken = _states(folder, now, {i for _, i in waiting})
             if broken:
                 missing.append("引き継ぎの現状の一部")
         except OSError as exc:
@@ -357,17 +360,17 @@ def _late(host: Mapping[str, Any], now: datetime) -> bool:
 def _sent_states(
     hosts: list[dict[str, Any]],
     now: datetime,
-    waits: Mapping[str, str],
+    waiting: set[tuple[str, str]],
     alive: set[str],
     missing: list[str],
 ) -> list[Matter]:
     found = []
     for host in hosts:
         name, broken, count = str(host["host"]), host["partial"], len(found)
-        waiting = {i for i, where in waits.items() if where == name}
+        its_own = {i for where, i in waiting if where == name}
         for sent in host["states"]:
             try:
-                state = _state(sent["name"], sent["text"], now, waiting, name)
+                state = _state(sent["name"], sent["text"], now, its_own, name)
             except ValueError:
                 broken = True
                 continue
@@ -468,22 +471,28 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
     dropped, looked = Dropped(), True
     known: dict[tuple[str, str], bool] = {}
     asked_for: dict[str, int] = {}  # by host: the files of one leave room for the others
-    works = True
+    failures: dict[str, int] = {}
     until = time.monotonic() + LOOKUP_SECONDS
 
     def is_finished(ref: str, host: str) -> bool | None:
-        nonlocal looked, works
+        nonlocal looked
         repo, number = ref.rsplit("#", 1)
         if (repo, number) not in known:
             count = asked_for.get(host, 0)
-            if not works or count >= MAX_LOOKUPS or time.monotonic() > until:
+            if (
+                failures.get(host, 0) >= MAX_FAILURES
+                or count >= MAX_LOOKUPS
+                or time.monotonic() > until
+            ):
                 looked = False
                 return None
             asked_for[host] = count + 1
             try:
                 known[repo, number] = github.finished(repo, number, gh)
             except github.GhError:
-                looked = works = False
+                # One that does not exist fails too: it does not end the others.
+                failures[host] = failures.get(host, 0) + 1
+                looked = False
                 return None
         return known[repo, number]
 
@@ -493,9 +502,12 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
             kept.append(state)
             continue
         questions = []
+        numbers: dict[str, list[str]] = {}
+        for ref in state.refs:
+            numbers.setdefault(ref.rsplit("#", 1)[1], []).append(ref)
         before = dropped.merged
         for question in state.questions:
-            named = _named(_ADVICE.split(question.text, maxsplit=1)[0], state)
+            named = _named(_ADVICE.split(question.text, maxsplit=1)[0], numbers)
             ends = {ref: is_finished(ref, state.host) for ref in named if ref}
             done = [ref for ref, end in ends.items() if end]
             whole = bool(named) and None not in named and len(done) == len(ends)
@@ -522,12 +534,12 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
     return kept, dropped, looked
 
 
-def _named(text: str, state: Matter) -> list[str | None]:
+def _named(text: str, numbers: Mapping[str, list[str]]) -> list[str | None]:
     """The PRs and Issues a question names (`service #9`, `#9`), by the links of its file.
     None for one that is not among them, or could be two of them."""
     found: list[str | None] = []
     for name, number in _NAMED.findall(text):
-        same = [r for r in state.refs if r.rsplit("#", 1)[1] == number]
+        same = numbers.get(number, [])
         if name.lower() not in ("", "pr", "issue"):
             same = [r for r in same if r.rsplit("#", 1)[0].split("/")[1] == name]
         found.append(same[0] if len(same) == 1 else None)

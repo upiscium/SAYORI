@@ -303,6 +303,41 @@ class GatherTest(DecisionsTestCase):
         self.from_host("a/active", host="h2", status="active")
         self.assertEqual([m.key for m in self.gather()[0]], [f"session:h1:{SESSION}"])
 
+    def test_the_same_id_from_two_hosts_is_two_sessions(self) -> None:
+        both = [self.session(), self.session(host="h2", url="https://claude.ai/code/session_2")]
+        self.inbox.waiting = {"waiting": both, "ended": [], "hosts": []}
+        self.assertEqual(len(self.gather()[0]), 2)
+        self.from_host("a/x", status="active")
+        self.from_host("a/y", host="h2", status="active")
+        found = {m.key: (m.url, m.rank) for m in self.gather()[0]}
+        self.assertEqual(
+            found,
+            {
+                "state:h1:a/x": ("https://claude.ai/code/session_1", decisions.STOPPED),
+                "state:h2:a/y": ("https://claude.ai/code/session_2", decisions.STOPPED),
+            },
+        )
+
+    def test_a_pr_that_does_not_exist_does_not_end_the_others(self) -> None:
+        def finished(repo: str, number: str, gh: str = "gh") -> bool:
+            if repo == "no/such":
+                raise github.GhError("gh exited with 1")
+            return True
+
+        def ask(*refs: str) -> dict[str, str]:
+            return {
+                "links": "".join(f"  - {r}\n" for r in refs),
+                "body": "## 未決事項\n"
+                + "".join(f"- [ ] #{r.split('#')[1]} を merge するか\n" for r in refs),
+            }
+
+        self.from_host("a/typo", hours=1, **ask("no/such#1", "octo/app#7"))
+        self.from_host("b/one", host="h2", hours=2, **ask("octo/app#8"))
+        with mock.patch.object(github, "finished", side_effect=finished):
+            matters, missing, dropped = self.gather()
+        self.assertEqual((dropped.merged, len(matters)), (2, 1))
+        self.assertEqual(missing, ["PR が済んだかどうか"])
+
     def test_a_time_that_cannot_be_costs_its_own_file_only(self) -> None:
         self.from_host("a/ok", session=OTHER)
         self.from_host("a/wrong", host="h2", hours=-24 * 365 * 7000)
@@ -348,10 +383,14 @@ class GatherTest(DecisionsTestCase):
     def test_the_work_grows_with_the_length_and_not_with_its_square(self) -> None:
         questions = tuple(decisions.Question(str(n)) for n in range(20_000))
         one = Matter("a", 3, "p", "t", session=SESSION, questions=questions)
+        refs = tuple(f"o/r#{n}" for n in range(20_000))
+        asked = tuple(decisions.Question(f"p{n} #{n} か") for n in range(20_000))
+        many = Matter("a", 3, "p", "t", refs=refs, questions=asked)
         for work in (
             lambda: decisions._no_address("a" * 300_000),
             lambda: decisions._REF.findall("a" * 300_000),
             lambda: decisions._one_a_session([one, one]),
+            lambda: decisions._tidy([many], "gh"),
         ):
             began = time.monotonic()
             work()
@@ -457,12 +496,13 @@ class TidyTest(DecisionsTestCase):
                 self.assertEqual(len(self.gather()[0]), 1)
 
     def test_github_that_does_not_answer_hides_nothing(self) -> None:
-        self.ask("[ ] app #1 を merge するか", "[ ] web #2 を merge するか")
+        self.links = "".join(f"  - octo/app#{n}\n" for n in range(1, 10))
+        self.ask(*[f"[ ] #{n} を merge するか" for n in range(1, 10)])
         with mock.patch.object(github, "finished", side_effect=github.GhError("x")) as asked:
             matters, missing, dropped = self.gather()
         self.assertEqual((len(matters), dropped.merged), (1, 0))
         self.assertEqual(missing, ["PR が済んだかどうか"])
-        self.assertEqual(asked.call_count, 1)  # it is not waited for again and again
+        self.assertEqual(asked.call_count, decisions.MAX_FAILURES)  # not waited for again and again
 
     def test_the_lookups_have_an_end_and_none_is_made_twice(self) -> None:
         self.links = "".join(f"  - octo/app#{n}\n" for n in range(1, 60))

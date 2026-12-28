@@ -426,6 +426,16 @@ def test_the_state_files_of_a_host_replace_its_own_only(app, send, give, clock) 
     assert kept(app)["one"]["states"] == []
 
 
+def test_a_host_that_never_could_read_them_is_known(app, give) -> None:
+    give(None)
+    assert kept(app)["one"] == {
+        "host": "one",
+        "at": "1970-01-01T00:00:00+00:00",
+        "partial": True,
+        "states": [],
+    }
+
+
 def test_the_state_files_are_for_the_runner_only(app, web, give) -> None:
     give([{"name": "a/x", "text": "STATE-MARKER"}])
     key = {"Authorization": f"Bearer {TOKENS['one']}"}
