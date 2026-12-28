@@ -6,6 +6,7 @@ goes away with the next one. Times are epoch seconds from the app's clock.
 
 import re
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any
 
@@ -104,6 +105,42 @@ def report(
                 "UPDATE waiting_hosts SET list_at = ?, told_at = NULL WHERE host = ?", (now, host)
             )
     return {"sessions": len(by_id), "read": read}
+
+
+def put_states(
+    path: str, now: float, host: str, states: dict[str, str] | None, partial: bool
+) -> None:
+    """Take in the state files of a host in place of those it sent before. `None`: it could not
+    read them, so what is known stays, and gets old."""
+    if states is None:
+        return
+    with transaction(path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO host_state_lists (host, at, partial) VALUES (?, ?, ?)",
+            (host, now, partial),
+        )
+        conn.execute("DELETE FROM host_states WHERE host = ?", (host,))
+        conn.executemany(
+            "INSERT INTO host_states (host, name, text) VALUES (?, ?, ?)",
+            [(host, name, text) for name, text in states.items()],
+        )
+
+
+def states(path: str, hosts: list[str]) -> list[dict[str, Any]]:
+    """What each host sent last. One that never sent any is not there."""
+    with closing(sqlite3.connect(path, timeout=10)) as conn:
+        lists = conn.execute("SELECT host, at, partial FROM host_state_lists").fetchall()
+        rows = conn.execute("SELECT host, name, text FROM host_states ORDER BY name").fetchall()
+    return [
+        {
+            "host": host,
+            "at": _iso(at),
+            "partial": bool(partial),
+            "states": [{"name": n, "text": t} for h, n, t in rows if h == host],
+        }
+        for host, at, partial in sorted(lists)
+        if host in hosts
+    ]
 
 
 def _short(text: str | None) -> str:

@@ -3,16 +3,22 @@
 Runs once and ends; a timer starts it every minute (docs/waiting/DESIGN.md). It sends the whole
 list each time, so a report that is lost is made good by the next one. No model is used, and
 nothing of what is said in a session is sent.
+
+Where it is set, every fifth minute also carries the state files that wait for the owner, for
+「今日決めること」 of the morning digest (section 14 there).
 """
 
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,6 +29,12 @@ NAME_MAX = 80
 FOLDER_MAX = 40
 SESSIONS_MAX = 200
 ENDED = ("done", "failed", "stopped")
+STATES_MINUTES = 5
+STATES_FRESH = timedelta(days=3)  # what the digest reads (runner/sayori_runner/decisions.py)
+STATES_MAX = 50
+STATE_BYTES = 30_000
+STATES_BYTES = 300_000  # the inbox takes 512 KB in all
+STATES_SCHEMA = "claude-handoff.status/1"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -131,6 +143,72 @@ def left_out(entry: dict[str, Any], folders: list[Path]) -> bool:
     return any(cwd == folder or folder in cwd.parents for folder in folders)
 
 
+_FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$", re.MULTILINE)
+_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_RESUME = re.compile(r"^## 再開手順.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+_NAME = re.compile(r"[^\x00-\x1f\x7f/]{1,100}/[^\x00-\x1f\x7f/]{1,100}")
+
+
+def waits(entry: dict[str, Any]) -> bool:
+    return entry.get("status") == "waiting" or entry.get("state") == "blocked"
+
+
+def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str] | None:
+    """A state file the digest would read, without how to go on: commands and folders stay here.
+    None: not one of them. Raises OSError or ValueError when it cannot be read."""
+    text = path.read_text(encoding="utf-8")
+    parts = text.split("---\n", 2)
+    if len(parts) != 3 or parts[0].strip():
+        return None
+    values = {name: value.strip().strip('"') for name, value in _FIELD.findall(parts[1])}
+    if values.get("schema") != STATES_SCHEMA:
+        return None
+    try:
+        written = datetime.fromisoformat(values.get("updated_at", ""))
+    except ValueError:
+        return None
+    if written.tzinfo is None or now - written > STATES_FRESH:
+        return None
+    session = _SESSION.match(values.get("updated_by", ""))
+    if values.get("state") != "waiting_human" and not (session and session.group() in waiting):
+        return None
+    return written, f"---\n{parts[1]}---\n{_RESUME.sub('', parts[2])}"
+
+
+def read_states(
+    folder: Path, now: datetime, waiting: set[str]
+) -> tuple[list[dict[str, str]] | None, bool]:
+    """The state files to send, the newest first (None: the folder cannot be read), and whether
+    all of them could be read and had room."""
+    try:
+        list(folder.iterdir())  # one that is not there is not an empty one
+        paths = sorted(folder.glob("*/*.md"))
+    except OSError:
+        return None, False
+    found, whole = [], True
+    for path in paths:
+        name = f"{path.parent.name}/{path.stem}"
+        try:
+            state = _state(path, now, waiting)
+        except (OSError, ValueError):
+            whole = False
+            continue
+        if state is None:
+            continue
+        size = len(json.dumps(state[1], ensure_ascii=False).encode())
+        if size > STATE_BYTES or not _NAME.fullmatch(name):
+            whole = False
+            continue
+        found.append((state[0], size, {"name": name, "text": state[1]}))
+    found.sort(key=lambda f: f[0], reverse=True)
+    room, sent = STATES_BYTES, []
+    for _, size, state in found[:STATES_MAX]:
+        room -= size
+        if room >= 0:
+            sent.append(state)
+    return sent, whole and len(sent) == len(found)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -140,12 +218,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def send(url: str, token: str, sessions: list[dict[str, Any]] | None, partial: bool) -> None:
+def send(url: str, token: str, report: dict[str, Any]) -> None:
     request = urllib.request.Request(
         url,
-        data=json.dumps({"sessions": sessions, "partial": partial}, ensure_ascii=False).encode(
-            "utf-8", "replace"
-        ),
+        data=json.dumps(report, ensure_ascii=False).encode("utf-8", "replace"),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
@@ -164,10 +240,15 @@ def send(url: str, token: str, sessions: list[dict[str, Any]] | None, partial: b
 def _settings(env: Mapping[str, str]) -> tuple[str, str]:
     """The address and the token. Raises ValueError with a message that holds neither."""
     url = env.get("SAYORI_REPORT_URL", "").strip()
+    if not url and "SAYORI_REPORT_URL_FILE" in env:
+        try:
+            url = Path(env["SAYORI_REPORT_URL_FILE"]).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            raise ValueError("SAYORI_REPORT_URL_FILE cannot be read") from None
     parts = urlsplit(url)
     if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK):
         # The token would cross the network for anyone to read.
-        raise ValueError("SAYORI_REPORT_URL must be https (or http on this host)")
+        raise ValueError("the address must be https (or http on this host)")
     try:
         token = Path(env.get("SAYORI_REPORT_TOKEN_FILE", "")).read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
@@ -177,7 +258,7 @@ def _settings(env: Mapping[str, str]) -> tuple[str, str]:
     return url, token
 
 
-def main(env: Mapping[str, str] = os.environ) -> int:
+def main(env: Mapping[str, str] = os.environ, now: float | None = None) -> int:
     try:
         url, token = _settings(env)
     except ValueError as exc:
@@ -188,12 +269,15 @@ def main(env: Mapping[str, str] = os.environ) -> int:
         Path(os.path.realpath(p)) for p in env.get("SAYORI_REPORT_EXCLUDE", "").split(":") if p
     ]
     code = 0
+    now = time.time() if now is None else now
     sessions: list[dict[str, Any]] | None = None
     whole = True
+    waiting: set[str] = set()
     try:
         found, whole = read_list(env.get("SAYORI_CLAUDE_BIN") or "claude")
         found = fitting([e for e in found if not left_out(e, folders)])
         sessions = [describe(e, home / "sessions") for e in found]
+        waiting = {_id(e) for e in found if waits(e)}
     except Unreadable as exc:
         # Said to SAYORI too: an empty list would read as "nothing waits".
         print(f"report: {exc}", file=sys.stderr)
@@ -201,8 +285,15 @@ def main(env: Mapping[str, str] = os.environ) -> int:
     if not whole:
         print("report: some entries of the list could not be read", file=sys.stderr)
         code = 1
+    report: dict[str, Any] = {"sessions": sessions, "partial": not whole}
+    if (folder := env.get("SAYORI_REPORT_STATES")) and int(now // 60) % STATES_MINUTES == 0:
+        states, all_read = read_states(Path(folder), datetime.fromtimestamp(now, UTC), waiting)
+        report |= {"states": states, "states_partial": not all_read}
+        if not all_read:
+            # Not a failure of the report: the digest says so to the owner.
+            print("report: some state files could not be read or sent", file=sys.stderr)
     try:
-        send(url, token, sessions, not whole)
+        send(url, token, report)
     except NotSent as exc:
         print(f"report: not sent, {exc}", file=sys.stderr)
         code = 1

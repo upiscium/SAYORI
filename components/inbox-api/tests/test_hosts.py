@@ -285,7 +285,7 @@ def test_a_host_cannot_say_it_is_another(app, web) -> None:
 def test_limits(send) -> None:
     send(*(session(f"s{i}") for i in range(200)))
     send(*(session(f"s{i}") for i in range(201)), expect=422)
-    send(*(session(f"s{i}", name="あ" * 200) for i in range(200)), expect=413)
+    send(*(session(f"s{i}", unknown="あ" * 1000) for i in range(200)), expect=413)
     send({"id": "../x"}, expect=422)
 
 
@@ -380,3 +380,75 @@ def test_an_older_file_gets_the_tables(db_path, clock) -> None:
     assert conn.execute("SELECT title FROM items").fetchall() == [("kept",)]
     assert conn.execute("SELECT count(*) FROM waiting_sessions").fetchone() == (0,)
     conn.close()
+
+
+# --- the state files (section 14)
+
+
+@pytest.fixture
+def give(app):
+    c = TestClient(app)
+
+    def _give(states, host="one", expect=200, **more):
+        r = c.post(
+            "/hosts/report",
+            json={"sessions": [], "states": states} | more,
+            headers={"Authorization": f"Bearer {TOKENS[host]}"},
+        )
+        assert r.status_code == expect, r.text
+
+    return _give
+
+
+def kept(app):
+    r = TestClient(app, headers=INTERNAL).get("/internal/hosts/states")
+    assert r.status_code == 200
+    return {h["host"]: h for h in r.json()["hosts"]}
+
+
+def test_the_state_files_of_a_host_replace_its_own_only(app, send, give, clock) -> None:
+    assert kept(app) == {}
+    give([{"name": "a/x", "text": "X"}, {"name": "a/y", "text": "Y"}])
+    give([{"name": "a/x", "text": "other"}], host="two", states_partial=True)
+    first = kept(app)["one"]["at"]
+    clock.advance(MINUTE)
+    send(session())  # a report without them changes nothing
+    assert kept(app)["one"]["at"] == first
+    give(None)  # the host could not read them
+    assert kept(app)["one"]["at"] == first
+    give([{"name": "a/y", "text": "Y2"}])
+    seen = kept(app)
+    assert seen["one"]["states"] == [{"name": "a/y", "text": "Y2"}]
+    assert seen["one"]["at"] > first and seen["one"]["partial"] is False
+    assert seen["two"]["states"] == [{"name": "a/x", "text": "other"}]
+    assert seen["two"]["partial"] is True
+    give([])
+    assert kept(app)["one"]["states"] == []
+
+
+def test_the_state_files_are_for_the_runner_only(app, web, give) -> None:
+    give([{"name": "a/x", "text": "STATE-MARKER"}])
+    key = {"Authorization": f"Bearer {TOKENS['one']}"}
+    for client, path, headers in (
+        (web, "/internal/hosts/states", {}),
+        (TestClient(app), "/internal/hosts/states", key),
+        (web, "/api/hosts/states", {}),
+        (TestClient(app), "/hosts/states", key),
+    ):
+        r = client.get(path, headers=headers)
+        assert r.status_code in (401, 404), path
+    assert "STATE-MARKER" not in web.get("/api/hosts/waiting").text
+
+
+def test_limits_of_the_state_files(give) -> None:
+    give([{"name": f"a/{n}", "text": "あ" * 10_000} for n in range(10)])  # as large as is sent
+    give([{"name": "a/x", "text": "x" * 100_001}], expect=422)
+    give([{"name": f"a/{n}", "text": "x" * 90_000} for n in range(7)], expect=413)
+
+
+def test_the_state_files_of_a_host_without_a_key_are_not_given(
+    db_path, clock, give, monkeypatch
+) -> None:
+    give([{"name": "a/x", "text": "X"}])
+    monkeypatch.setenv("SAYORI_HOST_TOKENS", f"two={TOKENS['two']}")
+    assert kept(create_app(db_path, clock=clock)) == {}

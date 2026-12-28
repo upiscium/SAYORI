@@ -252,6 +252,16 @@ class InboxClient:
             raise InboxError("response has no sessions")
         return data
 
+    def host_states(self) -> list[dict[str, Any]]:
+        """The state files that other hosts sent: `host`, `at`, `partial`, `states`."""
+        res = self._call("GET", "/internal/hosts/states")
+        if res.status != 200:
+            raise InboxError(f"status {res.status}")
+        hosts = self._json(res).get("hosts")
+        if not isinstance(hosts, list):
+            raise InboxError("response has no hosts")
+        return hosts
+
     def told_waiting(self, sessions: list[dict[str, str]], hosts: list[str]) -> None:
         payload = {"sessions": sessions, "hosts": hosts}
         res = self._call("POST", "/internal/hosts/told", payload)

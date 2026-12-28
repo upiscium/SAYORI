@@ -33,6 +33,7 @@ MAX_LOOKUPS = 30  # PRs and Issues named by open questions, looked up at GitHub 
 LOOKUP_SECONDS = 120.0  # and no new one is begun after this
 OPEN_PRS = "https://github.com/pulls"
 FRESH = timedelta(days=3)
+STATES_LATE = timedelta(minutes=30)  # the hosts send theirs every 5 minutes
 SHOWN_DAYS = 3  # a matter shown this often steps back to the list of titles
 MAX_MATERIAL = 6000
 MAX_FIELD = 200
@@ -205,14 +206,8 @@ def gather(
         if str(exc) != "status 404":  # an inbox-api from before the hosts' reports
             missing.append("返事待ちのセッション")
 
-    states: list[Matter] = []
-    if folder is not None:
-        try:
-            states, broken = _states(folder, now, waiting)
-            if broken:
-                missing.append("引き継ぎの現状の一部")
-        except OSError:
-            missing.append("引き継ぎの現状")
+    states, unread = _all_states(folder, inbox, now, waiting)
+    missing += unread
     for n, state in enumerate(states):
         row = sessions.get(state.session or "")
         if row is None:
@@ -302,19 +297,73 @@ def _unknown(row: Mapping[str, Any]) -> Matter:
     )
 
 
+def _all_states(
+    folder: Path | None, inbox: InboxClient, now: datetime, waiting: set[str]
+) -> tuple[list[Matter], list[str]]:
+    """The state files of this host and those the others sent, the newest first; and what could
+    not be read."""
+    missing: list[str] = []
+    try:
+        sent = inbox.host_states()
+        found = _sent_states(sent, now, waiting, missing)
+    except (InboxError, KeyError, TypeError, AttributeError) as exc:
+        sent, found = [], []
+        if str(exc) != "status 404":  # an inbox-api from before this
+            missing.append("ほかのホストの引き継ぎの現状")
+    if folder is not None:
+        try:
+            own, broken = _states(folder, now, waiting)
+            found += own
+            if broken:
+                missing.append("引き継ぎの現状の一部")
+        except OSError:
+            if not sent:  # where no session runs there is no folder, and the others send theirs
+                missing.append("引き継ぎの現状")
+    found.sort(key=lambda m: m.as_of or now, reverse=True)
+    # The inbox's own host may send its files too. The same name elsewhere is another matter.
+    states: dict[tuple[str, str | None], Matter] = {}
+    for state in found:
+        states.setdefault((state.key, state.session), state)
+    return list(states.values()), missing
+
+
+def _sent_states(
+    hosts: list[dict[str, Any]], now: datetime, waiting: set[str], missing: list[str]
+) -> list[Matter]:
+    found = []
+    for host in hosts:
+        broken, count = host["partial"], len(found)
+        for sent in host["states"]:
+            try:
+                state = _state(sent["name"], sent["text"], now, waiting)
+            except ValueError:
+                broken = True
+                continue
+            if state is not None:
+                found.append(state)
+        at = _when(host["at"])
+        # A host that is off for days has nothing that is still of use: no word of it each day.
+        if (at is None or now - at > STATES_LATE) and len(found) > count:
+            missing.append(f"{plain(host['host'])} の引き継ぎの現状の新しい分")
+        elif broken:
+            missing.append(f"{plain(host['host'])} の引き継ぎの現状の一部")
+    return found
+
+
 def _states(folder: Path, now: datetime, waiting: set[str]) -> tuple[list[Matter], bool]:
-    """The state files that wait for the owner, the newest first; and was one unreadable?"""
+    """The state files of this host that wait for the owner; and was one unreadable?"""
     list(folder.iterdir())  # a folder that is not there is a failure, not an empty one
     found, broken = [], False
     for path in folder.glob("*/*.md"):
         try:
-            state = _state(path, now, waiting)
+            name = f"{path.parent.name}/{path.stem}"
+            state = _state(name, path.read_text(encoding="utf-8"), now, waiting)
         except (OSError, ValueError):
             broken = True
             continue
         if state is not None:
             found.append(state)
-    return sorted(found, key=lambda m: m.as_of or now, reverse=True), broken
+    return found, broken
 
 
 def _questions(section: str) -> tuple[Question, ...] | None:
@@ -452,8 +501,8 @@ def _stopgap(next_action: str) -> str:
     return first if len(first) <= MAX_TITLE else first[: MAX_TITLE - 1] + "…"
 
 
-def _state(path: Path, now: datetime, waiting: set[str]) -> Matter | None:
-    parts = path.read_text(encoding="utf-8").split("---\n", 2)
+def _state(name: str, text: str, now: datetime, waiting: set[str]) -> Matter | None:
+    parts = text.split("---\n", 2)
     if len(parts) != 3 or parts[0].strip():
         return None
     head, body = parts[1], parts[2]
@@ -482,10 +531,10 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> Matter | None:
     material = f"{others}\n\n{NEXT}{next_action}"
     return Matter(
         # On one line: it is kept in a record that is read line by line.
-        key=one_line(f"state:{path.parent.name}/{path.stem}"),
+        key=one_line(f"state:{name}"),
         rank=APPROVAL,
         project=known_repo or OTHERS,
-        title=_stopgap(next_action) or path.stem,
+        title=_stopgap(next_action) or name.split("/")[-1],
         since=written,
         material=material,
         as_of=written,

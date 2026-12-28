@@ -235,8 +235,49 @@ class GatherTest(DecisionsTestCase):
         self.assertEqual(matter.url, "https://claude.ai/code/session_1")
         self.assertEqual(matter.rank, decisions.APPROVAL)
 
+    def from_host(self, *names: str, host: str = "h1", minutes: float = 3, **fields: Any) -> None:
+        partial = fields.pop("partial", False)
+        assert self.inbox.host_states is not None
+        self.inbox.host_states.append(
+            {
+                "host": host,
+                "at": (NOW - timedelta(minutes=minutes)).isoformat(),
+                "partial": partial,
+                "states": [{"name": n, "text": state_text(**fields)} for n in names],
+            }
+        )
+
+    def test_the_files_of_other_hosts_are_read_like_those_here(self) -> None:
+        self.put_state("a/here", session=OTHER)
+        self.from_host("b/there", hours=1)
+        self.inbox.waiting = {"waiting": [self.session()], "ended": [], "hosts": []}
+        matters, missing, _ = self.gather()
+        self.assertEqual([m.key for m in matters], ["state:b/there", "state:a/here"])
+        self.assertEqual((missing, matters[0].rank), ([], decisions.STOPPED))
+        self.assertEqual(matters[0].url, "https://claude.ai/code/session_1")
+
+    def test_no_folder_here_is_no_failure_when_others_send_theirs(self) -> None:
+        self.folder = self.folder / "nowhere"
+        self.assertEqual(self.gather()[1], ["引き継ぎの現状"])
+        self.from_host()  # it has none that waits
+        self.assertEqual(self.gather()[:2], ([], []))
+
+    def test_a_file_that_is_here_and_was_sent_is_one_matter(self) -> None:
+        self.put_state("a/ok", hours=1)
+        self.from_host("a/ok", hours=2)
+        self.assertEqual([m.as_of for m in self.gather()[0]], [NOW - timedelta(hours=1)])
+
+    def test_old_or_missing_files_of_a_host_are_said(self) -> None:
+        self.from_host("a/late", minutes=31)
+        self.from_host("a/part", host="h2", partial=True, session=OTHER)
+        self.from_host("a/gone", host="h3", minutes=9999, hours=80)  # off for days: no word
+        matters, missing, _ = self.gather()
+        self.assertEqual({m.key for m in matters}, {"state:a/late", "state:a/part"})
+        self.assertEqual(missing, ["h1 の引き継ぎの現状の新しい分", "h2 の引き継ぎの現状の一部"])
+
     def test_an_older_inbox_is_not_a_failure(self) -> None:
         self.inbox.waiting, self.inbox.has_workers = None, False
+        self.inbox.host_states = None
         self.assertEqual(self.gather()[:2], ([], []))
 
     def test_a_pr_named_by_a_file_is_one_matter(self) -> None:

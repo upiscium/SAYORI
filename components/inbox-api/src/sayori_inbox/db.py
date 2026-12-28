@@ -128,6 +128,17 @@ CREATE TABLE IF NOT EXISTS waiting_sessions (
     told_at REAL,
     PRIMARY KEY (host, session_id)
 );
+CREATE TABLE IF NOT EXISTS host_state_lists (
+    host TEXT PRIMARY KEY,
+    at REAL NOT NULL,
+    partial INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS host_states (
+    host TEXT NOT NULL,
+    name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (host, name)
+);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts
