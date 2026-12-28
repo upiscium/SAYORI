@@ -29,11 +29,12 @@ TIMEOUT_SECONDS = 180.0
 TOP = 3
 REST = 20
 MAX_LINE = 45  # the title of a matter that has one line only
-MAX_LOOKUPS = 30  # PRs and Issues named by open questions, looked up at GitHub each morning
+MAX_LOOKUPS = 30  # PRs and Issues named by open questions, looked up at GitHub, for each host
 LOOKUP_SECONDS = 120.0  # and no new one is begun after this
 OPEN_PRS = "https://github.com/pulls"
 FRESH = timedelta(days=3)
 STATES_LATE = timedelta(minutes=30)  # the hosts send theirs every 5 minutes
+AHEAD = timedelta(hours=1)  # clocks differ; a file from later than that is a broken one
 SHOWN_DAYS = 3  # a matter shown this often steps back to the list of titles
 MAX_MATERIAL = 6000
 MAX_FIELD = 200
@@ -53,7 +54,8 @@ SCHEMA_NAME = "claude-handoff.status/1"
 _FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$", re.MULTILINE)
 _SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _REF = re.compile(
-    r"(?:https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:#|/pull/|/issues/)(\d+)"
+    r"(?:https://github\.com/)?([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})"
+    r"(?:#|/pull/|/issues/)(\d{1,10})"
 )
 _KEY = re.compile(r"github:(?:pr|issue):([^#]+)#(\d+)")
 _RESUME = re.compile(r"^## 再開手順.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -75,7 +77,9 @@ _ONLY_MERGE = re.compile(
 )
 _OPEN_QUESTIONS = re.compile(r"^## 未決事項.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 # The screen makes links of these by itself, whatever is escaped.
-_ADDRESS = re.compile(r"(?:https?://|www\.)[^\s）」]+|[\w.+-]+@[\w-]+\.[\w.-]+", re.I | re.A)
+_ADDRESS = re.compile(
+    r"(?:https?://|www\.)[^\s）」]+|[\w.+-]{1,64}@[\w-]{1,255}\.[\w.-]+", re.I | re.A
+)
 # What this module itself writes into the material: no ground for a recommendation.
 TASK, ASKED, DRAFT, NEXT = (
     "頼まれた作業：",
@@ -101,6 +105,7 @@ class Matter:
     related: tuple[Entry, ...] = ()
     refs: tuple[str, ...] = ()  # `owner/repo#number`
     session: str | None = None
+    host: str = ""  # the host that sent the state file; empty for one of this host
     names_itself: bool = True  # False: the title is a stopgap, the model gives a better one
     # What a state file asks. None: not written as a list, so nothing is known of its parts.
     questions: "tuple[Question, ...] | None" = None
@@ -194,11 +199,13 @@ def gather(
     entries = [e for e in (on_github.action if on_github else ()) if _KEY.fullmatch(e.dedupe_key)]
 
     sessions: dict[str, dict[str, Any]] = {}
+    alive: set[str] = set()  # the hosts whose reports arrive
     try:
         seen = inbox.waiting_sessions()
         for row in [*seen.get("ended", []), *seen["waiting"]]:
             sessions[row["id"]] = row
         waiting = {row["id"] for row in seen["waiting"]}
+        alive = {h["host"] for h in seen["hosts"] if not h.get("trouble")}
         missing += [f"{h['host']} のセッション" for h in seen["hosts"] if h.get("trouble")]
     except (InboxError, KeyError, TypeError, AttributeError) as exc:
         waiting = set()
@@ -206,11 +213,12 @@ def gather(
         if str(exc) != "status 404":  # an inbox-api from before the hosts' reports
             missing.append("返事待ちのセッション")
 
-    states, unread = _all_states(folder, inbox, now, waiting)
+    waits = {i: str(sessions[i].get("host")) for i in waiting}
+    states, unread = _all_states(folder, inbox, now, waits, alive)
     missing += unread
     for n, state in enumerate(states):
         row = sessions.get(state.session or "")
-        if row is None:
+        if row is None or state.host not in ("", row.get("host")):
             continue
         url = safe_url(row["url"]) if isinstance(row.get("url"), str) else None
         states[n] = replace(state, url=url)
@@ -221,11 +229,15 @@ def gather(
                 since=_when(row.get("since")) or state.since,
                 rank=STOPPED if stopped else state.rank,
             )
-    known = {s.session for s in states}
+    known = {(s.session, s.host) for s in states}
     states, dropped, looked = _tidy(_one_a_session(states), gh)
     if not looked and "GitHub" not in missing:
         missing.append("PR が済んだかどうか")
-    found += [_unknown(sessions[i]) for i in sessions if i in waiting and i not in known]
+    found += [
+        _unknown(sessions[i])
+        for i in sessions
+        if i in waiting and not known & {(i, ""), (i, waits[i])}
+    ]
     return found + _together(states, entries, now), missing, dropped
 
 
@@ -298,55 +310,74 @@ def _unknown(row: Mapping[str, Any]) -> Matter:
 
 
 def _all_states(
-    folder: Path | None, inbox: InboxClient, now: datetime, waiting: set[str]
+    folder: Path | None,
+    inbox: InboxClient,
+    now: datetime,
+    waits: Mapping[str, str],
+    alive: set[str],
 ) -> tuple[list[Matter], list[str]]:
     """The state files of this host and those the others sent, the newest first; and what could
-    not be read."""
+    not be read. `waits`: the sessions that wait, with their hosts."""
     missing: list[str] = []
+    sent: list[Matter] = []
+    fresh = False
     try:
-        sent = inbox.host_states()
-        found = _sent_states(sent, now, waiting, missing)
+        hosts = inbox.host_states()
+        fresh = any(not _late(host, now) for host in hosts)
+        sent = _sent_states(hosts, now, waits, alive, missing)
     except (InboxError, KeyError, TypeError, AttributeError) as exc:
-        sent, found = [], []
         if str(exc) != "status 404":  # an inbox-api from before this
             missing.append("ほかのホストの引き継ぎの現状")
+    own: list[Matter] = []
     if folder is not None:
         try:
-            own, broken = _states(folder, now, waiting)
-            found += own
+            own, broken = _states(folder, now, set(waits))
             if broken:
                 missing.append("引き継ぎの現状の一部")
-        except OSError:
-            if not sent:  # where no session runs there is no folder, and the others send theirs
+        except OSError as exc:
+            # Where no session runs there is no folder, and the others send theirs.
+            if not (fresh and isinstance(exc, FileNotFoundError)):
                 missing.append("引き継ぎの現状")
-    found.sort(key=lambda m: m.as_of or now, reverse=True)
-    # The inbox's own host may send its files too. The same name elsewhere is another matter.
-    states: dict[tuple[str, str | None], Matter] = {}
-    for state in found:
-        states.setdefault((state.key, state.session), state)
-    return list(states.values()), missing
+    # The inbox's own host may send its files too: what is read here is the newer. Between
+    # hosts nothing takes the place of another's, whatever name or session it gives.
+    here = {(m.key, m.session) for m in own if m.session} | {(m.key, m.as_of) for m in own}
+    for state in sent:
+        key = "state:" + state.key.removeprefix(f"state:{state.host}:")
+        if not here & {(key, state.session), (key, state.as_of)}:
+            own.append(state)
+    own.sort(key=lambda m: m.as_of or now, reverse=True)
+    return own, missing
+
+
+def _late(host: Mapping[str, Any], now: datetime) -> bool:
+    at = _when(host["at"])
+    return at is None or now - at > STATES_LATE
 
 
 def _sent_states(
-    hosts: list[dict[str, Any]], now: datetime, waiting: set[str], missing: list[str]
+    hosts: list[dict[str, Any]],
+    now: datetime,
+    waits: Mapping[str, str],
+    alive: set[str],
+    missing: list[str],
 ) -> list[Matter]:
     found = []
     for host in hosts:
-        broken, count = host["partial"], len(found)
+        name, broken, count = str(host["host"]), host["partial"], len(found)
+        waiting = {i for i, where in waits.items() if where == name}
         for sent in host["states"]:
             try:
-                state = _state(sent["name"], sent["text"], now, waiting)
+                state = _state(sent["name"], sent["text"], now, waiting, name)
             except ValueError:
                 broken = True
                 continue
             if state is not None:
                 found.append(state)
-        at = _when(host["at"])
         # A host that is off for days has nothing that is still of use: no word of it each day.
-        if (at is None or now - at > STATES_LATE) and len(found) > count:
-            missing.append(f"{plain(host['host'])} の引き継ぎの現状の新しい分")
+        if _late(host, now) and (len(found) > count or name in alive):
+            missing.append(f"{name} の引き継ぎの現状の新しい分")
         elif broken:
-            missing.append(f"{plain(host['host'])} の引き継ぎの現状の一部")
+            missing.append(f"{name} の引き継ぎの現状の一部")
     return found
 
 
@@ -395,11 +426,10 @@ def _asking(question: Question) -> str:
     return _ASIDE.sub("", _ASIDE.sub("", asked)).replace("**", "").replace("`", "").strip("* 。")
 
 
-def _same(one: Question, other: Question) -> bool:
-    """The same words, but for the recommendation. What is only alike stays twice: another
-    number or a 「しない」 makes it another question."""
-    a, b = (_bare(_ADVICE.split(q.text, maxsplit=1)[0]) for q in (one, other))
-    return a == b
+def _words(question: Question) -> str:
+    """Two questions with the same words, but for the recommendation, are one. What is only
+    alike stays twice: another number or a 「しない」 makes it another question."""
+    return _bare(_ADVICE.split(question.text, maxsplit=1)[0])
 
 
 def _one_a_session(states: list[Matter]) -> list[Matter]:
@@ -408,7 +438,12 @@ def _one_a_session(states: list[Matter]) -> list[Matter]:
     kept: list[Matter] = []
     for state in states:
         home = next(
-            (n for n, k in enumerate(kept) if state.session and k.session == state.session), None
+            (
+                n
+                for n, k in enumerate(kept)
+                if state.session and (k.session, k.host) == (state.session, state.host)
+            ),
+            None,
         )
         if home is None:
             kept.append(state)
@@ -416,9 +451,8 @@ def _one_a_session(states: list[Matter]) -> list[Matter]:
         first = kept[home]
         both = None
         if first.questions is not None and state.questions is not None:
-            both = first.questions + tuple(
-                q for q in state.questions if not any(_same(q, k) for k in first.questions)
-            )
+            asked = {_words(q) for q in first.questions}
+            both = first.questions + tuple(q for q in state.questions if _words(q) not in asked)
         kept[home] = replace(
             first,
             project=first.project if "/" in first.project else state.project,
@@ -433,19 +467,23 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
     """Leave out what is settled. False at the end: GitHub could not be asked about all."""
     dropped, looked = Dropped(), True
     known: dict[tuple[str, str], bool] = {}
+    asked_for: dict[str, int] = {}  # by host: the files of one leave room for the others
+    works = True
     until = time.monotonic() + LOOKUP_SECONDS
 
-    def is_finished(ref: str) -> bool | None:
-        nonlocal looked
+    def is_finished(ref: str, host: str) -> bool | None:
+        nonlocal looked, works
         repo, number = ref.rsplit("#", 1)
         if (repo, number) not in known:
-            if not looked or len(known) >= MAX_LOOKUPS or time.monotonic() > until:
+            count = asked_for.get(host, 0)
+            if not works or count >= MAX_LOOKUPS or time.monotonic() > until:
                 looked = False
                 return None
+            asked_for[host] = count + 1
             try:
                 known[repo, number] = github.finished(repo, number, gh)
             except github.GhError:
-                looked = False
+                looked = works = False
                 return None
         return known[repo, number]
 
@@ -458,7 +496,7 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
         before = dropped.merged
         for question in state.questions:
             named = _named(_ADVICE.split(question.text, maxsplit=1)[0], state)
-            ends = {ref: is_finished(ref) for ref in named if ref}
+            ends = {ref: is_finished(ref, state.host) for ref in named if ref}
             done = [ref for ref, end in ends.items() if end]
             whole = bool(named) and None not in named and len(done) == len(ends)
             if whole and not question.unsure and _ONLY_MERGE.fullmatch(_asking(question)):
@@ -501,7 +539,8 @@ def _stopgap(next_action: str) -> str:
     return first if len(first) <= MAX_TITLE else first[: MAX_TITLE - 1] + "…"
 
 
-def _state(name: str, text: str, now: datetime, waiting: set[str]) -> Matter | None:
+def _state(name: str, text: str, now: datetime, waiting: set[str], host: str = "") -> Matter | None:
+    """None: not one that waits for the owner. Raises ValueError for a time that cannot be."""
     parts = text.split("---\n", 2)
     if len(parts) != 3 or parts[0].strip():
         return None
@@ -510,6 +549,8 @@ def _state(name: str, text: str, now: datetime, waiting: set[str]) -> Matter | N
     written = _when(values.get("updated_at"))
     if values.get("schema") != SCHEMA_NAME or written is None or now - written > FRESH:
         return None
+    if written - now > AHEAD:
+        raise ValueError("written in the future")
     session = _SESSION.match(values.get("updated_by", ""))
     session_id = session.group() if session else None
     if values.get("state") != "waiting_human" and session_id not in waiting:
@@ -531,7 +572,7 @@ def _state(name: str, text: str, now: datetime, waiting: set[str]) -> Matter | N
     material = f"{others}\n\n{NEXT}{next_action}"
     return Matter(
         # On one line: it is kept in a record that is read line by line.
-        key=one_line(f"state:{name}"),
+        key=one_line(f"state:{host}:{name}" if host else f"state:{name}"),
         rank=APPROVAL,
         project=known_repo or OTHERS,
         title=_stopgap(next_action) or name.split("/")[-1],
@@ -540,6 +581,7 @@ def _state(name: str, text: str, now: datetime, waiting: set[str]) -> Matter | N
         as_of=written,
         refs=refs,
         session=session_id,
+        host=host,
         names_itself=False,
         questions=questions,
     )

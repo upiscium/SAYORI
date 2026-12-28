@@ -28,7 +28,7 @@ class SessionIn(_In):
 
 class StateIn(_In):
     name: str = Field(min_length=1, max_length=250)
-    text: str = Field(max_length=100_000)
+    text: str = Field(max_length=30_000)
 
 
 class ReportIn(_In):

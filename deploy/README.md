@@ -144,7 +144,11 @@ systemctl list-timers 'sayori-*'
 3. ほかのホストから送るときは、TLS の前段の SAYORI 用のホスト名で、`/hosts/report` だけを足して転送する（下の「澪 と繋ぐ」の 2 と同じ）。
 4. SAYORI を起動し直すと、受信箱の上に「返事を待っているセッション」が出る。「まだ報告がありません」のままなら、そのホストで `systemctl status sayori-report` を見る。
 
-SAYORI を別の場所に移すときは、各ホストの `url` だけを変える。
+受け口の場所を公開の設定に書きたくないときは、`url` の代わりに `urlFile = "/etc/sayori/report-url";` を使い、そのファイルに場所を 1 行で書く。
+
+引き継ぎの現状ファイルも送るときは、`statesDir` を入れる（送るもの：`docs/waiting/DESIGN.md` 14 節）。先に SAYORI を新しい版にし、その後でホストを新しい版にする。入れた後の最初の朝のまとめで、そのホストの件が出るかを確かめる。
+
+SAYORI を別の場所に移すときは、各ホストの `url`（か `urlFile` の中身）だけを変える。
 
 ## 澪（Muse）と繋ぐ（Muse Connector）
 

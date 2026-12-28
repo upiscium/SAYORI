@@ -42,7 +42,7 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "/home/<利用者>/.local/state/claude-handoff/status";
-      description = "引き継ぎの現状ファイルのディレクトリ。入れると、本人の返事を待つものを 5 分ごとに送る（朝のまとめの「今日決めること」が読む）。";
+      description = "引き継ぎの現状ファイルのディレクトリ。入れると、本人の返事を待つものを 5 分ごとに送る（朝のまとめの「今日決めること」が読む）。exclude のフォルダのセッションが書いたものも含む。";
     };
 
     tokenFile = lib.mkOption {
@@ -66,7 +66,7 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [{
       assertion = (cfg.url == null) != (cfg.urlFile == null);
-      message = "services.sayori-report needs either url or urlFile.";
+      message = "services.sayori-report needs exactly one of url and urlFile.";
     }];
     systemd.services.sayori-report = {
       description = "SAYORI report of waiting Claude Code sessions";

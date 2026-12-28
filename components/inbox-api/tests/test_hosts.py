@@ -442,8 +442,8 @@ def test_the_state_files_are_for_the_runner_only(app, web, give) -> None:
 
 def test_limits_of_the_state_files(give) -> None:
     give([{"name": f"a/{n}", "text": "あ" * 10_000} for n in range(10)])  # as large as is sent
-    give([{"name": "a/x", "text": "x" * 100_001}], expect=422)
-    give([{"name": f"a/{n}", "text": "x" * 90_000} for n in range(7)], expect=413)
+    give([{"name": "a/x", "text": "x" * 30_001}], expect=422)
+    give([{"name": f"a/{n}", "text": "x" * 30_000} for n in range(20)], expect=413)
 
 
 def test_the_state_files_of_a_host_without_a_key_are_not_given(

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -120,7 +121,7 @@ class ReportTest(unittest.TestCase):
 
     # --- the state files (section 14)
 
-    SID = "5aa4546e-c4b8-5b73-ac7f-679ffc3c2428"
+    SID = "11111111-2222-4333-8444-555555555555"
     NOW = 1_800_000_000  # a fifth minute
 
     def put_state(self, name: str, hours: float = 1, **fields: str) -> None:
@@ -164,6 +165,100 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn(SECRET, self.got[0]["raw"])
         self.assertEqual(self.printed, "")
 
+    def test_only_what_is_named_leaves_the_host(self) -> None:
+        self.put_state("app/ok", worktree=SECRET, branch=SECRET, repo="octo/app")
+        path = self.dir / "status" / "app" / "ok.md"
+        head = path.read_text().split("---\n")[1]
+        links = "links:\n  - octo/app#5\n"
+        for hidden in (
+            f"## 再開手順\n```sh\n## {SECRET}\n```\n{SECRET}\n",
+            f"## 再開手順\n```sh\n## 状況 {SECRET}\n```\n",
+            f"### 再開手順\n{SECRET}\n",
+            f"## 5. 再開手順\n{SECRET}\n",
+            f"##  再開手順\n{SECRET}\n",
+            f"  ## 再開手順\n{SECRET}\n",
+            f"# 再開手順\n{SECRET}\n",
+            f"## メモ\n{SECRET}\n",
+            f"```\n## 再開手順\n{SECRET}\n",  # the block before it was never closed
+        ):
+            path.write_text(
+                f"---\n{head}{links}---\n{SECRET}\n## 未決事項（1 件）\n- [ ] A か\n{hidden}"
+            )
+            text = self.states()["states"][0]["text"]
+            self.assertNotIn(SECRET, self.got[0]["raw"], hidden)
+            self.assertIn("- [ ] A か", text)
+            self.assertIn("repo: octo/app", text)
+            self.assertIn("  - octo/app#5", text)
+        path.write_text(f"---\n{head}---\n## 再開手順\n{SECRET}\n## 次の一手\n### 細目\nB\n")
+        self.assertIn("## 次の一手\n### 細目\nB\n", self.states()["states"][0]["text"])
+
+    def test_nothing_outside_the_folder_and_nothing_that_is_no_file(self) -> None:
+        self.put_state("app/ok")
+        text = (self.dir / "status" / "app" / "ok.md").read_text()
+        (self.dir / "away").mkdir()
+        (self.dir / "away" / "out.md").write_text(text)
+        for make in (
+            lambda p: (p / "app" / "link.md").symlink_to(self.dir / "away" / "out.md"),
+            lambda p: (p / "linked").symlink_to(self.dir / "away"),
+            lambda p: os.mkfifo(p / "app" / "pipe.md"),
+            lambda p: (p / "app" / "long.md").write_text(text + "x" * 1_000_001),
+        ):
+            self.assertFalse(self.states()["states_partial"])
+            make(self.dir / "status")
+            report = self.states()
+            self.assertEqual([s["name"] for s in report["states"]], ["app/ok"])
+            self.assertTrue(report["states_partial"])
+            for path in ("app/link.md", "linked", "app/pipe.md", "app/long.md"):
+                (self.dir / "status" / path).unlink(missing_ok=True)
+
+    def test_a_time_that_cannot_be_is_said_and_not_sent(self) -> None:
+        self.put_state("app/ok")
+        for wrong in ("9999-12-31T23:59:59+00:00", "2099-01-01T00:00:00+09:00"):
+            self.put_state("app/wrong", updated_at=wrong)
+            report = self.states()
+            self.assertEqual([s["name"] for s in report["states"]], ["app/ok"])
+            self.assertTrue(report["states_partial"])
+        self.put_state("app/wrong", updated_at="2027-01-15T00:00:00")  # of which zone?
+        self.assertFalse(self.states()["states_partial"])
+
+    def test_the_bounds_of_what_is_sent(self) -> None:
+        self.put_state("app/ok")
+        self.put_state("app/long", next_action="x" * 30_000)
+        self.put_state("app/" + "n" * 101)
+        report = self.states()
+        self.assertEqual([s["name"] for s in report["states"]], ["app/ok"])
+        self.assertTrue(report["states_partial"])
+        for n in range(60):
+            self.put_state(f"many/{n}")
+        self.assertEqual(len(self.states()["states"]), 50)
+
+    def test_the_sessions_go_alone_when_the_files_are_refused(self) -> None:
+        self.put_state("app/ok")
+        self.claude([self.entry()])
+        for status in (413, 422, 500):
+            self.status = status
+            self.got.clear()
+            self.run_main(1, self.NOW)
+            first, second = (json.loads(g["raw"]) for g in self.got)
+            self.assertIn("states", first)
+            self.assertEqual(set(second), {"sessions", "partial"})
+            self.assertEqual(second["sessions"], first["sessions"])
+
+    def test_an_address_that_cannot_be_used_is_not_printed(self) -> None:
+        for address in (
+            "https://[secret.host]/x",
+            "https://secret．host/x",
+            "https://秘密.example/x",
+            "https://.secret/x",
+            f"https://{'secret' * 12}/x",
+            "https://secret.example/a b",
+        ):
+            self.env["SAYORI_REPORT_URL"] = address
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertIn(sayori_report.main(self.env), (1, 2))
+            self.assertNotRegex(out.getvalue() + err.getvalue(), "secret|秘密")
+
     def test_the_file_of_a_session_that_waits_is_sent(self) -> None:
         self.put_state("app/active", state="active")
         for entry, expected in (
@@ -204,6 +299,7 @@ class ReportTest(unittest.TestCase):
         self.claude("broken")
         report = self.states(code=1)
         self.assertEqual((report["sessions"], len(report["states"])), (None, 1))
+        self.assertTrue(report["states_partial"])  # which others wait is not known
 
     def test_the_address_can_come_from_a_file(self) -> None:
         url = self.env.pop("SAYORI_REPORT_URL")

@@ -31,8 +31,10 @@ SESSIONS_MAX = 200
 ENDED = ("done", "failed", "stopped")
 STATES_MINUTES = 5
 STATES_FRESH = timedelta(days=3)  # what the digest reads (runner/sayori_runner/decisions.py)
+STATES_AHEAD = timedelta(hours=1)
 STATES_MAX = 50
 STATE_BYTES = 30_000
+FILE_BYTES = 1_000_000
 STATES_BYTES = 300_000  # the inbox takes 512 KB in all
 STATES_SCHEMA = "claude-handoff.status/1"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -44,6 +46,10 @@ class Unreadable(Exception):
 
 class NotSent(Exception):
     """SAYORI did not take the report. The message has no address and no answer text."""
+
+    def __init__(self, text: str, refused: bool = False) -> None:
+        super().__init__(text)
+        self.refused = refused  # it answered, with a failure
 
 
 def _text(value: Any, longest: int = NAME_MAX) -> str | None:
@@ -145,7 +151,13 @@ def left_out(entry: dict[str, Any], folders: list[Path]) -> bool:
 
 _FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$", re.MULTILINE)
 _SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-_RESUME = re.compile(r"^## 再開手順.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+# What the digest uses. Only this is sent: a field or a section that is not named here stays.
+_SENT_FIELDS = ("schema", "repo", "updated_at", "updated_by", "state", "next_action")
+_LINKS = re.compile(r"^links:[ \t]*\n((?:[ \t]+-.*\n?)*)", re.MULTILINE)
+_SENT_SECTION = re.compile(r"## (?:状況|未決事項|次の一手)")
+_SECTION = re.compile(r"\s{0,3}#{1,2}\s")
+_RESUME = re.compile(r"\s*#+.*再開")
+_FENCE = re.compile(r"\s*(?:```|~~~)")
 _NAME = re.compile(r"[^\x00-\x1f\x7f/]{1,100}/[^\x00-\x1f\x7f/]{1,100}")
 
 
@@ -153,9 +165,28 @@ def waits(entry: dict[str, Any]) -> bool:
     return entry.get("status") == "waiting" or entry.get("state") == "blocked"
 
 
+def _sections(body: str) -> str:
+    """The sections that are sent. When in doubt a line stays here: a heading of how to go on
+    ends them even where it may be part of a code block, and none begins inside one."""
+    kept, sending, fenced = [], False, False
+    for line in body.splitlines(keepends=True):
+        if _FENCE.match(line):
+            fenced = not fenced
+        elif _RESUME.match(line):
+            sending = False
+        elif not fenced and _SECTION.match(line):
+            sending = _SENT_SECTION.match(line) is not None
+        if sending:
+            kept.append(line)
+    return "".join(kept)
+
+
 def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str] | None:
-    """A state file the digest would read, without how to go on: commands and folders stay here.
-    None: not one of them. Raises OSError or ValueError when it cannot be read."""
+    """What the digest uses of a state file that waits for the owner. How to go on (commands,
+    folders) stays here. None: not one of them. Raises OSError or ValueError when it cannot be
+    read."""
+    if not path.is_file() or path.stat().st_size > FILE_BYTES:
+        raise ValueError("not a file, or far too long")
     text = path.read_text(encoding="utf-8")
     parts = text.split("---\n", 2)
     if len(parts) != 3 or parts[0].strip():
@@ -169,10 +200,31 @@ def _state(path: Path, now: datetime, waiting: set[str]) -> tuple[datetime, str]
         return None
     if written.tzinfo is None or now - written > STATES_FRESH:
         return None
+    if written - now > STATES_AHEAD:
+        raise ValueError("written in the future")
     session = _SESSION.match(values.get("updated_by", ""))
     if values.get("state") != "waiting_human" and not (session and session.group() in waiting):
         return None
-    return written, f"---\n{parts[1]}---\n{_RESUME.sub('', parts[2])}"
+    fields = dict(_FIELD.findall(parts[1]))
+    head = "".join(f"{name}: {fields[name]}\n" for name in _SENT_FIELDS if name in fields)
+    if links := _LINKS.search(parts[1]):
+        head += f"links:\n{links.group(1)}"
+    return written, f"---\n{head}---\n{_sections(parts[2])}"
+
+
+def _paths(folder: Path) -> tuple[list[Path], bool]:
+    """`*/*.md` of the folder, and whether all of it could be looked through. A link that leads
+    out of the folder is not followed. Raises OSError when the folder itself cannot be read."""
+    root, found, whole = folder.resolve(), [], True
+    for below in sorted(folder.iterdir()):
+        try:
+            if below.is_dir():
+                found += sorted(below.glob("*.md")) if os.access(below, os.R_OK | os.X_OK) else []
+                whole = whole and os.access(below, os.R_OK | os.X_OK)
+        except OSError:
+            whole = False
+    inside = [p for p in found if p.resolve().is_relative_to(root)]
+    return inside, whole and len(inside) == len(found)
 
 
 def read_states(
@@ -181,11 +233,10 @@ def read_states(
     """The state files to send, the newest first (None: the folder cannot be read), and whether
     all of them could be read and had room."""
     try:
-        list(folder.iterdir())  # one that is not there is not an empty one
-        paths = sorted(folder.glob("*/*.md"))
+        paths, whole = _paths(folder)  # one that is not there is not an empty one
     except OSError:
         return None, False
-    found, whole = [], True
+    found = []
     for path in paths:
         name = f"{path.parent.name}/{path.stem}"
         try:
@@ -233,8 +284,10 @@ def send(url: str, token: str, report: dict[str, Any]) -> None:
         exc.close()
     except (OSError, http.client.HTTPException) as exc:
         raise NotSent(f"no answer ({type(exc).__name__})") from None
+    except ValueError:  # a host name that cannot be one: the message would hold it
+        raise NotSent("the address cannot be used") from None
     if status != 200:
-        raise NotSent(f"status {status}")
+        raise NotSent(f"status {status}", refused=True)
 
 
 def _settings(env: Mapping[str, str]) -> tuple[str, str]:
@@ -245,7 +298,12 @@ def _settings(env: Mapping[str, str]) -> tuple[str, str]:
             url = Path(env["SAYORI_REPORT_URL_FILE"]).read_text(encoding="utf-8").strip()
         except (OSError, ValueError):
             raise ValueError("SAYORI_REPORT_URL_FILE cannot be read") from None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise ValueError("the address cannot be used") from None
+    if not url.isascii() or not url.isprintable() or " " in url:
+        raise ValueError("the address cannot be used")
     if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK):
         # The token would cross the network for anyone to read.
         raise ValueError("the address must be https (or http on this host)")
@@ -288,12 +346,22 @@ def main(env: Mapping[str, str] = os.environ, now: float | None = None) -> int:
     report: dict[str, Any] = {"sessions": sessions, "partial": not whole}
     if (folder := env.get("SAYORI_REPORT_STATES")) and int(now // 60) % STATES_MINUTES == 0:
         states, all_read = read_states(Path(folder), datetime.fromtimestamp(now, UTC), waiting)
+        # Without the whole list, the files of sessions that wait may be missing among them.
+        all_read = all_read and whole and sessions is not None
         report |= {"states": states, "states_partial": not all_read}
         if not all_read:
             # Not a failure of the report: the digest says so to the owner.
             print("report: some state files could not be read or sent", file=sys.stderr)
     try:
-        send(url, token, report)
+        try:
+            send(url, token, report)
+        except NotSent as exc:
+            if not exc.refused or "states" not in report:
+                raise
+            # What waits is told all the same, when it is the state files that are not taken.
+            print(f"report: not sent with the state files, {exc}", file=sys.stderr)
+            code = 1
+            send(url, token, {k: report[k] for k in ("sessions", "partial")})
     except NotSent as exc:
         print(f"report: not sent, {exc}", file=sys.stderr)
         code = 1
