@@ -180,6 +180,24 @@ def test_the_log_of_a_damaged_database_is_not_read_into_the_new_one(client, db_p
     db.close()
 
 
+@pytest.mark.parametrize("at", [18, 47])
+def test_a_database_with_a_damaged_head_can_be_replaced(client, db_path, tmp_path, at):
+    """SQLite calls these a failure to operate, not a damaged file."""
+    add(client, "before")
+    copy = take(Path(db_path))
+    path = tmp_path / "head.sqlite3"
+    path.write_bytes(copy[:at] + b"\xff" + copy[at + 1 :])
+    items, kept = restore(copy, path, NOW)
+    assert (items, kept.read_bytes()[at]) == (1, 0xFF)
+
+
+def test_a_schema_that_is_no_text_can_be_replaced(client, db_path, tmp_path):
+    copy = take(Path(db_path))
+    path = tmp_path / "schema.sqlite3"
+    path.write_bytes(copy.replace(b"CREATE TABLE items", b"CREATE TABL\xff items"))
+    assert restore(copy, path, NOW)[0] == 0
+
+
 def test_a_disk_that_cannot_be_written_changes_nothing(client, db_path, tmp_path):
     """The log cannot be brought into the file (here: no file may grow). Both stay as they are."""
     left = tmp_path / "left"

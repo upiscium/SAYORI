@@ -60,10 +60,12 @@ def _settle(path: Path) -> None:
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc):
             raise BackupError("the inbox is still running") from None
-        # The disk is full, or fails. The file may be half written now, and is whole only with
-        # its log: they must not be parted.
-        raise BackupError("the database there cannot be written") from None
-    except sqlite3.DatabaseError:
+        log = path.with_name(path.name + "-wal")
+        if log.exists() and log.stat().st_size:
+            # The disk is full, or fails. The file may be half written now, and is whole only
+            # with its log: they must not be parted.
+            raise BackupError("the database there cannot be written (is the disk full?)") from None
+    except (sqlite3.DatabaseError, UnicodeDecodeError):  # the second: from a damaged schema
         pass
 
 
