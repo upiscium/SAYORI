@@ -5,6 +5,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 CONFIG_ENV = "SAYORI_WORKER_CONFIG"
 DEFAULT_CONFIG = "~/.config/sayori/worker.toml"
@@ -13,6 +14,7 @@ DEFAULT_CONFIG = "~/.config/sayori/worker.toml"
 # the journal and the core dumps, which the owner's account can read). What a
 # task needs from there is opened one by one, so a new kind of secret is hidden without a change.
 DENY_READ = ("~", "/tmp", "/var", "/run/user", "/etc/sayori", "/mnt", "/media", "/srv")
+TALK_MODELS = ("sonnet", "opus", "haiku")
 
 
 class ConfigError(Exception):
@@ -40,6 +42,10 @@ class Config:
     projects: dict[str, Project]
     claude: str = "claude"  # for the design sessions
     main_limit: int = 120_000  # tokens of context, after which the main session asks for /clear
+    talk_model: str | None = None  # of the talk role, unless the owner chooses. None: it is off
+    talk_tasks: tuple[str, ...] = ()  # the command for the owner's tasks (`sayori_runner tasks`)
+    # What goes before the command that starts a design session. None: the talk role starts none.
+    talk_design: tuple[str, ...] | None = None
     allow_read: tuple[Path, ...] = ()  # opened again inside what is denied
     path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
@@ -64,6 +70,23 @@ def _repository(value: str | None) -> str | None:
     if value is not None and not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", value):
         raise ValueError("github must be owner/repo")
     return value
+
+
+def _talk_model(talk: dict[str, Any] | None) -> str | None:
+    if talk is None:
+        return None
+    model = talk.get("model", "sonnet")
+    if model not in TALK_MODELS:
+        raise ValueError("talk.model")
+    return model
+
+
+def _design(value: list[str] | None) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(part, str) for part in value):
+        raise ValueError("talk.design")
+    return tuple(value)
 
 
 def load(path: str | None = None) -> Config:
@@ -99,6 +122,9 @@ def load(path: str | None = None) -> Config:
             projects=projects,
             main_limit=int(raw.get("main_limit", 120_000)),
             claude=raw.get("claude", "claude"),
+            talk_model=_talk_model(raw.get("talk")),
+            talk_tasks=tuple(raw.get("talk", {}).get("tasks", ())),
+            talk_design=_design(raw.get("talk", {}).get("design")),
             path=file,
         )
     except (

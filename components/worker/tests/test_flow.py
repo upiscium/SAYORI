@@ -23,7 +23,7 @@ class FakeInbox:
     def __init__(self):
         self.tasks, self.asks, self.checks, self.down = {}, {}, {}, False
 
-    def create_task(self, text, project, key=None):
+    def create_task(self, text, project, key=None, after=None):
         i = len(self.tasks) + 1
         self.tasks[i] = {
             "id": i,
@@ -52,12 +52,16 @@ class FakeInbox:
         return first
 
     def active_tasks(self):
+        if self.down:
+            raise InboxError("down")
         return [t for t in self.tasks.values() if t["state"] in ("running", "waiting")]
 
     def set_session(self, task_id, session_id):
         self.tasks[task_id]["worker"]["session_id"] = session_id
 
     def finish(self, task_id, outcome, text):
+        if self.tasks[task_id]["state"] == "closed":
+            raise Conflict("409")
         asks = self.tasks[task_id]["worker"]["asks"]
         if outcome == "done" and any(a["state"] != "resumed" for a in asks):
             raise Conflict("409")
@@ -269,6 +273,51 @@ def test_question_answer_resume_commit(config, inbox, launched, monkeypatch):
     assert "b.txt" not in sh("git", "ls-tree", "--name-only", "main", cwd=repo)
     assert f"worker/{i}" in inbox.tasks[i]["summary"]
     assert cli.run(config, inbox, i) == "not running"
+
+
+def test_a_task_taken_back_stops_and_leaves_no_commit(config, inbox, launched, monkeypatch):
+    stopped = []
+
+    async def long(config, project, inbox, task, resume):
+        (config.worktree(task["id"]) / "b.txt").write_text("途中\n")
+        inbox.tasks[task["id"]]["state"] = "closed"
+        try:
+            await asyncio.sleep(30)
+        finally:
+            stopped.append(True)
+
+    monkeypatch.setattr(session, "run", long)
+    monkeypatch.setattr(cli, "LOOK_SECONDS", 0.01)
+    i = cli.dispatch(config, inbox, "P", "x")[0]
+    assert cli.run(config, inbox, i) == "taken back"
+    assert stopped == [True] and inbox.tasks[i]["state"] == "closed"
+    repo = config.projects["P"].repo
+    assert "b.txt" not in sh("git", "ls-tree", "--name-only", f"worker/{i}", cwd=repo)
+    assert (config.worktree(i) / "b.txt").exists()  # what was written stays in its folder
+
+
+def test_a_task_taken_back_just_before_its_end(config, inbox, launched, monkeypatch):
+    def end(config, inbox, task):
+        inbox.tasks[task["id"]]["state"] = "closed"
+        return session.Outcome("done", "できた")
+
+    fake_session(monkeypatch, end)
+    i = cli.dispatch(config, inbox, "P", "x")[0]
+    assert cli.run(config, inbox, i) == "taken back"
+    assert inbox.tasks[i]["state"] == "closed"
+
+
+def test_a_task_goes_on_while_the_inbox_is_away(config, inbox, launched, monkeypatch):
+    async def work(config, project, inbox, task, resume):
+        inbox.down = True
+        await asyncio.sleep(0.1)
+        inbox.down = False
+        return session.Outcome("done", "できた")
+
+    monkeypatch.setattr(session, "run", work)
+    monkeypatch.setattr(cli, "LOOK_SECONDS", 0.01)
+    i = cli.dispatch(config, inbox, "P", "x")[0]
+    assert cli.run(config, inbox, i) == "done"
 
 
 def test_tick_waits_for_every_ask_and_for_the_worker_to_leave(config, inbox, launched):

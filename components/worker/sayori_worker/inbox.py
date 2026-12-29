@@ -3,6 +3,7 @@
 import asyncio
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import Any
@@ -39,9 +40,11 @@ async def stored[T](call: Callable[[], T]) -> T:
     return call()
 
 
-class Inbox:
+class _Client:
+    PREFIX = ""
+
     def __init__(self, url: str, token: str) -> None:
-        self._base = url + "/internal/worker"
+        self._base = url + self.PREFIX
         self._token = token
         # No proxy: the inbox is on this host.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -65,9 +68,16 @@ class Inbox:
         except (OSError, ValueError) as exc:
             raise InboxError(f"{method} {type(exc).__name__}") from None
 
-    def create_task(self, text: str, project: str, key: str | None = None) -> dict[str, Any]:
-        body = {"text": text, "project": project}
-        return self._call("POST", "/tasks", body if key is None else body | {"dedupe_key": key})
+
+class Inbox(_Client):
+    PREFIX = "/internal/worker"
+
+    def create_task(
+        self, text: str, project: str, key: str | None = None, after: int | None = None
+    ) -> dict[str, Any]:
+        """`after`: a task that ended, whose change this one starts from."""
+        body = {"text": text, "project": project, "dedupe_key": key, "after_task_id": after}
+        return self._call("POST", "/tasks", {k: v for k, v in body.items() if v is not None})
 
     def active_tasks(self) -> list[dict[str, Any]]:
         return self.tasks("active")
@@ -132,3 +142,48 @@ class Inbox:
 
     def resumed(self, ask_id: int) -> bool:
         return bool(self._call("POST", f"/asks/{ask_id}/resumed")["first"])
+
+
+class TalkInbox(_Client):
+    """The talk with the owner (`/internal/talk/*`)."""
+
+    PREFIX = "/internal/talk"
+
+    def take(self, wait: float) -> dict[str, Any] | None:
+        """What the owner wrote and nobody answered, waiting for it for a while."""
+        return self._call("POST", "/take", {"wait": wait})["turn"]
+
+    def handover(self) -> dict[str, Any]:
+        return self._call("GET", "/handover")
+
+    def start_session(self, model: str, handover: str, why: str) -> int:
+        body = {"model": model, "handover": handover, "why": why}
+        return self._call("POST", "/sessions", body)["id"]
+
+    def live(self, text: str) -> None:
+        self._call("PUT", "/live", {"text": text})
+
+    def finish(self, session_id: int, sdk_id: str, model: str, context: int, text: str) -> None:
+        body = {"session_id": session_id, "sdk_id": sdk_id, "model": model, "context": context}
+        self._call("POST", "/finish", body | {"text": text})
+
+    def cut(self) -> None:
+        self._call("POST", "/cut")
+
+    def decide(self, text: str, quote: str) -> None:
+        self._call("POST", "/decisions", {"text": text, "quote": quote})
+
+    def search(self, word: str) -> list[dict[str, Any]]:
+        return self._call("GET", "/search?" + urllib.parse.urlencode({"word": word[:100]}))
+
+    def done(self, text: str, key: str, result: str, action: dict[str, Any]) -> int:
+        """Keep what was done with a task, so that the owner can undo it."""
+        body = {"text": text, "key": key, "result": result, "actions": [action]}
+        return self._call("POST", "/done", body)["id"]
+
+    def limits(self, windows: dict[str, dict[str, float]]) -> None:
+        self._call("PUT", "/limits", windows)
+
+    def request(self, text: str, key: str) -> int:
+        """Hand it to the ask field of the inbox."""
+        return self._call("POST", "/requests", {"text": text, "key": key})["id"]
