@@ -516,9 +516,59 @@ def test_a_task_ordered_on_the_screen_starts_once(client, projects):
     assert client.post(f"/internal/worker/tasks/{t}/start").json() == {"first": True}
     assert client.post(f"/internal/worker/tasks/{t}/start").json() == {"first": False}
     assert state(client, t) == "running"
-    assert client.post(f"/api/worker/tasks/{t}/cancel").status_code == 409
     finish(client, t)
+    assert client.post(f"/api/worker/tasks/{t}/cancel").status_code == 409
     assert client.post(f"/internal/worker/tasks/{t}/start").status_code == 409
+
+
+def cancel(client, t, expect=200):
+    r = client.post(f"/api/worker/tasks/{t}/cancel")
+    assert r.status_code == expect, r.text
+
+
+def test_a_task_that_goes_on_can_be_taken_back(client):
+    t = task(client)
+    done, left = push(client, t, "toolu_1"), None
+    answer(client, done, {"allow": True})
+    resume(client, done)
+    left = ask(client, t, "toolu_2")
+    cancel(client, t)
+    assert [state(client, i) for i in (t, done, left)] == ["closed", "resumed", "closed"]
+    assert client.get("/internal/worker/tasks").json() == []  # so the worker sees it and stops
+    assert client.get("/internal/worker/asks").json() == []
+    answer(client, left, ANSWERS)
+    assert state(client, t) == "closed"
+    finish(client, t, expect=409)
+    cancel(client, t, expect=409)
+    assert client.post(f"/api/items/{t}/archive").status_code == 200
+
+
+def test_a_check_goes_with_the_task_taken_back(client):
+    t = task(client)
+    check = {"task_id": t, "tool_use_id": "c", "after_minutes": 10, "what": "a", "done_when": "b"}
+    assert client.post("/internal/worker/checks", json=check).status_code == 201
+    cancel(client, t)
+    assert client.get("/internal/worker/checks/due").json() == []
+    assert client.post(f"/api/items/{t}/archive").status_code == 200
+
+
+@pytest.mark.parametrize(("allow", "expect"), [(True, 409), (False, 200)])
+def test_what_goes_to_github_is_not_taken_back(client, allow, expect):
+    t = task(client)
+    i = ask(client, t, tool="publish", input={"title": "題", "body": "本文", "files": "a"})
+    answer(client, i, {"allow": allow})
+    cancel(client, t, expect)
+
+
+def test_the_talk_role_goes_on_from_a_task_that_ended(client):
+    first = task(client)
+    body = {"text": "ここも直して", "project": "SAYORI", "after_task_id": first}
+    assert client.post("/internal/worker/tasks", json=body).status_code == 409
+    finish(client, first)
+    other = body | {"project": "B"}
+    assert client.post("/internal/worker/tasks", json=other).status_code == 422
+    second = client.post("/internal/worker/tasks", json=body).json()
+    assert (second["state"], second["worker"]["after"]["id"]) == ("running", first)
 
 
 def test_an_order_can_be_taken_back_before_it_starts(client, projects):

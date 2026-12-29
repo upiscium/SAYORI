@@ -9,7 +9,7 @@ import pytest
 from conftest import INTERNAL
 from fastapi.testclient import TestClient
 
-from sayori_inbox import api, auth, hosts_api, service, worker_api
+from sayori_inbox import api, auth, hosts_api, service, talk_api, worker_api
 from sayori_inbox.app import create_app
 from sayori_inbox.db import SCHEMA
 
@@ -692,6 +692,8 @@ def test_readme_lists_routes(db_path):
             *api.muse.routes,
             *worker_api.browser.routes,
             *worker_api.internal.routes,
+            *talk_api.browser.routes,
+            *talk_api.internal.routes,
             *hosts_api.browser.routes,
             *hosts_api.internal.routes,
             *hosts_api.host.routes,

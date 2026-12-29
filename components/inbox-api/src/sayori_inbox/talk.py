@@ -1,0 +1,344 @@
+"""The talk with the owner (docs/talk/DESIGN.md): what was said, what was decided, and the Claude
+sessions behind it.
+
+Messages the owner wrote wait as `queued`. The talk role takes all that wait as one turn
+(`working`), and ends it with an answer (`done`) or without one (`cut`). A turn that was cut is
+never run again by itself: it may have started a worker already.
+"""
+
+import sqlite3
+import threading
+from contextlib import closing
+from typing import Any
+
+from .db import transaction
+from .queries import _connect
+from .service import Conflict, Invalid, NotFound
+from .worker import ACTIVE_TASK_STATES, OPEN_ASK_STATES, _marks, going_out
+
+HERE_SECONDS = 60  # the talk role is heard every few seconds, also while it answers
+# What waited this long is not done by itself: the owner may have asked for it elsewhere since.
+STALE_SECONDS = 10 * 60
+MAX_STARTS = 10  # what one turn can start (the talk role keeps to it)
+RECENT = 6  # messages a new session gets word for word
+DECISIONS = 20
+OPEN_ITEMS = 30
+FOUND = 10
+
+
+class Hub:
+    """What is kept in memory only: a restart loses nothing that matters.
+
+    The talk role waits here and not at the database, so that waiting costs no reads.
+    """
+
+    def __init__(self, now: float) -> None:
+        self._changed = threading.Condition()
+        self._ringing = True  # after a start, something may wait already
+        self._caller = 0
+        self.live = ""  # the answer as far as it is written
+        self.seen = now  # as if it had been here: a restart of the inbox is no news
+
+    def ring(self) -> None:
+        with self._changed:
+            self._ringing = True
+            self._changed.notify_all()
+
+    def leave(self) -> int:
+        """Whoever waits goes away with nothing: a talk role that died may still seem to wait,
+        and what it took would have no answer."""
+        with self._changed:
+            self._caller += 1
+            self._changed.notify_all()
+            return self._caller
+
+    def wait(self, seconds: float) -> bool:
+        """Only the newest caller hears that something came."""
+        with self._changed:
+            me = self.leave()
+            self._changed.wait_for(lambda: self._ringing or self._caller != me, seconds)
+            if self._caller != me or not self._ringing:
+                return False
+            self._ringing = False
+            return True
+
+    def here(self, now: float) -> bool:
+        return now - self.seen <= HERE_SECONDS
+
+
+def _session(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM talk_sessions WHERE ended_why IS NULL ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+
+def _working(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM talk_messages WHERE state = 'working' ORDER BY id"
+    ).fetchall()
+
+
+def post(path: str, now: float, key: str, text: str, model: str | None) -> tuple[int, bool]:
+    """Return (id, created). The screen sends again with the same key when no answer came."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT id FROM talk_messages WHERE key = ?", (key,)).fetchone()
+        if row is not None:
+            return row["id"], False
+        cur = conn.execute(
+            "INSERT INTO talk_messages (key, role, text, state, model, created_at)"
+            " VALUES (?, 'human', ?, 'queued', ?, ?)",
+            (key, text, model, now),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid, True
+
+
+def take(path: str, now: float) -> dict[str, Any] | None:
+    """All that waits, as one turn. None when nothing waits.
+
+    There is one talk role, and it asks only when it has no turn: one that goes on now was left
+    by a role that died, and must be cut first.
+    """
+    with transaction(path) as conn:
+        if _working(conn):
+            raise Conflict("a turn goes on")
+        conn.execute(
+            "UPDATE talk_messages SET state = 'cut' WHERE state = 'queued' AND created_at < ?",
+            (now - STALE_SECONDS,),
+        )
+        rows = conn.execute(
+            "SELECT id, text, model FROM talk_messages WHERE state = 'queued' ORDER BY id"
+        ).fetchall()
+        if not rows:
+            return None
+        conn.execute(
+            "UPDATE talk_messages SET state = 'working', turn = ? WHERE state = 'queued'",
+            (rows[0]["id"],),
+        )
+        session = _session(conn)
+        return {
+            "messages": [dict(r) for r in rows],
+            "session": None
+            if session is None
+            else {k: session[k] for k in ("id", "sdk_id", "model", "context")}
+            | {"idle_seconds": max(0.0, now - session["last_at"])},
+        }
+
+
+def withdraw(path: str, message_id: int) -> None:
+    """The owner takes back what nobody has read yet, to ask for it elsewhere."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT state FROM talk_messages WHERE id = ?", (message_id,)).fetchone()
+        if row is None:
+            raise NotFound(message_id)
+        if row["state"] != "queued":
+            raise Conflict(f"invalid transition from {row['state']}")
+        conn.execute("UPDATE talk_messages SET state = 'withdrawn' WHERE id = ?", (message_id,))
+
+
+def start_session(path: str, now: float, model: str, handover: str, why: str) -> int:
+    """`why`: what ended the session before, if there was one."""
+    with transaction(path) as conn:
+        conn.execute("UPDATE talk_sessions SET ended_why = ? WHERE ended_why IS NULL", (why,))
+        cur = conn.execute(
+            "INSERT INTO talk_sessions (model, handover, started_at, last_at) VALUES (?, ?, ?, ?)",
+            (model, handover, now, now),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+
+def finish(
+    path: str, now: float, session_id: int, sdk_id: str, model: str, context: int, text: str
+) -> int:
+    """The turn is answered. Returns the id of the answer."""
+    with transaction(path) as conn:
+        session = _session(conn)
+        working = _working(conn)
+        if session is None or session["id"] != session_id or not working:
+            raise Conflict("no such turn")
+        conn.execute(
+            "UPDATE talk_messages SET state = 'done', session_id = ? WHERE state = 'working'",
+            (session_id,),
+        )
+        cur = conn.execute(
+            "INSERT INTO talk_messages (role, text, state, model, turn, session_id, created_at)"
+            " VALUES ('claude', ?, 'done', ?, ?, ?, ?)",
+            (text, model, working[0]["turn"], session_id, now),
+        )
+        conn.execute(
+            "UPDATE talk_sessions SET sdk_id = ?, model = ?, context = ?, last_at = ? WHERE id = ?",
+            (sdk_id, model, context, now, session_id),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+
+def cut(path: str, now: float, text: str = "") -> int:
+    """The turn ended with no whole answer. `text` is what was written of it.
+
+    The session ends with it: one that fails once may fail each time. Returns how many messages
+    were cut off.
+    """
+    with transaction(path) as conn:
+        working = _working(conn)
+        conn.execute("UPDATE talk_messages SET state = 'cut' WHERE state = 'working'")
+        if working:
+            conn.execute("UPDATE talk_sessions SET ended_why = 'cut' WHERE ended_why IS NULL")
+            if text:
+                conn.execute(
+                    "INSERT INTO talk_messages (role, text, state, turn, created_at)"
+                    " VALUES ('claude', ?, 'cut', ?, ?)",
+                    (text, working[0]["turn"], now),
+                )
+        return len(working)
+
+
+def decide(path: str, now: float, text: str, quote: str) -> int:
+    """Keep a decision, with the owner's own words from this very turn: a model, or a text it
+    read, cannot make one up."""
+    with transaction(path) as conn:
+        said = next((m for m in _working(conn) if quote in m["text"]), None)
+        if said is None:
+            raise Invalid("the quote is not in what the owner said now")
+        row = conn.execute(
+            "SELECT id FROM talk_decisions WHERE message_id = ? AND text = ?", (said["id"], text)
+        ).fetchone()
+        if row is not None:
+            return row["id"]
+        cur = conn.execute(
+            "INSERT INTO talk_decisions (message_id, text, quote, created_at) VALUES (?, ?, ?, ?)",
+            (said["id"], text, quote, now),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+
+def drop_decision(path: str, now: float, decision_id: int) -> None:
+    """The owner takes it back. It stays in the record, and goes to no session any more."""
+    with transaction(path) as conn:
+        n = conn.execute(
+            "UPDATE talk_decisions SET dropped_at = coalesce(dropped_at, ?) WHERE id = ?",
+            (now, decision_id),
+        ).rowcount
+        if n == 0:
+            raise NotFound(decision_id)
+
+
+def _undo(conn: sqlite3.Connection, item: sqlite3.Row, done: bool) -> str | None:
+    """Where the screen sends the one press that takes it back. None: there is nothing to."""
+    if item["kind"] == "worker_task":
+        stops = item["state"] in ("requested", *ACTIVE_TASK_STATES)
+        if stops and not going_out(conn, item["id"]):
+            return f"/api/worker/tasks/{item['id']}/cancel"
+    elif item["state"] == "done" and done:
+        return f"/api/items/{item['id']}/undo"
+    elif item["state"] == "awaiting_go":
+        return f"/api/items/{item['id']}/close"
+    return None
+
+
+def _did(conn: sqlite3.Connection, message_id: int) -> list[dict[str, Any]]:
+    """What the turn that began with this message started. The key of each item says so."""
+    numbers = range(1, MAX_STARTS + 1)
+    keys = [f"{kind}:talk-{message_id}-{n}" for n in numbers for kind in ("worker", "talk")]
+    rows = conn.execute(
+        "SELECT id, kind, state, title FROM items"
+        f" WHERE dedupe_key IN ({_marks(tuple(keys))}) ORDER BY id",  # noqa: S608
+        keys,
+    ).fetchall()
+    out = []
+    for item in rows:
+        actions = conn.execute(
+            "SELECT summary, state FROM request_actions WHERE item_id = ? ORDER BY seq",
+            (item["id"],),
+        ).fetchall()
+        done = any(a["state"] == "done" for a in actions)
+        what = [a["summary"] for a in actions]
+        out.append(dict(item) | {"what": what, "undo": _undo(conn, item, done)})
+    return out
+
+
+def page(path: str, limit: int, before: int | None = None) -> dict[str, Any]:
+    """The newest messages (or those before one), oldest first, with what was decided and what
+    was started in each, and what the workers ask."""
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            "SELECT id, role, text, state, model, turn, created_at FROM talk_messages"
+            " WHERE ? IS NULL OR id < ? ORDER BY id DESC LIMIT ?",
+            (before, before, limit + 1),
+        ).fetchall()
+        messages = [
+            dict(r) | {"decisions": [], "did": _did(conn, r["id"]) if r["turn"] == r["id"] else []}
+            for r in reversed(rows[:limit])
+        ]
+        if messages:
+            by_id = {m["id"]: m for m in messages}
+            for d in conn.execute(
+                "SELECT id, message_id, text, dropped_at FROM talk_decisions"
+                " WHERE message_id BETWEEN ? AND ? ORDER BY id",
+                (messages[0]["id"], messages[-1]["id"]),
+            ):
+                by_id[d["message_id"]]["decisions"].append(
+                    {"id": d["id"], "text": d["text"], "dropped": d["dropped_at"] is not None}
+                )
+        session = _session(conn)
+        asks = conn.execute(
+            "SELECT id, state, title, created_at FROM items WHERE kind = 'worker_ask'"
+            f" AND archived_at IS NULL AND state IN ({_marks(OPEN_ASK_STATES)}) ORDER BY id",  # noqa: S608
+            OPEN_ASK_STATES,
+        ).fetchall()
+        return {
+            "messages": messages,
+            "asks": [dict(r) for r in asks],
+            "more": len(rows) > limit,
+            "model": None if session is None else session["model"],
+        }
+
+
+def decisions(path: str) -> list[dict[str, Any]]:
+    """What the owner decided and did not take back, newest first."""
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            "SELECT id, text, quote, created_at FROM talk_decisions"
+            " WHERE dropped_at IS NULL ORDER BY id DESC LIMIT ?",
+            (DECISIONS,),
+        )
+        return [dict(r) for r in rows]
+
+
+def handover(path: str) -> dict[str, Any]:
+    """What a new session is told, as it is stored. The talk role words it."""
+    with closing(_connect(path)) as conn:
+        recent = conn.execute(
+            "SELECT role, text, state FROM talk_messages WHERE state IN ('done', 'cut')"
+            " ORDER BY id DESC LIMIT ?",
+            (RECENT,),
+        ).fetchall()
+        # Titles only: what is in them is asked for when it is needed.
+        states = (*OPEN_ASK_STATES, "requested", *ACTIVE_TASK_STATES)
+        items = conn.execute(
+            "SELECT id, kind, state, title FROM items WHERE archived_at IS NULL"
+            f" AND kind IN ('worker_ask', 'worker_task', 'request') AND state IN ({_marks(states)})"  # noqa: S608
+            " ORDER BY id DESC LIMIT ?",
+            (*states, OPEN_ITEMS),
+        ).fetchall()
+        return {
+            "recent": [dict(r) for r in reversed(recent)],
+            "open": [dict(r) for r in items],
+            "decisions": decisions(path),
+        }
+
+
+def search(path: str, word: str) -> list[dict[str, Any]]:
+    """The newest messages that hold the word, with what stands around it."""
+    pattern = "".join("\\" + c if c in "\\%_" else c for c in word)
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            "SELECT id, role, created_at,"
+            " substr(text, max(1, instr(lower(text), lower(?)) - 60), 240) AS text"
+            " FROM talk_messages WHERE state IN ('done', 'cut') AND text LIKE ? ESCAPE '\\'"
+            " ORDER BY id DESC LIMIT ?",
+            (word, f"%{pattern}%", FOUND),
+        )
+        return [dict(r) for r in rows]

@@ -161,13 +161,13 @@ uv run python -m sayori_inbox.passphrase
 
 作業役の作業（`worker_task`）と、作業役が止まった所の質問・承認（`worker_ask`）。設計は [`docs/worker/DESIGN.md`](../../docs/worker/DESIGN.md)。
 
-- `POST /internal/worker/tasks`：作業を作る（201）。`text`、`project`（プロジェクトの名前。フォルダのパスではない）、任意で `dedupe_key`（同じ値があれば 200 で、作らない）。
+- `POST /internal/worker/tasks`：作業を作る（201）。`text`、`project`（プロジェクトの名前。フォルダのパスではない）、任意で `dedupe_key`（同じ値があれば 200 で、作らない）と `after_task_id`（続きの元）。
 - `GET /internal/worker/tasks`：`state` は `active`（既定。`running`・`waiting`）・`requested`（画面から頼まれ、まだ始まっていない）・`done`・`failed`。結果は `worker.result`。
 - `PUT /internal/worker/projects`：頼めるプロジェクトの名前を入れ替える（`names`。100 個まで）。フォルダの場所は受け取らない。
 - `POST /internal/worker/tasks/{task_id}/active`：作業役が今動いた（`worker.active_at` に時刻だけを残す。`running` のときだけ）。
 - 作業の `progress`（一覧にも付く）：`preparing`（準備中）・`answer`（答えを待っている）・`check`（確認の時刻を待っている）・null。
 - `POST /internal/worker/tasks/{task_id}/start`：頼まれた作業を取る（`requested` → `running`）。`first` が true になるのは 1 回だけ。
-- `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、始まる前に取り消す（`closed`）。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
+- `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、取り消す（`closed`）。取り消すと、待っている質問と予約も閉じ、動いている作業役は数秒後に自分で止まる。「GitHub に出す」を許可した後は 409。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えか、これから行う確認が残っていれば 409。`failed` は、残りを `closed` にする。
 - `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
@@ -185,3 +185,27 @@ uv run python -m sayori_inbox.passphrase
 - 澪 の経路（`/muse/*`）と、項目を作る側の一覧（`/internal/items`）には出ない。
 - 項目の詳細と上の応答には `worker` が付く（作業は `project`・`session_id`・`asks`、質問は `task_id`・`tool`・`input`・`answer`・`answered_via` など）。
 - **前の版に戻すとき**：前の版は、この 2 種類を 澪 の一覧から除かない。作業役の項目が残っている間は、`SAYORI_MUSE_TOKEN` を外してから戻す。
+
+## 会話（`/api/talk/*` と `/internal/talk/*`）
+
+本人との会話の記録。設計は [`docs/talk/DESIGN.md`](../../docs/talk/DESIGN.md)。答えるのは会話役（`components/worker` の `talk`）で、この API は Claude を動かさない。会話役がいなければ、送った文は `queued` のまま残る。
+
+文の状態は、`queued`（待っている）→ `working`（返事中）→ `done`（済み）か `cut`（途中で切れた）。`cut` の文は、自動ではやり直さない。会話役が受け取るまでに 10 分を超えた文も `cut` にする（その間に、別の所から頼んでいるかもしれないため）。本人が取り下げた文は `withdrawn`。
+
+画面が使うもの：
+
+- `GET /api/talk`：文の一覧（古い順、`limit` は 50 件が既定で 200 件まで、`before` でそれより前）。文ごとに、どの回の文か（`turn`。その回の最初の文の番号）、その回に決めたこと（`decisions`）と、始めたこと（`did`）が付く。`did` の `undo` は、取り消すときに POST する先（取り消せなければ null）。`live` は書いている途中の返事、`here` は会話役が 60 秒以内に来たか（受信箱を起動した直後の 60 秒は true）、`model` は今のセッションのモデル。`asks` は、作業役の、まだ答えていない質問と許可。`limits` は、Claude の利用枠（`five_hour`・`seven_day`）の使った割合・戻る時刻・いつの値か。分からない、古い（5 時間の枠は 1 時間、週の枠は 24 時間）、戻る時刻を過ぎた枠は null。
+- `POST /api/talk/messages`：文を送る（`text` 20000 字まで、`key`、本人が選んだ時だけ `model`）。同じ `key` は 1 件（2 回目は 200）。
+- `POST /api/talk/messages/{message_id}/withdraw`：まだ誰も受け取っていない文を取り下げる（受け取った後は 409）。
+- `GET /api/talk/decisions`、`POST /api/talk/decisions/{decision_id}/drop`：決めたことの新しい 20 件と、取り消し。取り消しても記録には残り、次のセッションには渡らない。
+
+会話役が使うもの：
+
+- `POST /internal/talk/take`：待っている文を全部、1 回分として受け取る。`wait`（8 秒まで）の間に来なければ `{"turn": null}`。待っている間、DB は読まない。返事中の文が残っていれば 409（先に `cut` で閉じる）。渡すのは、いちばん新しい呼び出しだけ。
+- `GET /internal/talk/handover`、`POST /internal/talk/sessions`：新しいセッションに渡す材料と、セッションの始まりの記録。
+- `PUT /internal/talk/live`、`POST /internal/talk/finish`、`POST /internal/talk/cut`：途中の返事（メモリにだけ置く）、済み、途中で切れた。
+- `POST /internal/talk/decisions`：決めたことを残す。`quote` が、返事中の本人の文に、そのままの形で無ければ 422。
+- `GET /internal/talk/search`：会話の全文から言葉で探す（新しい 10 件）。
+- `POST /internal/talk/requests`：受信箱の「頼む」欄と同じ用件（予定・家計簿）を作る。同じ `key` は 1 件。
+- `POST /internal/talk/done`：会話役が自分で済ませたタスクの操作を、済んだ用件として残す（ほかの用件と同じに取り消せる）。同じ `key` は 1 件。
+- `PUT /internal/talk/limits`：Claude の返事に付いてきた、利用枠の値。1 回分をまるごと入れ替える（無い枠は、分からないになる）。
