@@ -1,33 +1,26 @@
-/* 飾りは最小限。文字の読みやすさを優先し、明るい配色と暗い配色の両方に対応する。 */
+/* 配色は TSUMGI の管理画面に合わせた、暗い画面だけ。文字の読みやすさを優先し、飾りは見出しだけにする。
+   押せる所は橙、あなたを待っているものは黄、失敗と消す操作は薄い赤、今いる場所の線は赤。
+   赤（--here）は文字には使わない（背景との明るさの比が 4.3 で、小さい文字には足りない）。 */
 :root {
-  --bg: #fbfaf8;
-  --surface: #ffffff;
-  --text: #1f1d1a;
-  --text-muted: #6b665e;
-  --border: #e4e0d8;
-  --accent: #2f5d8a;
-  --accent-text: #ffffff;
-  --attention: #9a5b00;
-  --danger: #a3312a;
-  --radius: 8px;
+  color-scheme: dark;
+  --bg: #04050c;
+  --surface: #12131f;
+  --text: #ece9f2;
+  --text-muted: #a09eb4;
+  --border: #2b2a3d;
+  --accent: #ff9a1f;
+  --accent-text: #0a0a10;
+  --attention: #ffe45c;
+  --attention-bg: #2e2006;
+  --danger: #ff4d5e;
+  --here: #e0203c;
+  --focus: #b6ff2a;
+  --radius: 0;
   --space: 16px;
   --measure: 42rem;
   --font: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
+  --font-heading: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Noto Serif CJK JP", "MS PMincho", serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #191817;
-    --surface: #22211f;
-    --text: #ebe8e2;
-    --text-muted: #a49e93;
-    --border: #38352f;
-    --accent: #8db7df;
-    --accent-text: #12202d;
-    --attention: #e0a84a;
-    --danger: #ee8a80;
-  }
 }
 
 * {
@@ -47,11 +40,22 @@ body {
   line-height: 1.75;
 }
 
+h1,
+h2 {
+  font-family: var(--font-heading);
+}
+
+h1 {
+  padding-left: 10px;
+  border-left: 4px solid var(--here);
+  text-shadow: 0 0 14px rgb(224 32 60 / 55%);
+}
+
 a {
   color: var(--accent);
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
