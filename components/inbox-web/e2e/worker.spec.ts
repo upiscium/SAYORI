@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { fetchItem, login, openItem, row, seedNotice, uniqueTitle, worker } from "./helpers";
+import { INBOX, fetchItem, login, openItem, row, seedNotice, uniqueTitle, worker, withoutTalk } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await login(page);
@@ -257,7 +257,8 @@ test("許可を求める操作は、Markdown として解釈しない", async ({
 
 test("頼む先を選んで、画面から作業を頼める", async ({ page, request }) => {
   await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
-  await page.goto("/");
+  await withoutTalk(page);
+  await page.goto(INBOX);
   const title = uniqueTitle("並びを新しい順にして");
   await page.getByLabel("頼む先").selectOption({ label: "作業：SAYORI" });
   await page.getByLabel("頼む", { exact: true }).fill(`${title}\n一覧だけ`);
@@ -268,13 +269,13 @@ test("頼む先を選んで、画面から作業を頼める", async ({ page, re
   const item = await fetchItem(page, id);
   expect([item.kind, item.state, item.body]).toEqual(["worker_task", "requested", `${title}\n一覧だけ`]);
 
-  await page.getByRole("button", { name: "頼むのをやめる" }).click();
+  await page.getByRole("button", { name: "作業を取り消す" }).click();
   await page.getByRole("button", { name: "始まる前に取り消す" }).click();
-  await expect(page.getByText("始まる前に取り消しました。")).toBeVisible();
+  await expect(page.getByText("取り消しました。").first()).toBeVisible();
   expect((await fetchItem(page, id)).state).toBe("closed");
 
   // 次の用件が作業にならないよう、頼む先は戻っている。
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(page.getByLabel("頼む先")).toHaveValue("");
 });
 
@@ -313,7 +314,7 @@ test("一覧を、作業だけに絞れる", async ({ page, request }) => {
   const notice = uniqueTitle("絞り込みの知らせ");
   await task(request, work);
   await seedNotice(request, notice, "本文");
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(row(page, notice)).toBeVisible();
   await page.getByLabel("作業だけ").check();
   await expect(row(page, work)).toBeVisible();
@@ -353,7 +354,7 @@ test("「作業」で、本人の番・途中のもの・終わったものに�
   await worker(request, "POST", `/tasks/${done}/finish`, { outcome: "done", text: "直しました" });
   await seedNotice(request, notice, "本文");
 
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(row(page, notice)).toBeVisible();
   const tab = page.getByRole("navigation", { name: "画面" }).getByRole("link", { name: /^作業/ });
   await expect(tab).toHaveAccessibleName(/待っているもの \d+ 件/);
@@ -379,27 +380,18 @@ test("「作業」で、本人の番・途中のもの・終わったものに�
   await expect(line("終わった", ended)).toHaveCount(0);
 });
 
-test("「作業」の下の欄から頼める。プロジェクトが 2 つ以上なら、選ぶまで送れない", async ({
-  page,
-  request,
-}) => {
-  await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
+test("動いている作業を、画面から止められる", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("途中で止める"));
+  await worker(request, "PUT", `/tasks/${t}/session`, { session_id: `s-${t}` });
+  await page.goto(`/?view=work&item=${t}`);
+  await page.getByRole("button", { name: "作業を取り消す" }).click();
+  await page.getByRole("button", { name: "途中で止める" }).click();
+  await expect(page.getByText("取り消しました。").first()).toBeVisible();
+  expect((await fetchItem(page, t)).state).toBe("closed");
+  // 「作業」には、文を書く欄を出さない。
   await page.goto("/?view=work");
-  const title = uniqueTitle("下の欄から頼む");
-  const send = page.getByRole("button", { name: "頼む", exact: true });
-  await expect(page.getByLabel("頼む先")).toHaveValue("SAYORI");
-  await page.getByLabel("頼む", { exact: true }).fill(title);
-  await expect(send).toBeInViewport();
-  await send.click();
-  await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
-  await expect(page).toHaveURL(/view=work&item=\d+$/);
-
-  await page.route("**/api/worker/projects", (r) => r.fulfill({ json: ["SAYORI", "別の"] }));
-  await page.goto("/?view=work");
-  await page.getByLabel("頼む", { exact: true }).fill("どこかで");
-  await expect(send).toBeDisabled();
-  await page.getByLabel("頼む先").selectOption("別の");
-  await expect(send).toBeEnabled();
+  await expect(page.getByRole("region", { name: "あなたの番", exact: true })).toBeVisible();
+  await expect(page.locator("textarea")).toHaveCount(0);
 });
 
 test("「作業」を読めないときは、作業が無いのと区別して出す", async ({ page }) => {

@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { deliverResult, login, uniqueTitle } from "./helpers";
+import { INBOX, deliverResult, login, uniqueTitle, withoutTalk } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
+  await withoutTalk(page);
   await login(page);
 });
 
@@ -61,7 +62,7 @@ test("消す用件は GO 待ちで止まり、GO で進む。閉じると何も�
   await page.reload();
   await expect(page.getByText("消しました。").first()).toBeVisible();
 
-  await page.goto("/");
+  await page.goto(INBOX);
   const second = await ask(page, uniqueTitle("土曜の予定も消して"));
   await deliverResult(request, second, "requested", "needs_go", "GO を出すと消します。", plan);
   await page.reload();

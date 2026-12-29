@@ -1,7 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { deliverResult, fetchItem, login, openItem, seedApproval, uniqueTitle, worker } from "./helpers";
+import { deliverResult, fetchItem, login, openItem, seedApproval, uniqueTitle, withoutTalk, worker } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
+  await withoutTalk(page);
   await login(page);
 });
 

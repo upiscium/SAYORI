@@ -1,0 +1,456 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  api,
+  newKey,
+  type Limit,
+  type TalkDid,
+  type TalkMessage,
+  type TalkPage,
+} from "@/lib/api";
+import { formatNear, fromSeconds, stateLabelOf } from "@/lib/labels";
+import { ConfirmButton } from "./ConfirmButton";
+import { Prose } from "./Prose";
+import { SendForm, SendText } from "./SendForm";
+import { Message, Thread } from "./Thread";
+import { AskCard } from "./WorkerPanel";
+import styles from "./inbox.module.css";
+
+const TEXT_MAX = 20_000;
+/** 返事を待っている間と、そうでない間の、読み直す間隔。 */
+const BUSY_MS = 1_000;
+const IDLE_MS = 15_000;
+
+const MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" } as const;
+type Model = keyof typeof MODELS;
+
+export interface TalkState {
+  page: TalkPage | null;
+  failed: boolean;
+  reload: () => Promise<void>;
+}
+
+const isBusy = (page: TalkPage | null) =>
+  page?.messages.some((m) => m.state === "queued" || m.state === "working") ?? false;
+
+/** 会話の今の様子。ほかの画面では、会話役がいるかを知るためだけに、1 つ分を読む。 */
+export function useTalk(open: boolean): TalkState {
+  const [page, setPage] = useState<TalkPage | null>(null);
+  const [failed, setFailed] = useState(false);
+  const newest = useRef(0);
+  const misses = useRef(0);
+  const reload = useCallback(async () => {
+    const mine = ++newest.current;
+    try {
+      const next = await api<TalkPage>(open ? "/talk" : "/talk?limit=1");
+      if (mine !== newest.current) return; // 後から出した読み直しが、先に届いている。
+      misses.current = 0;
+      setPage(next);
+      setFailed(false);
+    } catch {
+      misses.current += 1;
+      if (misses.current >= 2) setFailed(true); // 1 回だけの失敗では、騒がない。
+    }
+  }, [open]);
+  const busy = open && isBusy(page);
+  useEffect(() => {
+    const first = setTimeout(reload, 0);
+    // 見ていない間は読まない（受信箱の DB を、むだに読ませない）。
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) void reload();
+      },
+      busy ? BUSY_MS : IDLE_MS,
+    );
+    const onShow = () => {
+      if (!document.hidden) void reload();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [reload, busy]);
+  return { page, failed, reload };
+}
+
+/** 会話役が止まっているか。読めない時も、頼む所が無くならないように、止まっているとみなす。 */
+export const isAway = ({ page, failed }: TalkState) => failed || page?.here === false;
+
+/** 本人の文と、その返事を、1 回分ずつまとめる。返事の途中で届いた文は、次の回になる。 */
+function turnsOf(messages: TalkMessage[]): TalkMessage[][] {
+  const turns = new Map<number, TalkMessage[]>();
+  for (const m of messages) {
+    const turn = m.turn ?? m.id;
+    turns.set(turn, [...(turns.get(turn) ?? []), m]);
+  }
+  return [...turns.entries()].sort(([a], [b]) => a - b).map(([, turn]) => turn);
+}
+
+interface Props {
+  talk: TalkState;
+  /** 書きかけの文。項目を開いて戻っても残るよう、外で持つ。 */
+  text: string;
+  onText: (text: string) => void;
+  itemHref: (id: number) => string;
+  inboxHref: string;
+  /** 質問に答えるなど、受信箱の項目が変わったとき。 */
+  onChanged: () => void;
+}
+
+/** 「話す」：本人が文を書く、ふだんの入口（docs/talk/DESIGN.md）。 */
+export function Talk({ talk, text, onText, itemHref, inboxHref, onChanged }: Props) {
+  const router = useRouter();
+  const { page, failed, reload } = talk;
+  const away = isAway(talk);
+  const [older, setOlder] = useState<TalkMessage[]>([]);
+  const [moreOlder, setMoreOlder] = useState<boolean | null>(null);
+  const [chosen, setChosen] = useState<Model | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // 送り直しても 1 件になるよう、書いた文ごとに 1 つ持つ。
+  const [key, setKey] = useState(newKey);
+  const end = useRef<HTMLDivElement>(null);
+
+  const messages = page?.messages ?? [];
+  const known = new Set(messages.map((m) => m.id));
+  const all = [...older.filter((m) => !known.has(m.id)), ...messages];
+  const turns = turnsOf(all);
+  const last = messages.at(-1)?.id;
+  const answering = messages.some((m) => m.state === "working");
+
+  // 開いた時と、新しい文が増えた時に、いちばん下を見せる。
+  useEffect(() => {
+    if (last !== undefined) end.current?.scrollIntoView({ block: "end" });
+  }, [last, answering]);
+
+  const act = async (run: () => Promise<unknown>, whenFailed: string, whenPassed = whenFailed) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await run();
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) router.replace("/login");
+      else setError(e instanceof ApiError && e.status === 409 ? whenPassed : whenFailed);
+      return false;
+    } finally {
+      setBusy(false);
+      await reload();
+    }
+  };
+
+  const post = (body: string, withKey: string) =>
+    act(
+      () =>
+        api("/talk/messages", {
+          method: "POST",
+          json: { text: body, key: withKey, ...(chosen && { model: chosen }) },
+        }),
+      "送れたか分かりません。もう一度送ってください（同じ文は、2 つになりません）。",
+    );
+  const ready = !busy && !away && page !== null && text.trim() !== "";
+  const send = async () => {
+    if (!(await post(text.trim(), key))) return;
+    onText("");
+    setKey(newKey());
+    setChosen(null); // この後は、会話の側が覚えている。
+  };
+  const showOlder = () =>
+    act(async () => {
+      const next = await api<TalkPage>(`/talk?before=${all[0].id}`);
+      setOlder((now) => [...next.messages, ...now]);
+      setMoreOlder(next.more);
+    }, "前のやりとりを読み込めませんでした。");
+
+  const model = chosen ?? page?.model ?? "sonnet";
+  return (
+    <section className={styles.talk} aria-label="話す">
+      <div className={styles.talkBody}>
+        {page === null && (
+          <p className={styles.placeholder}>{failed ? "会話を読み込めませんでした。" : "読み込み中"}</p>
+        )}
+        {page !== null && all.length === 0 && (
+          <p className={styles.placeholder}>
+            予定、タスク、家計簿、作業の依頼、相談を、ここに書けます。どこに頼むかは、選ばなくて大丈夫です。
+          </p>
+        )}
+        {(moreOlder ?? page?.more) && (
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={busy}
+            onClick={() => void showOlder()}
+          >
+            前のやりとりを見る
+          </button>
+        )}
+        <Thread>
+          {turns.map((turn) => (
+            <Turn
+              key={turn[0].turn ?? turn[0].id}
+              turn={turn}
+              live={page?.live ?? ""}
+              away={away}
+              busy={busy}
+              itemHref={itemHref}
+              act={act}
+              onAgain={(again) => void post(again, newKey())}
+            />
+          ))}
+          {page?.asks.map((ask) => (
+            <AskCard
+              key={ask.id}
+              ask={ask}
+              onChanged={() => {
+                void reload();
+                onChanged();
+              }}
+            />
+          ))}
+        </Thread>
+        <div ref={end} className={styles.talkEnd} />
+      </div>
+
+      <SendForm className={`${styles.ask} ${styles.askBelow}`} ready={ready} onSend={() => void send()}>
+        {error && (
+          <p className={styles.error} role="alert">
+            {error}
+          </p>
+        )}
+        {away && (
+          <p className={styles.error} role="status">
+            {failed ? "会話の様子を読めません。" : "会話役が止まっています。"}今は、<a href={inboxHref}>受信箱の「頼む」</a>から頼めます。
+          </p>
+        )}
+        <label htmlFor="talk" className={styles.hidden}>
+          話す
+        </label>
+        <span className={styles.askLine}>
+          <SendText
+            id="talk"
+            value={text}
+            maxLength={TEXT_MAX}
+            onChange={(event) => {
+              onText(event.target.value);
+              setKey(newKey()); // 直した文は、別の文として送る。
+            }}
+            placeholder="例：牛乳を買うって覚えといて"
+          />
+          <button
+            type="button"
+            className={styles.button}
+            data-tone="primary"
+            data-size="small"
+            disabled={!ready}
+            onClick={() => void send()}
+          >
+            送る
+          </button>
+        </span>
+        <span className={styles.talkMeta}>
+          <label>
+            <span className={styles.hidden}>モデル</span>
+            <select value={model} onChange={(event) => setChosen(event.target.value as Model)}>
+              {Object.entries(MODELS).map(([value, name]) => (
+                <option key={value} value={value}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {page && <Limits limits={page.limits} />}
+        </span>
+      </SendForm>
+    </section>
+  );
+}
+
+/** Claude の利用枠の残り。いつの値かを必ず付け、分からないものは「不明」と出す。 */
+function Limits({ limits }: { limits: TalkPage["limits"] }) {
+  const { five_hour, seven_day } = limits;
+  const seen = [five_hour, seven_day].filter((l) => l !== null).map((l) => l.seen_at);
+  const left = (limit: Limit | null) =>
+    limit === null
+      ? "不明"
+      : `残り ${Math.max(0, Math.floor((1 - limit.used) * 100))}%（${formatNear(limit.resets_at)} に戻る）`;
+  return (
+    <span>
+      利用枠 5 時間：{left(five_hour)}・週：{left(seven_day)}
+      {seen.length > 0 && `　${formatNear(Math.min(...seen))} 時点`}
+    </span>
+  );
+}
+
+function Turn({
+  turn,
+  live,
+  away,
+  busy,
+  itemHref,
+  act,
+  onAgain,
+}: {
+  turn: TalkMessage[];
+  live: string;
+  away: boolean;
+  busy: boolean;
+  itemHref: (id: number) => string;
+  act: (run: () => Promise<unknown>, failed: string, passed?: string) => Promise<boolean>;
+  onAgain: (text: string) => void;
+}) {
+  const said = turn.filter((m) => m.role === "human");
+  const answers = turn.filter((m) => m.role === "claude");
+  const did = turn.flatMap((m) => m.did);
+  const decisions = turn.flatMap((m) => m.decisions);
+  const working = said.some((m) => m.state === "working");
+  const cut = said.some((m) => m.state === "cut");
+  return (
+    <>
+      {said.map((m) => (
+        <Message key={m.id} from="あなた" at={fromSeconds(m.created_at)}>
+          <p className={styles.draftText} data-gone={m.state === "withdrawn" || undefined}>
+            {m.text}
+          </p>
+          {m.state === "withdrawn" && <p className={styles.meta}>取り下げました。</p>}
+          {m.state === "queued" && (
+            <p className={styles.meta}>
+              {away ? "会話役が戻るのを待っています。" : "読まれるのを待っています。"}
+              <button
+                type="button"
+                className={styles.linkButton}
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    () => api(`/talk/messages/${m.id}/withdraw`, { method: "POST" }),
+                    "取り下げられませんでした。",
+                    "もう読まれているので、取り下げられません。",
+                  )
+                }
+              >
+                取り下げる
+              </button>
+            </p>
+          )}
+        </Message>
+      ))}
+      {answers.map((m) => (
+        <Message key={m.id} from="SAYORI" at={fromSeconds(m.created_at)}>
+          <Prose label="返事" breaks>
+            {m.text}
+          </Prose>
+        </Message>
+      ))}
+      {working && (
+        <Message from="SAYORI">
+          {live && (
+            <Prose label="書いている途中の返事" breaks>
+              {live}
+            </Prose>
+          )}
+          <p className={styles.waiting} role="status">
+            {live ? "続きを書いています。" : "考えています。"}
+          </p>
+        </Message>
+      )}
+      {(did.length > 0 || decisions.length > 0) && (
+        <li className={styles.did}>
+          <ul aria-label="したこと">
+            {did.map((one) => (
+              <Did key={one.id} did={one} href={itemHref(one.id)} busy={busy} act={act} />
+            ))}
+            {decisions.map((d) => (
+              <li key={`d${d.id}`} data-gone={d.dropped || undefined}>
+                <span>決めたこと：{d.text}</span>
+                {d.dropped ? (
+                  <span className={styles.badge}>取り消した</span>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.linkButton}
+                    aria-label={`取り消す：${d.text}`}
+                    disabled={busy}
+                    onClick={() =>
+                      void act(
+                        () => api(`/talk/decisions/${d.id}/drop`, { method: "POST" }),
+                        "取り消せませんでした。もう一度試してください。",
+                      )
+                    }
+                  >
+                    取り消す
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </li>
+      )}
+      {cut && (
+        <li className={styles.did}>
+          <p className={styles.error}>
+            途中で切れました。自動ではやり直しません。
+            {did.length > 0 && "上の「したこと」は、もう始まっています。"}
+          </p>
+          <ConfirmButton
+            label="もう一度送る"
+            confirmLabel="同じ文を、もう一度送る"
+            tone="plain"
+            size="small"
+            disabled={busy || away}
+            onConfirm={() => onAgain(said.map((m) => m.text).join("\n\n"))}
+          />
+        </li>
+      )}
+    </>
+  );
+}
+
+/** プログラムが記録した「したこと」の 1 つ。返事の文に何と書いてあっても、これが本当のこと。 */
+function Did({
+  did,
+  href,
+  busy,
+  act,
+}: {
+  did: TalkDid;
+  href: string;
+  busy: boolean;
+  act: (run: () => Promise<unknown>, failed: string, passed?: string) => Promise<boolean>;
+}) {
+  const waits = did.state === "needs_answer" || did.state === "awaiting_go";
+  const { undo } = did;
+  const confirm = did.kind === "worker_task" ? "作業を止める" : waits ? "依頼をやめる" : "元に戻す";
+  return (
+    <li>
+      <span>
+        <a href={href}>{did.what.join("、") || did.title}</a>
+      </span>
+      <span className={styles.badge} data-state={did.state}>
+        {did.kind === "worker_task" && did.state === "closed"
+          ? "取り消した"
+          : stateLabelOf({ ...did, source: "sayori" })}
+      </span>
+      {waits && <a href={href}>開いて答える</a>}
+      {undo && (
+        <ConfirmButton
+          label="取り消す"
+          confirmLabel={confirm}
+          tone="plain"
+          size="small"
+          disabled={busy}
+          onConfirm={() =>
+            void act(
+              () => api(undo.replace(/^\/api/, ""), { method: "POST" }),
+              "取り消せませんでした。もう一度試してください。",
+              "もう取り消せない状態です。開いて確かめてください。",
+            )
+          }
+        />
+      )}
+    </li>
+  );
+}

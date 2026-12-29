@@ -10,7 +10,8 @@ test("ログインしていないと、受信箱はログインの画面に移�
 
 test("ログインとログアウトができる", async ({ page }) => {
   await login(page);
-  await expect(page).toHaveURL(/\/$/);
+  await page.goto("/"); // ふだんの入口は「話す」
+  await expect(page.getByRole("region", { name: "話す" })).toBeVisible();
 
   await page.getByRole("button", { name: "ログアウト" }).click();
   await expect(page).toHaveURL(/\/login$/);

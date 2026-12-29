@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  INBOX,
   deliverRevision,
   editElsewhere,
   fetchItem,
@@ -18,7 +19,7 @@ test("一覧に件数と項目が出て、知らせは開くと既読になる",
   const title = uniqueTitle("朝のまとめ");
   const { id } = await seedNotice(request, title, "## 要対応\n\n- 日程の返事\n\n## 知っておくこと\n\n- CI が通った");
 
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible();
   await openItem(page, title);
 

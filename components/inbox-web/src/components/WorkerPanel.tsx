@@ -83,15 +83,48 @@ function Ask({ item, busy, act, href }: Props & InTask) {
   );
 }
 
-/** 作業のやりとりの中の、質問か許可の 1 件。中身は、その項目から読む。 */
+type AskSummary = NonNullable<NonNullable<Item["worker"]>["asks"]>[number];
+
+/** 会話の中に出す、答えていない質問か許可の 1 件。答え方は、作業のページと同じ。 */
+export function AskCard({ ask, onChanged }: { ask: AskSummary; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const act = async (run: () => Promise<Item>) => {
+    setBusy(true);
+    setError(false);
+    try {
+      await run();
+      return true;
+    } catch {
+      setError(true);
+      return false;
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+  return (
+    <>
+      <AskOfTask ask={ask} busy={busy} act={act} />
+      {error && (
+        <li className={styles.error} role="alert">
+          答えられませんでした。先に別の所で答えていないか、開いて確かめてください。
+        </li>
+      )}
+    </>
+  );
+}
+
+/** やりとりの中の、質問か許可の 1 件。中身は、その項目から読む。 */
 function AskOfTask({
   ask,
   task,
   busy,
   act,
 }: {
-  ask: NonNullable<NonNullable<Item["worker"]>["asks"]>[number];
-  task: Item;
+  ask: AskSummary;
+  /** 作業のページなら、その作業。答えた後に読み直す。 */
+  task?: Item;
   busy: boolean;
   act: Props["act"];
 }) {
@@ -132,7 +165,9 @@ function AskOfTask({
       href={itemHref(ask.id)}
       act={(run, done) =>
         act(async () => {
-          setItem(await run());
+          const next = await run();
+          setItem(next);
+          if (task === undefined) return next;
           try {
             return await api<Item>(`/items/${task.id}`);
           } catch {
@@ -294,25 +329,9 @@ function Task({ item, busy, act }: Props) {
         )}
       </Thread>
       {item.state === "requested" && (
-        <>
-          <p className={styles.waiting}>受け付けました。1〜2 分で始まります。</p>
-          <div className={styles.actions}>
-            <ConfirmButton
-              label="頼むのをやめる"
-              confirmLabel="始まる前に取り消す"
-              tone="danger"
-              disabled={busy}
-              onConfirm={() =>
-                act(async () => {
-                  await api(`/worker/tasks/${item.id}/cancel`, { method: "POST" });
-                  return api<Item>(`/items/${item.id}`);
-                }, "取り消しました。")
-              }
-            />
-          </div>
-        </>
+        <p className={styles.waiting}>受け付けました。1〜2 分で始まります。</p>
       )}
-      {item.state === "closed" && <p className={styles.waiting}>始まる前に取り消しました。</p>}
+      {item.state === "closed" && <p className={styles.waiting}>取り消しました。</p>}
       {item.state === "running" && (
         <p className={styles.waiting}>
           {item.worker?.progress === "preparing"
@@ -329,6 +348,23 @@ function Task({ item, busy, act }: Props) {
               ? `${formatTime(next.due_at)} に続きを確かめます。`
               : "答えがそろいました。作業役が続きを始めるのを待っています（1〜2 分）。"}
         </p>
+      )}
+      {(item.state === "requested" || item.state === "running" || item.state === "waiting") && (
+        <div className={styles.actions}>
+          <ConfirmButton
+            label="作業を取り消す"
+            confirmLabel={item.state === "requested" ? "始まる前に取り消す" : "途中で止める"}
+            tone="danger"
+            size="small"
+            disabled={busy}
+            onConfirm={() =>
+              act(async () => {
+                await api(`/worker/tasks/${item.id}/cancel`, { method: "POST" });
+                return api<Item>(`/items/${item.id}`);
+              }, "取り消しました。")
+            }
+          />
+        </div>
       )}
       {!openAsk && asks.some((ask) => ask.state === "answered") && <NextAsk id={item.id} />}
       {(item.state === "done" || item.state === "failed") && <FollowUp item={item} busy={busy} act={act} />}

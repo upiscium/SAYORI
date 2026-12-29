@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  INBOX,
   fetchItem,
   login,
   openItem,
@@ -35,7 +36,7 @@ test("項目を開いてアーカイブすると、受信箱から消え、ア�
 test("一覧の行から、1 件ずつ片付けられる", async ({ page, request }) => {
   const title = uniqueTitle("行から片付ける");
   const { id } = await seedNotice(request, title, "本文です。");
-  await page.goto("/");
+  await page.goto(INBOX);
 
   await page.getByRole("button", { name: `アーカイブ：${title}` }).click();
   await expect(page.getByText("アーカイブしました。")).toBeVisible();
@@ -46,7 +47,7 @@ test("一覧の行から、1 件ずつ片付けられる", async ({ page, reques
 test("GO を待っている項目は、片付けられない", async ({ page, request }) => {
   const title = uniqueTitle("送信待ちの下書き");
   await seedApproval(request, title, "まだ GO を出していません。");
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(row(page, title)).toBeVisible();
   await expect(page.getByRole("button", { name: `アーカイブ：${title}` })).toBeHidden();
 
@@ -66,7 +67,7 @@ test("選んだものをまとめて片付けられる", async ({ page, request 
   const a = await seedNotice(request, first, "本文");
   const b = await seedNotice(request, second, "本文");
   const c = await seedNotice(request, keep, "本文");
-  await page.goto("/");
+  await page.goto(INBOX);
 
   await page.getByRole("button", { name: "選んで片付ける" }).click();
   await expect(page.getByRole("button", { name: "選んだ 0 件をアーカイブ" })).toBeDisabled();

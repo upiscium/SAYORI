@@ -139,3 +139,15 @@ export function formatTime(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : formatter.format(date);
 }
+
+/** 秒で届く時刻（会話）を、ほかと同じ形にする。 */
+export const fromSeconds = (seconds: number) => new Date(seconds * 1000).toISOString();
+
+const clock = new Intl.DateTimeFormat("ja-JP", { hour: "2-digit", minute: "2-digit" });
+
+/** 今日なら時刻だけ、ほかの日なら日付も付ける。 */
+export function formatNear(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const today = date.toDateString() === new Date().toDateString();
+  return (today ? clock : formatter).format(date);
+}

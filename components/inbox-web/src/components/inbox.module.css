@@ -10,13 +10,6 @@
   min-width: 0;
 }
 
-/* 「作業」では、「頼む」欄を一覧の下に置く（作業が少なくても、画面の下に来る）。 */
-.shell[data-view="work"] .listPane {
-  display: flex;
-  flex-direction: column;
-  min-height: 100dvh;
-}
-
 .shell[data-selected="true"] .listPane {
   display: none;
 }
@@ -25,7 +18,38 @@
   display: none;
 }
 
+/* 「話す」：スマホでは、上の見出しの下に会話を続けて出す（左の列の中身は出さない）。 */
+.shell[data-view="talk"][data-selected="false"] {
+  grid-template-rows: auto 1fr;
+}
+
+.shell[data-view="talk"][data-selected="false"] .detailPane {
+  display: grid;
+  /* 下に固定した切り替えの分。 */
+  padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+}
+
+.shell[data-view="talk"][data-selected="false"] .listPane {
+  padding-bottom: 0;
+}
+
+.beside {
+  display: none;
+}
+
 @media (min-width: 900px) {
+  .beside {
+    display: block;
+  }
+
+  .shell[data-view="talk"][data-selected="false"] {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .shell[data-view="talk"][data-selected="false"] .detailPane {
+    padding-bottom: 0;
+  }
+
   .shell {
     grid-template-columns: minmax(280px, 360px) 1fr;
     height: 100dvh;
@@ -293,11 +317,7 @@ div.row {
     padding-bottom: 0;
   }
 
-  .shell[data-view="work"] .listPane {
-    display: flex;
-  }
-
-  .shell[data-view="work"] .askBelow {
+  .talk .askBelow {
     bottom: 0;
   }
 }
@@ -824,4 +844,94 @@ div.row {
   top: 8px;
   z-index: 1;
   background: var(--bg);
+}
+
+/* 「話す」：会話の下に、文を書く欄を固定する。 */
+.talk {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 100%;
+}
+
+.talkBody {
+  width: 100%;
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: var(--space);
+}
+
+.talkBody .placeholder {
+  padding: 0 0 var(--space);
+}
+
+/* 固定した欄の高さの分だけ、上に止める。 */
+.talkEnd {
+  scroll-margin-bottom: 12rem;
+}
+
+.talk .askBelow {
+  width: 100%;
+  max-width: var(--measure);
+  margin-inline: auto;
+  padding-inline: var(--space);
+}
+
+.talk .askBelow .error {
+  margin: 0;
+}
+
+.talkMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.talkMeta select {
+  min-height: 32px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  /* 16px より小さいと、iPhone が押した時に画面を拡大する。 */
+  font: inherit;
+  font-size: 16px;
+}
+
+/* したこと：返事のすぐ下に、細い線で続ける。 */
+.did {
+  margin-top: -8px;
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+}
+
+.did ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.did li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 44px;
+  font-size: 0.9rem;
+}
+
+.did li > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.did li[data-gone="true"] > span:first-child,
+.draftText[data-gone="true"] {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }

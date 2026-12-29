@@ -205,3 +205,47 @@ export const TASK_MAX = 4000;
 
 /** 送り直しても作業が 2 つにならないよう、書いた文ごとに 1 つ持つ値。 */
 export const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+/** 会話の 1 つの文（docs/talk/DESIGN.md）。時刻は秒。 */
+export interface TalkMessage {
+  id: number;
+  role: "human" | "claude";
+  text: string;
+  /** queued：まだ読まれていない。working：返事を書いている。cut：途中で切れた。withdrawn：取り下げた。 */
+  state: "queued" | "working" | "done" | "cut" | "withdrawn";
+  /** どの回の文か。まだ読まれていなければ null。 */
+  turn: number | null;
+  created_at: number;
+  decisions: { id: number; text: string; dropped: boolean }[];
+  did: TalkDid[];
+}
+
+/** その回に、会話役が始めたこと。 */
+export interface TalkDid {
+  id: number;
+  kind: Kind;
+  state: State;
+  title: string;
+  /** 行ったこと。まだ何もしていなければ空。 */
+  what: string[];
+  /** 取り消すときに POST する先。取り消せなければ null。 */
+  undo: string | null;
+}
+
+/** Claude の利用枠の 1 つ。`used` は使った割合（1 で全部）。 */
+export interface Limit {
+  used: number;
+  resets_at: number;
+  seen_at: number;
+}
+
+export interface TalkPage {
+  messages: TalkMessage[];
+  asks: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
+  more: boolean;
+  /** 今のセッションのモデル。まだ無ければ null。 */
+  model: string | null;
+  live: string;
+  here: boolean;
+  limits: { five_hour: Limit | null; seven_day: Limit | null };
+}
