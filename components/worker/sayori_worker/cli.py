@@ -10,7 +10,7 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
-from . import publish, session, workspace
+from . import ahead, publish, session, workspace
 from .config import Config, ConfigError, load
 from .inbox import Conflict, Inbox, InboxError, TalkInbox
 from .workspace import WorkspaceError
@@ -94,6 +94,18 @@ async def _while_wanted(inbox: Inbox, task_id: int, work: Coroutine[Any, Any, An
     return job.result()
 
 
+def _publish(config: Config, inbox: Inbox, task_id: int) -> str:
+    """The worker has ended. What is left is the program's, and takes no model."""
+    try:
+        ended = publish.settle(config, inbox, task_id)
+        if ended is None:
+            return "stopped"
+        _finish(inbox, task_id, session.Outcome(*ended))
+    except InboxError:
+        return "later"  # what was done is noted: the tick takes the task up again
+    return ended[0]
+
+
 def run(config: Config, inbox: Inbox, task_id: int) -> str:
     """One run. Every way out but a stop for the owner ends the task."""
     with workspace.lock(config, task_id) as mine:
@@ -106,15 +118,7 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
             project = config.project(task["worker"]["project"])
             resume = task["worker"]["session_id"]
             if publish.waiting(config, task_id):
-                # The worker has ended. What is left is the program's, and takes no model.
-                try:
-                    ended = publish.settle(config, inbox, task_id)
-                    if ended is None:
-                        return "stopped"
-                    _finish(inbox, task_id, session.Outcome(*ended))
-                except InboxError:
-                    return "later"  # what was done is noted: the tick takes the task up again
-                return ended[0]
+                return _publish(config, inbox, task_id)
             if resume is None:
                 before = task["worker"].get("after")
                 workspace.prepare(config, project, task_id, before and before["id"])
@@ -141,9 +145,9 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                 if stat is not None:
                     why = "確認が残っているため、GitHub には出しません。"
                     if kind == "done":
-                        why = publish.propose(
-                            config, project, inbox, task_id, title, out.text, stat
-                        )
+                        why = publish.propose(config, project, inbox, task, title, out.text, stat)
+                        if why is None and publish.goes(config, task_id):
+                            return _publish(config, inbox, task_id)
                         if why is None:
                             return "stopped"
                     where = workspace.branch(task_id)
@@ -204,6 +208,10 @@ def _take_orders(config: Config, inbox: Inbox) -> list[int]:
             if task["worker"]["project"] not in config.projects:
                 inbox.finish(task["id"], "failed", "プロジェクトが設定から無くなっています。")
                 continue
+            # The owner wrote it on the screen, all of it. No other task says so of its text.
+            said = ahead.said([task["body"]]) if task.get("source") == "manual" else None
+            if said is not None:
+                ahead.note(config, task["id"], said)
             launch(config, inbox, task["worker"]["project"], task["id"])
             started.append(task["id"])
     except InboxError as exc:  # the checks still have their time
@@ -281,10 +289,16 @@ def dispatch(
     text: str,
     key: str | None = None,
     after: int | None = None,
+    said: str | None = None,
 ) -> tuple[int, bool]:
-    """The number of the task, and whether its worker could be started."""
+    """The number of the task, and whether its worker could be started.
+
+    `said`: what `ahead` made of the owner's own words. Never of `text`, which a model wrote.
+    """
     config.project(project)
     task_id = inbox.create_task(text, project, key, after)["id"]
+    if said is not None:
+        ahead.note(config, task_id, said)
     return task_id, launch(config, inbox, project, task_id)
 
 

@@ -118,7 +118,7 @@ export interface WorkerDetails {
   /** 許可を求めている操作の全文。見えない文字は、inbox-api が番号に直してある。 */
   shown?: string | null;
   input?: Record<string, unknown>;
-  answer?: { answers?: Record<string, string>; allow?: boolean; reason?: string } | null;
+  answer?: { answers?: Record<string, string>; allow?: boolean; ahead?: boolean; reason?: string } | null;
 }
 
 export interface Item extends ItemSummary {

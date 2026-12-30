@@ -114,10 +114,16 @@ class Inbox(_Client):
         self._call("POST", f"/tasks/{task_id}/finish", body)
 
     def ask(
-        self, task_id: int, tool_use_id: str, tool: str, tool_input: dict[str, Any]
+        self,
+        task_id: int,
+        tool_use_id: str,
+        tool: str,
+        tool_input: dict[str, Any],
+        ahead: bool = False,
     ) -> dict[str, Any]:
+        """`ahead`: the owner allowed it with the order itself. Kept as allowed, asked of nobody."""
         body = {"task_id": task_id, "tool_use_id": tool_use_id, "tool": tool, "input": tool_input}
-        return self._call("POST", "/asks", body)
+        return self._call("POST", "/asks", body | ({"ahead": True} if ahead else {}))
 
     def check(self, task_id: int, tool_use_id: str, tool_input: dict[str, Any]) -> dict[str, Any]:
         """Schedule a check, or read the one this call made before."""

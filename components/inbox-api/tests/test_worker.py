@@ -670,3 +670,55 @@ def test_nothing_goes_on_from_a_question_or_a_cancelled_task(client, projects):
     gone = order(client)
     client.post(f"/api/worker/tasks/{gone}/cancel")
     order(client, "x", 409, key="press-0003", after_task_id=gone)
+
+
+def test_what_was_allowed_with_the_order_is_asked_of_nobody(client):
+    """「Draft PRまで」: kept as allowed, and from here on the task cannot be taken back."""
+    given = {"title": "題", "body": "本文", "files": "a"}
+    body = {"tool_use_id": "publish-1", "tool": "publish", "input": given, "ahead": True}
+    t = task(client)
+    r = client.post("/internal/worker/asks", json=body | {"task_id": t})
+    assert (r.status_code, r.json()["state"]) == (201, "resumed")
+    assert r.json()["worker"]["answer"] == {"allow": True, "ahead": True}
+    assert r.json()["worker"]["answered_via"] is None
+    assert client.get("/internal/worker/asks").json() == []
+    assert client.get("/internal/worker/asks?state=answered").json() == []
+    events = get(client, r.json()["id"])["events"]
+    assert [(e["type"], e["actor"]) for e in events] == [
+        ("created", "sayori"),
+        ("answered", "sayori"),
+    ]
+    assert state(client, t) == "running"
+    # The same call again is the same ask, whatever it says now.
+    again = client.post("/internal/worker/asks", json=body | {"task_id": t, "ahead": False})
+    assert (again.status_code, again.json()["id"]) == (200, r.json()["id"])
+    cancel(client, t, 409)
+    finish(client, t)
+    # An ask that waits for the owner does not become an allowed one.
+    t = task(client)
+    i = ask(client, t, "publish-2", "publish", given)
+    late = client.post(
+        "/internal/worker/asks", json=body | {"task_id": t, "tool_use_id": "publish-2"}
+    )
+    assert (late.json()["id"], late.json()["state"]) == (i, "awaiting_go")
+    # Taken back first: it does not go.
+    t = task(client)
+    cancel(client, t, 200)
+    gone = body | {"task_id": t, "tool_use_id": "publish-3"}
+    assert client.post("/internal/worker/asks", json=gone).status_code == 409
+
+
+@pytest.mark.parametrize("tool", ["Bash", "AskUserQuestion", "mcp__later__check_later"])
+def test_nothing_else_can_be_allowed_with_the_order(client, tool):
+    given = {"questions": [{"question": "色は？"}], "command": "x"}
+    body = {"task_id": task(client), "tool_use_id": "t-1", "tool": tool, "input": given}
+    r = client.post("/internal/worker/asks", json=body | {"ahead": True})
+    assert r.status_code == 422
+
+
+def test_it_does_not_go_past_an_open_ask(client):
+    t = task(client)
+    ask(client, t, "toolu_1", "Bash", {"command": "x"})
+    given = {"title": "題", "body": "本文", "files": "a"}
+    body = {"task_id": t, "tool_use_id": "p-1", "tool": "publish", "input": given, "ahead": True}
+    assert client.post("/internal/worker/asks", json=body).status_code == 409

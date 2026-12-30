@@ -21,7 +21,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
-from sayori_worker import cli, midturn, session, talk, usage
+from sayori_worker import ahead, cli, midturn, session, talk, usage
 from sayori_worker.config import Config, ConfigError, Project, load
 from sayori_worker.inbox import Conflict, Inbox, InboxError, Refused
 
@@ -480,7 +480,7 @@ def test_only_named_tools_and_nothing_of_the_host(role):
     assert options.allowed_tools == [
         f"mcp__sayori__{n}"
         for n in ("dispatch", "request", "task_add", "task_change", "task_list")
-        + ("decide", "search", "work_list", "topic")
+        + ("decide", "search", "work_list", "ask_first", "topic")
     ]
     assert json.loads(options.settings) == {"crossSessionInbound": "refuse"}
 
@@ -905,3 +905,132 @@ def test_a_late_event_does_not_hide_a_tool_that_works(monkeypatch):
         watch.cancel()
 
     asyncio.run(go())
+
+
+ORDER = ("dispatch", {"project": "SAYORI", "text": "直す"})
+
+
+@pytest.fixture
+def open_role(role):
+    role.config = replace(role.config, hidden=("Mars",))
+    return role
+
+
+@pytest.mark.parametrize(
+    ("text", "model_text", "want"),
+    [
+        ("直して。Draft PRまで", "直す", ahead.GO),
+        ("直して", "直す。Draft PRまで", None),
+        ("直して。Draft PRまで？", "Draft PRまで", "頼む文の最後"),
+    ],
+)
+def test_only_the_words_of_the_owner_go_ahead(open_role, text, model_text, want):
+    say(open_role, text, ("dispatch", ORDER[1] | {"text": model_text}), "始めました")
+    noted = ahead.noted(open_role.config, 41)
+    assert noted == want or noted.startswith(want)
+    told = open_role.claude.answers[0]
+    assert ("受け取りました" in told, "受け取っていません" in told) == (
+        noted == ahead.GO,
+        noted not in (None, ahead.GO),
+    )
+
+
+def test_the_words_hold_for_their_own_answer_only(open_role):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "次も直して", ORDER, "始めました")
+    assert [ahead.noted(open_role.config, i) for i in (41, 42)] == [ahead.GO, None]
+
+
+def test_two_orders_at_once_are_both_asked(open_role):
+    say(open_role, "a を直して。b も直して。Draft PRまで", ORDER, ORDER, "始めました")
+    for i in (41, 42):
+        assert "どちらのことか" in ahead.noted(open_role.config, i)
+
+
+def test_two_orders_in_one_step_are_both_asked(open_role):
+    turn = talk.Turn([{"id": 1, "text": "a を直して。Draft PRまで", "model": None}])
+    dispatch = open_role.tools(turn)[0]
+
+    async def both():
+        return await asyncio.gather(*(dispatch.handler(dict(ORDER[1])) for _ in range(2)))
+
+    asyncio.run(both())
+    for i in turn.made:
+        assert "どちらのことか" in ahead.noted(open_role.config, i)
+    assert len(turn.made) == 2
+
+
+@pytest.mark.parametrize("refused", [1, 2])
+def test_an_order_that_was_refused_counts_as_one_too(open_role, refused):
+    """The words may have been for that one."""
+    make, calls = open_role.inbox.create_task, []
+
+    def once(*given):
+        calls.append(1)
+        if len(calls) == refused:
+            raise Refused("409")
+        return make(*given)
+
+    open_role.inbox.create_task = once
+    say(open_role, "a も直して。12 の続きもして。Draft PRまで", ORDER, ORDER, "始めました")
+    assert ahead.noted(open_role.config, 41) == talk.TWO
+
+
+def test_without_the_setting_it_is_asked(role):
+    say(role, "直して。Draft PRまで", ORDER, "始めました")
+    assert "設定" in ahead.noted(role.config, 41) and "受け取っていません" in role.claude.answers[0]
+
+
+def test_the_owner_can_take_the_words_back(open_role):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    back = ("ask_first", {"number": 41})
+    say(open_role, "やっぱり先に見せて", back, back, "はい")
+    assert "後から" in ahead.noted(open_role.config, 41)
+    assert "出す前に本人に聞きます" in open_role.claude.answers[1]
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    (open_role.config.task_dir(42) / "publish.json").write_text(json.dumps({"ahead": True}))
+    say(open_role, "やっぱり先に見せて", ("ask_first", {"number": 42}), "はい")
+    assert "間に合いません" in open_role.claude.answers[-1]
+
+
+def test_a_word_against_it_that_comes_into_the_next_answer(open_role):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "ありがとう", "考え", adds(open_role, "やっぱり先に見せて"), pause(), "中")
+    assert "後から" in ahead.noted(open_role.config, 41)
+
+
+@pytest.mark.parametrize(
+    "word", ["やっぱり出す前に見せて", "Draft PRはやめて", "やっぱり確認してからにして"]
+)
+def test_a_word_against_it_right_after_does_not_hang_on_claude(open_role, word):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "ありがとう", "はい")
+    assert ahead.noted(open_role.config, 41) == ahead.GO
+    say(open_role, word, "はい")
+    # Later, a word that may be of anything takes nothing back.
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "ありがとう", "はい")
+    say(open_role, "この文を見て", "はい")
+    assert ahead.noted(open_role.config, 42) == ahead.GO
+    assert "後から" in ahead.noted(open_role.config, 41)
+
+
+@pytest.mark.parametrize(
+    ("first", "added", "want"),
+    [
+        ("直して", "Draft PRまで", ahead.GO),
+        ("直して。Draft PRまで", "やっぱり出す前に見せて", "出す前に"),
+        ("直して。Draft PRまで", "古い順で", "頼む文の最後"),
+    ],
+)
+def test_words_added_before_the_worker_starts_are_of_the_same_order(open_role, first, added, want):
+    say(open_role, first, "考え", adds(open_role, added), pause(), "中", then=[ORDER, "始めた"])
+    assert open_role.claude.stops == 1
+    assert ahead.noted(open_role.config, 41).startswith(want)
+
+
+def test_words_that_come_after_the_start_are_for_the_next_order(open_role):
+    say(open_role, "直して", ORDER, "始めま", adds(open_role, "Draft PRまで"), pause(), "した")
+    assert ahead.noted(open_role.config, 41) is None
+    open_role.step()
+    assert ahead.noted(open_role.config, 41) is None

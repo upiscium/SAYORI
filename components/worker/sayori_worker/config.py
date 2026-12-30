@@ -46,6 +46,8 @@ class Config:
     talk_tasks: tuple[str, ...] = ()  # the command for the owner's tasks (`sayori_runner tasks`)
     # What goes before the command that starts a design session. None: the talk role starts none.
     talk_design: tuple[str, ...] | None = None
+    # What must not go to GitHub unseen (names of hosts and so on). None:「Draft PRまで」is off.
+    hidden: tuple[str, ...] | None = None
     allow_read: tuple[Path, ...] = ()  # opened again inside what is denied
     path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
@@ -89,6 +91,18 @@ def _design(value: list[str] | None) -> tuple[str, ...] | None:
     return tuple(value)
 
 
+def _hidden(ahead: Any) -> tuple[str, ...] | None:
+    if ahead is None:
+        return None
+    hidden = ahead.get("hidden")
+    # Without a word the check knows nothing of this owner's own places: that is not a yes.
+    if not isinstance(hidden, list) or not hidden:
+        raise ConfigError("[ahead] needs hidden, a list of words")
+    if any(not isinstance(w, str) or not w.strip() for w in hidden):
+        raise ConfigError("hidden takes words")
+    return tuple(w.strip() for w in hidden)
+
+
 def load(path: str | None = None) -> Config:
     file = _path(path or os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG)
     try:
@@ -125,6 +139,7 @@ def load(path: str | None = None) -> Config:
             talk_model=_talk_model(raw.get("talk")),
             talk_tasks=tuple(raw.get("talk", {}).get("tasks", ())),
             talk_design=_design(raw.get("talk", {}).get("design")),
+            hidden=_hidden(raw.get("ahead")),
             path=file,
         )
     except (

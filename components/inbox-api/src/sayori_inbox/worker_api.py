@@ -83,9 +83,12 @@ class AskIn(_In):
     tool_use_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,200}$")
     tool: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,199}$")
     input: dict[str, Any]
+    ahead: StrictBool = False
 
     @model_validator(mode="after")
     def _shape(self) -> "AskIn":
+        if self.ahead and self.tool != shown.PUBLISH_TOOL:
+            raise ValueError("only going to GitHub can be allowed with the order")
         # What is stored must come back out: a deep or broken value would fail the whole list.
         if _depth(self.input) > MAX_DEPTH:
             raise ValueError("input is nested too deeply")
@@ -236,7 +239,7 @@ def create_ask(request: Request, body: AskIn, response: Response) -> dict[str, A
         # Not in the model: its error answer repeats the input, which cannot be sent back.
         raise HTTPException(422, "input is not valid text") from None
     ask_id, created = worker.create_ask(
-        _path(request), body.task_id, body.tool_use_id, body.tool, body.input
+        _path(request), body.task_id, body.tool_use_id, body.tool, body.input, body.ahead
     )
     response.status_code = 201 if created else 200
     return worker.get(_path(request), ask_id, "worker_ask")
