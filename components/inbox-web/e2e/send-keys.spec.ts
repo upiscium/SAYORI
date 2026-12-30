@@ -66,7 +66,7 @@ test("質問の答えは、選択肢の上の Enter では送らない", async (
   const task = await worker(request, "POST", "/tasks", { text: "x", project: "SAYORI" });
   const { id } = await worker(request, "POST", "/asks", {
     task_id: task.id,
-    tool_use_id: question,
+    tool_use_id: `toolu_${crypto.randomUUID()}`,
     tool: "AskUserQuestion",
     input: { questions: [{ question, options: [{ label: "表" }, { label: "箇条書き" }] }] },
   });
