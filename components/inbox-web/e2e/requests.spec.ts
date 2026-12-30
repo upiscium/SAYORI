@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { deliverResult, login, uniqueTitle } from "./helpers";
+import { INBOX, deliverResult, login, uniqueTitle, withoutTalk } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
+  await withoutTalk(page);
   await login(page);
 });
 
@@ -10,7 +11,7 @@ async function ask(page: Page, text: string): Promise<number> {
   await page.getByLabel("頼む", { exact: true }).fill(text);
   await page.getByRole("button", { name: "頼む", exact: true }).click();
   await expect(page.getByRole("heading", { level: 2, name: text })).toBeVisible();
-  await expect(page.getByText("受け付けました。結果が返るのを待っています")).toBeVisible();
+  await expect(page.getByText("結果を待っています")).toBeVisible();
   return Number(new URL(page.url()).searchParams.get("item"));
 }
 
@@ -27,7 +28,7 @@ test("頼んだ用件に結果が返り、続きを書け、取り消せる", as
 
   await page.getByLabel("続きを書く").fill("16 時からにして");
   await page.getByRole("button", { name: "送る" }).click();
-  await expect(page.getByText("受け付けました。結果が返るのを待っています")).toBeVisible();
+  await expect(page.getByText("結果を待っています")).toBeVisible();
   await expect(page.getByText("16 時からにして")).toBeVisible();
   await expect(page.getByLabel("続きを書く")).toBeHidden();
 
@@ -56,12 +57,12 @@ test("消す用件は GO 待ちで止まり、GO で進む。閉じると何も�
   await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeHidden();
   await page.getByRole("button", { name: "GO", exact: true }).click();
   await page.getByRole("button", { name: "この内容で実行する" }).click();
-  await expect(page.getByText("GO を出しました。実行を待っています")).toBeVisible();
+  await expect(page.getByText("実行を待っています")).toBeVisible();
   await deliverResult(request, first, "go_given", "done", "消しました。");
   await page.reload();
   await expect(page.getByText("消しました。").first()).toBeVisible();
 
-  await page.goto("/");
+  await page.goto(INBOX);
   const second = await ask(page, uniqueTitle("土曜の予定も消して"));
   await deliverResult(request, second, "requested", "needs_go", "GO を出すと消します。", plan);
   await page.reload();
@@ -81,7 +82,7 @@ test("聞かれている用件と、できなかった用件には、続きを�
   await page.getByLabel("続きを書く").fill("1");
   await page.getByRole("button", { name: "送る" }).click();
   // 続きが受け付けられてから、結果を届ける（先に届けると、古い結果として扱われ、状態が変わらない）。
-  await expect(page.getByText("受け付けました。結果が返るのを待っています")).toBeVisible();
+  await expect(page.getByText("結果を待っています")).toBeVisible();
   await deliverResult(request, id, "requested", "failed", "日付が分かりません。続けて書いてください。");
   await page.reload();
   await expect(page.getByText("日付が分かりません。続けて書いてください。").first()).toBeVisible();

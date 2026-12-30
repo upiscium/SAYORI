@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { fetchItem, login, openItem, row, seedNotice, uniqueTitle, worker } from "./helpers";
+import { INBOX, fetchItem, login, openItem, row, seedNotice, uniqueTitle, worker, withoutTalk } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await login(page);
@@ -46,7 +46,7 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
   await page.getByRole("group", { name: third }).getByLabel("日付").check();
   await page.getByRole("group", { name: third }).getByLabel("場所").check();
   await button.click();
-  await expect(page.getByText("答えました。作業役が続きを始めるのを待っています")).toBeVisible();
+  await expect(page.getByText("続きが始まるのを待っています")).toBeVisible();
 
   const item = await fetchItem(page, id);
   expect(item.worker.answered_via).toBe("browser");
@@ -100,7 +100,7 @@ test("操作の全文を見て、許可か却下を選べる", async ({ page, re
   await page.goto(`/?item=${other}`);
   await page.getByRole("button", { name: "許可する", exact: true }).click();
   await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
-  await expect(page.getByText("答えました。作業役が続きを始めるのを待っています")).toBeVisible();
+  await expect(page.getByText("続きが始まるのを待っています")).toBeVisible();
   expect((await fetchItem(page, other)).worker.answer).toEqual({ allow: true });
 });
 
@@ -169,7 +169,7 @@ test("時間を空けた確認の予定と、抜けたことが見える", async
   await expect(page.getByText("確認の時刻のたびに")).toBeVisible();
   await page.getByRole("button", { name: "許可する", exact: true }).click();
   await page.getByRole("button", { name: "この作業の確認に許可する" }).click();
-  await expect(page.getByText("答えました。作業役が続きを始めるのを待っています")).toBeVisible();
+  await expect(page.getByText("続きが始まるのを待っています")).toBeVisible();
   await worker(request, "POST", `/asks/${id}/resumed`);
   await worker(request, "POST", "/checks", {
     task_id: t,
@@ -257,24 +257,25 @@ test("許可を求める操作は、Markdown として解釈しない", async ({
 
 test("頼む先を選んで、画面から作業を頼める", async ({ page, request }) => {
   await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
-  await page.goto("/");
+  await withoutTalk(page);
+  await page.goto(INBOX);
   const title = uniqueTitle("並びを新しい順にして");
   await page.getByLabel("頼む先").selectOption({ label: "作業：SAYORI" });
   await page.getByLabel("頼む", { exact: true }).fill(`${title}\n一覧だけ`);
   await page.getByRole("button", { name: "頼む", exact: true }).click();
   await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
-  await expect(page.getByText("受け付けました。1〜2 分で始まります。")).toBeVisible();
+  await expect(page.getByText("1〜2 分で始まります。")).toBeVisible();
   const id = Number(new URL(page.url()).searchParams.get("item"));
   const item = await fetchItem(page, id);
   expect([item.kind, item.state, item.body]).toEqual(["worker_task", "requested", `${title}\n一覧だけ`]);
 
-  await page.getByRole("button", { name: "頼むのをやめる" }).click();
+  await page.getByRole("button", { name: "作業を取り消す" }).click();
   await page.getByRole("button", { name: "始まる前に取り消す" }).click();
-  await expect(page.getByText("始まる前に取り消しました。")).toBeVisible();
+  await expect(page.getByText("取り消しました。").first()).toBeVisible();
   expect((await fetchItem(page, id)).state).toBe("closed");
 
   // 次の用件が作業にならないよう、頼む先は戻っている。
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(page.getByLabel("頼む先")).toHaveValue("");
 });
 
@@ -284,12 +285,11 @@ test("作業の様子が分かり、答えた後に次の質問へ移れる", as
   const badge = (label: string) =>
     page.getByText(label, { exact: true }).filter({ visible: true }).first();
   await openItem(page, text);
-  await expect(page.getByText("作業場所を準備しています。")).toBeVisible();
   await expect(badge("準備中")).toBeVisible();
   await worker(request, "PUT", `/tasks/${t}/session`, { session_id: `s-${t}` });
   await worker(request, "POST", `/tasks/${t}/active`);
   await page.goto(`/?item=${t}`);
-  await expect(page.getByText(/作業役が動いています（最後に動いたのは .+）。/)).toBeVisible();
+  await expect(page.getByText(/^最後に動いたのは .+/)).toBeVisible();
 
   const first = await ask(request, t, "Bash", { command: "a" });
   const other = await task(request, uniqueTitle("別の作業"));
@@ -313,7 +313,7 @@ test("一覧を、作業だけに絞れる", async ({ page, request }) => {
   const notice = uniqueTitle("絞り込みの知らせ");
   await task(request, work);
   await seedNotice(request, notice, "本文");
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(row(page, notice)).toBeVisible();
   await page.getByLabel("作業だけ").check();
   await expect(row(page, work)).toBeVisible();
@@ -325,7 +325,7 @@ test("終わった作業の続きを頼める", async ({ page, request }) => {
   const text = uniqueTitle("一覧を直して");
   const t = await task(request, text);
   await page.goto(`/?item=${t}`);
-  await expect(page.getByText("作業場所を準備しています。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "作業を取り消す" })).toBeVisible();
   await expect(page.getByLabel("続きを頼む")).toBeHidden();
   await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "done", text: "直しました" });
   await page.goto(`/?item=${t}`);
@@ -334,7 +334,7 @@ test("終わった作業の続きを頼める", async ({ page, request }) => {
   await page.getByRole("button", { name: "続きを頼む", exact: true }).click();
   await expect(page.getByRole("heading", { name: more, level: 2 })).toBeVisible();
   await expect(page).not.toHaveURL(new RegExp(`item=${t}$`));
-  await expect(page.getByText("受け付けました。1〜2 分で始まります。")).toBeVisible();
+  await expect(page.getByText("1〜2 分で始まります。")).toBeVisible();
   await page.getByRole("link", { name: text }).filter({ visible: true }).last().click();
   await expect(page).toHaveURL(new RegExp(`item=${t}$`));
 });
@@ -353,7 +353,7 @@ test("「作業」で、本人の番・途中のもの・終わったものに�
   await worker(request, "POST", `/tasks/${done}/finish`, { outcome: "done", text: "直しました" });
   await seedNotice(request, notice, "本文");
 
-  await page.goto("/");
+  await page.goto(INBOX);
   await expect(row(page, notice)).toBeVisible();
   const tab = page.getByRole("navigation", { name: "画面" }).getByRole("link", { name: /^作業/ });
   await expect(tab).toHaveAccessibleName(/待っているもの \d+ 件/);
@@ -379,34 +379,25 @@ test("「作業」で、本人の番・途中のもの・終わったものに�
   await expect(line("終わった", ended)).toHaveCount(0);
 });
 
-test("「作業」の下の欄から頼める。プロジェクトが 2 つ以上なら、選ぶまで送れない", async ({
-  page,
-  request,
-}) => {
-  await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
+test("動いている作業を、画面から止められる", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("途中で止める"));
+  await worker(request, "PUT", `/tasks/${t}/session`, { session_id: `s-${t}` });
+  await page.goto(`/?view=work&item=${t}`);
+  await page.getByRole("button", { name: "作業を取り消す" }).click();
+  await page.getByRole("button", { name: "途中で止める", exact: true }).click();
+  await expect(page.getByText("取り消しました。").first()).toBeVisible();
+  expect((await fetchItem(page, t)).state).toBe("closed");
+  // 「作業」には、文を書く欄を出さない。
   await page.goto("/?view=work");
-  const title = uniqueTitle("下の欄から頼む");
-  const send = page.getByRole("button", { name: "頼む", exact: true });
-  await expect(page.getByLabel("頼む先")).toHaveValue("SAYORI");
-  await page.getByLabel("頼む", { exact: true }).fill(title);
-  await expect(send).toBeInViewport();
-  await send.click();
-  await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
-  await expect(page).toHaveURL(/view=work&item=\d+$/);
-
-  await page.route("**/api/worker/projects", (r) => r.fulfill({ json: ["SAYORI", "別の"] }));
-  await page.goto("/?view=work");
-  await page.getByLabel("頼む", { exact: true }).fill("どこかで");
-  await expect(send).toBeDisabled();
-  await page.getByLabel("頼む先").selectOption("別の");
-  await expect(send).toBeEnabled();
+  await expect(page.getByRole("region", { name: "あなたの番", exact: true })).toBeVisible();
+  await expect(page.locator("textarea")).toHaveCount(0);
 });
 
 test("「作業」を読めないときは、作業が無いのと区別して出す", async ({ page }) => {
   await page.route("**/api/items", (r) => r.fulfill({ status: 500, body: "{}" }));
   await page.goto("/?view=work");
   await expect(page.getByText("一覧を読み込めませんでした。")).toBeVisible();
-  await expect(page.getByText("ありません。", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "途中" })).toHaveCount(0);
 });
 
 test("作業のページで、頼んだことから結果までを 1 つのやりとりで見て、その場で答えられる", async ({
@@ -426,9 +417,10 @@ test("作業のページで、頼んだことから結果までを 1 つのや�
   await expect(talk.getByRole("group", { name: question })).toBeInViewport();
   await talk.getByLabel("端末").check();
   await talk.getByRole("button", { name: "答える" }).click();
-  await expect(page.getByText("答えを送りました。")).toBeInViewport();
-  await expect(talk.getByText("端末", { exact: true })).toBeVisible();
-  await expect(page.getByText("答えがそろいました。")).toBeVisible();
+  // 知らせの文は読み上げにだけ残る。目には、その場に出た自分の答えで分かる。
+  await expect(page.getByRole("status").filter({ hasText: "答えを送りました。" })).toHaveCount(1);
+  await expect(talk.getByText("端末", { exact: true })).toBeInViewport();
+  await expect(page.getByText("続きが始まるのを待っています")).toBeVisible();
   expect((await fetchItem(page, first)).worker.answer).toEqual({ answers: { [question]: "端末" } });
 
   // 許可は、操作の全文を見せたうえで、確かめの 1 段を挟む。

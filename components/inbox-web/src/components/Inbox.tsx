@@ -12,21 +12,26 @@ import {
   newKey,
   TASK_MAX,
 } from "@/lib/api";
-import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
+import { kindLabel, originOf, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import { SendForm, SendText } from "./SendForm";
 import { hasHosts, Sessions, SessionsLine, useWaiting } from "./Sessions";
 import { type Tab, Tabs } from "./Tabs";
-import { Work, WorkAsk, yourTurn } from "./Work";
+import { isAway, newDraft, Talk, useTalk } from "./Talk";
+import { Work, yourTurn } from "./Work";
 import styles from "./inbox.module.css";
 
 const REFRESH_MS = 60_000;
 const ASK_MAX = 2000;
 
 /** 左（スマホでは全体）に出すもの。URL の `view` に入る。 */
-type View = "inbox" | "archived" | "work" | "sessions";
-const OTHER_VIEWS: (string | null)[] = ["archived", "work", "sessions"];
+type View = "talk" | "inbox" | "archived" | "work" | "sessions";
+const VIEWS: (string | null)[] = ["talk", "inbox", "archived", "work", "sessions"];
+
+/** 本人が答えるか、見に行くまで進まないもの。 */
+const needsYou = (item: ItemSummary) =>
+  item.state === "awaiting_go" || item.state === "needs_answer" || item.check_late === true;
 
 export function Inbox() {
   const router = useRouter();
@@ -34,7 +39,8 @@ export function Inbox() {
   const selected = Number(params.get("item")) || null;
   // 項目の一覧は 2 つ：受信箱（アーカイブしていないもの）と、アーカイブ済み。
   const given = params.get("view");
-  const view: View = OTHER_VIEWS.includes(given) ? (given as View) : "inbox";
+  // 何も付いていなければ「話す」。項目だけを指すリンク（スマホの通知）は、受信箱の項目として開く。
+  const view: View = VIEWS.includes(given) ? (given as View) : selected === null ? "talk" : "inbox";
   const showArchived = view === "archived";
   const waiting = useWaiting();
   // 2 つの一覧は別に持つ。切り替えた直後や、遅れて届いた返事で、もう一方の一覧を出さないため。
@@ -79,7 +85,7 @@ export function Inbox() {
 
   const href = (item: number | null, to: View = view) => {
     const query = new URLSearchParams();
-    if (to !== "inbox") query.set("view", to);
+    if (to !== (item === null ? "talk" : "inbox")) query.set("view", to);
     if (item !== null) query.set("item", String(item));
     const text = query.toString();
     return text ? `/?${text}` : "/";
@@ -175,22 +181,27 @@ export function Inbox() {
     setAskText(text);
     setAskKey(newKey()); // 直した文は、別の頼みとして送る。
   };
-  const ask = (to: string, view: View) =>
+  const ask = () =>
     act(async () => {
       const text = askText.trim();
       const made =
-        to === ""
+        askTo === ""
           ? await api<ItemSummary>("/requests", { method: "POST", json: { text } })
           : await api<ItemSummary>("/worker/tasks", {
               method: "POST",
-              json: { text, project: to, key: askKey },
+              json: { text, project: askTo, key: askKey },
             });
       setAskText("");
       setAskTo(""); // 次の用件が、作業にならないように戻す。
       setAskKey(newKey());
-      router.push(href(made.id, view));
+      router.push(href(made.id));
       return "受け付けました。";
     });
+
+  // 本人が文を書くのは「話す」だけ。「頼む」欄は、会話役が止まっている間だけ出す。
+  const talk = useTalk(view === "talk" && selected === null);
+  const [talkDraft, setTalkDraft] = useState(() => newDraft());
+  const showAsk = isAway(talk) || askText !== "";
 
   const [onlyWork, setOnlyWork] = useState(false);
   const all = list?.items ?? [];
@@ -204,6 +215,16 @@ export function Inbox() {
       (item.kind !== "notice" && isArchivable(item)),
   ).length;
   const asking = list?.needs_answer_count ?? 0;
+  const mine = all.filter(needsYou);
+  // 受信箱の内訳。0 件のものは出さない。ほかの画面では、切り替えの数で足りる。
+  const counts = [
+    ["GO 待ち", list?.awaiting_go_count ?? 0] as const,
+    ["未読", list?.unread_count ?? 0] as const,
+    ["聞いています", asking] as const,
+  ]
+    .filter(([, count]) => count > 0)
+    .map(([name, count]) => `${name} ${count} 件`)
+    .join("・");
 
   // アーカイブ済みを見ている間は、受信箱の数を読んでいないので、数を出さない。
   const inboxCount = showArchived ? 0 : (list?.awaiting_go_count ?? 0) + asking;
@@ -211,11 +232,10 @@ export function Inbox() {
   const showWork =
     view === "work" || projects.length > 0 || all.some((item) => item.kind.startsWith("worker_"));
   const workCount = showArchived ? 0 : yourTurn(all).length;
-  // プロジェクトが 1 つなら、選ばせない。
-  const workTo = projects.length === 1 ? projects[0] : askTo;
   const showSessions = view === "sessions" || hasHosts(waiting);
   const tabs: Tab[] = [
-    { label: "受信箱", href: "/", current: view === "inbox" || showArchived, count: inboxCount },
+    { label: "話す", href: "/", current: view === "talk", count: talk.page?.asks.length ?? 0 },
+    { label: "受信箱", href: href(null, "inbox"), current: view === "inbox" || showArchived, count: inboxCount },
     ...(showWork
       ? [{ label: "作業", href: href(null, "work"), current: view === "work", count: workCount }]
       : []),
@@ -232,9 +252,6 @@ export function Inbox() {
   ];
   const askReady =
     !busy && askText.trim() !== "" && askText.length <= (askTo === "" ? ASK_MAX : TASK_MAX);
-  // 受信箱だけなら、切り替えも出さない。
-  const showTabs = tabs.length > 1;
-
   /** 一覧の 1 行。選んで片付けるのは、受信箱だけ。 */
   const row = (item: ItemSummary, choosing = picking) => (
     <li key={item.id} className={styles.rowLine}>
@@ -253,12 +270,7 @@ export function Inbox() {
         type="button"
         className={styles.row}
         aria-current={item.id === selected ? "true" : undefined}
-        data-attention={
-          item.state === "awaiting_go" ||
-          item.state === "unread" ||
-          item.state === "needs_answer" ||
-          item.check_late === true
-        }
+        data-attention={needsYou(item) || item.state === "unread"}
         onClick={() => router.push(href(item.id))}
       >
         <span className={styles.rowTitle}>{item.title}</span>
@@ -266,7 +278,7 @@ export function Inbox() {
           <span className={styles.badge} data-state={item.state}>
             {item.kind === "notice" ? kindLabel.notice : stateLabelOf(item)}
           </span>
-          {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
+          {originOf(item)}
         </span>
       </button>
       {!choosing && showArchived && (
@@ -313,11 +325,17 @@ export function Inbox() {
   );
 
   return (
-    <div className={styles.shell} data-selected={selected !== null} data-tabs={showTabs} data-view={view}>
+    <div className={styles.shell} data-selected={selected !== null} data-tabs="true" data-view={view}>
       <aside
         className={styles.listPane}
         aria-label={
-          view === "sessions" ? "セッションの一覧" : view === "work" ? "作業の一覧" : "項目の一覧"
+          view === "sessions"
+            ? "セッションの一覧"
+            : view === "work"
+              ? "作業の一覧"
+              : view === "talk"
+                ? "あなたの番"
+                : "項目の一覧"
         }
       >
         <header className={styles.listHeader}>
@@ -330,41 +348,36 @@ export function Inbox() {
               ? "読み込み中"
               : showArchived
                 ? `アーカイブ済み ${list.archived_count} 件`
-                : `GO 待ち ${list.awaiting_go_count} 件・未読 ${list.unread_count} 件` +
-                  (asking > 0 ? `・聞いています ${asking} 件` : "")}
+                : view === "inbox" && counts}
           </p>
         </header>
 
-        {showTabs && <Tabs tabs={tabs} />}
+        <Tabs tabs={tabs} />
 
         {view === "inbox" && <SessionsLine waiting={waiting} href={href(null, "sessions")} />}
 
-        {view === "sessions" ? (
+        {view === "talk" ? (
+          <div className={styles.beside}>
+            {/* PC の左の列。スマホでは出さない（質問は、会話の中に出る）。 */}
+            {notices}
+            <h2 className={styles.sessionsTitle} data-attention={mine.length > 0}>
+              あなたの番
+              {list !== null && <span>{mine.length}</span>}
+            </h2>
+            <ul className={styles.list}>{mine.map((item) => row(item, false))}</ul>
+          </div>
+        ) : view === "sessions" ? (
           <Sessions waiting={waiting} />
         ) : view === "work" ? (
           <>
             {notices}
             <Work items={list?.items ?? null} failed={failed} row={(item) => row(item, false)} />
-            {projects.length > 0 && (
-              <WorkAsk
-                projects={projects}
-                to={workTo}
-                text={askText}
-                busy={busy}
-                onTo={setAskTo}
-                onText={writeAsk}
-                onAsk={() => void ask(workTo, "work")}
-              />
-            )}
           </>
         ) : (
           <>
-            {!showArchived && (
-              <SendForm
-                className={styles.ask}
-                ready={askReady}
-                onSend={() => void ask(askTo, "inbox")}
-              >
+            {!showArchived && showAsk && (
+              <SendForm className={styles.ask} ready={askReady} onSend={() => void ask()}>
+                <p className={styles.meta}>会話役が止まっています。</p>
                 {projects.length > 0 && (
                   <>
                     <label htmlFor="ask-to" className={styles.label}>
@@ -398,7 +411,6 @@ export function Inbox() {
                     placeholder={
                       askTo === "" ? "例：来週火曜 15 時に歯医者" : "例：一覧を新しい順にして"
                     }
-                    aria-describedby={askTo === "" ? undefined : "ask-note"}
                   />
                   <button
                     type="button"
@@ -406,16 +418,11 @@ export function Inbox() {
                     data-tone="primary"
                     data-size="small"
                     disabled={!askReady}
-                    onClick={() => void ask(askTo, "inbox")}
+                    onClick={() => void ask()}
                   >
                     頼む
                   </button>
                 </span>
-                {askTo !== "" && (
-                  <p id="ask-note" className={styles.meta}>
-                    1 行目は題になり、スマホの通知に出ます。
-                  </p>
-                )}
               </SendForm>
             )}
 
@@ -500,11 +507,16 @@ export function Inbox() {
         )}
       </aside>
       <main className={styles.detailPane}>
-        {selected === null ? (
-          <p className={styles.placeholder}>{view === "sessions"
-              ? "セッションを押すと、Claude の画面が開きます。"
-              : "左の一覧から項目を選んでください。"}</p>
-        ) : (
+        {selected === null && view === "talk" ? (
+          <Talk
+            talk={talk}
+            draft={talkDraft}
+            onDraft={setTalkDraft}
+            itemHref={(id) => href(id)}
+            inboxHref={href(null, "inbox")}
+            onChanged={load}
+          />
+        ) : selected === null ? null : (
           <ItemDetail
             key={selected}
             id={selected}

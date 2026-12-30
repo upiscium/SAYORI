@@ -46,12 +46,25 @@ export async function deliverRevision(
   expect(response.ok()).toBeTruthy();
 }
 
+/** 受信箱。何も付けない `/` は「話す」。 */
+export const INBOX = "/?view=inbox";
+
+/** 会話役を止めておく。「頼む」欄は、その間だけ「受信箱」に出る。 */
+export async function withoutTalk(page: Page) {
+  await page.route(/\/api\/talk(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), here: false } });
+  });
+}
+
+/** ログインして、受信箱を開く。 */
 export async function login(page: Page) {
   await page.goto("/login");
   await page.getByLabel("合言葉").fill(PASSPHRASE);
   await page.getByRole("button", { name: "ログイン" }).click();
   // ほかの試験と並んで動くので、最初の読み込みには余裕を持たせる。
-  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("region", { name: "話す" })).toBeVisible({ timeout: 15_000 });
+  await page.goto(INBOX);
 }
 
 /** ログイン済みのブラウザと同じ Cookie で、項目の今の状態を読む。 */
@@ -79,7 +92,7 @@ export function row(page: Page, title: string) {
 }
 
 export async function openItem(page: Page, title: string) {
-  await page.goto("/");
+  await page.goto(INBOX);
   await row(page, title).click();
   await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
 }

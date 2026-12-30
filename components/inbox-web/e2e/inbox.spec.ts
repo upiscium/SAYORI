@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  INBOX,
   deliverRevision,
   editElsewhere,
   fetchItem,
@@ -18,8 +19,8 @@ test("一覧に件数と項目が出て、知らせは開くと既読になる",
   const title = uniqueTitle("朝のまとめ");
   const { id } = await seedNotice(request, title, "## 要対応\n\n- 日程の返事\n\n## 知っておくこと\n\n- CI が通った");
 
-  await page.goto("/");
-  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible();
+  await page.goto(INBOX);
+  await expect(page.getByText(/^(GO 待ち \d+ 件・)?未読 \d+ 件/)).toBeVisible();
   await openItem(page, title);
 
   // 本文の中の見出しは、項目の題（h2）より下の階層で出る。
@@ -56,7 +57,7 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
   await page.getByLabel("直してほしい点").fill("もっと短く。");
   await page.getByRole("button", { name: "この内容で差し戻す" }).click();
 
-  await expect(page.getByText("差し戻し中です。")).toBeVisible();
+  await expect(page.getByText("直した版が届くのを待っています")).toBeVisible();
   await expect(page.getByRole("button", { name: "GO", exact: true })).toBeHidden();
   await expect(page.getByRole("region", { name: "記録" }).getByText("もっと短く。")).toBeVisible();
 

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { formatTime } from "@/lib/labels";
+import { formatShort, formatTime } from "@/lib/labels";
 import styles from "./inbox.module.css";
 
 /** 頼んだこと・質問・許可・結果を、時刻の順に 1 つのやりとりとして並べる。 */
@@ -29,7 +29,7 @@ export function Message({
   open?: boolean;
   children: ReactNode;
 }) {
-  const time = at && <time dateTime={at}>{formatTime(at)}</time>;
+  const time = at && <time dateTime={at}>{formatShort(at)}</time>;
   return (
     <li id={id} className={styles.message} data-mine={from === "あなた"} data-open={open}>
       <p className={styles.messageHead}>

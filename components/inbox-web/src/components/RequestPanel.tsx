@@ -16,8 +16,8 @@ interface Props {
 }
 
 const WAITING: Partial<Record<Item["state"], string>> = {
-  requested: "受け付けました。結果が返るのを待っています（1〜2 分）。",
-  go_given: "GO を出しました。実行を待っています（1〜2 分）。",
+  requested: "結果を待っています（1〜2 分）。",
+  go_given: "実行を待っています（1〜2 分）。",
   undo_requested: "取り消しています（1〜2 分）。",
 };
 
@@ -40,7 +40,7 @@ export function RequestPanel({ item, busy, act }: Props) {
   const follow = async () => {
     const ok = await act(
       () => api<Item>(`/items/${item.id}/followups`, { method: "POST", json: { text: text.trim() } }),
-      "送りました。結果が返るまで待ちます。",
+      "送りました。",
     );
     if (ok) setText("");
   };
@@ -66,9 +66,6 @@ export function RequestPanel({ item, busy, act }: Props) {
         ))}
       </Thread>
       {waiting && <p className={styles.waiting}>{waiting}</p>}
-      {item.state === "needs_answer" && (
-        <p className={styles.waiting}>聞いています。下の欄で答えてください。</p>
-      )}
 
       {actions.length > 0 && (
         <>

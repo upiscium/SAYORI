@@ -1,7 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { deliverResult, fetchItem, login, openItem, seedApproval, uniqueTitle, worker } from "./helpers";
+import { deliverResult, fetchItem, login, openItem, seedApproval, uniqueTitle, withoutTalk, worker } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
+  await withoutTalk(page);
   await login(page);
 });
 
@@ -57,7 +58,7 @@ test("用件と作業の続きも、Ctrl+Enter だけで送る", async ({ page, 
   await expect(more).toHaveValue("16 時から\n");
   expect(sent).toEqual([]);
   await more.press("Control+Enter");
-  await expect(page.getByText("受け付けました。結果が返るのを待っています")).toBeVisible();
+  await expect(page.getByText("結果を待っています")).toBeVisible();
   expect(sent).toEqual([`/api/items/${id}/followups`]);
 });
 
@@ -81,7 +82,7 @@ test("質問の答えは、選択肢の上の Enter では送らない", async (
   await expect(free).toHaveValue("どちらも\n");
   expect(sent).toEqual([]);
   await free.press("Control+Enter");
-  await expect(page.getByText("答えました。作業役が続きを始めるのを待っています")).toBeVisible();
+  await expect(page.getByText("続きが始まるのを待っています")).toBeVisible();
   expect((await fetchItem(page, id)).worker.answer).toEqual({ answers: { [question]: "どちらも" } });
 });
 

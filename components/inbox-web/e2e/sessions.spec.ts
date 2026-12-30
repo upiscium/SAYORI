@@ -85,7 +85,7 @@ test("様子を読めないときは、待ちが無いのと区別して出す",
   await expect(page.getByRole("status")).toHaveText("セッションの様子を読み込めませんでした。");
 });
 
-test("知らせるホストも作業役も無ければ、切り替えは出ない", async ({ page }) => {
+test("知らせるホストも作業役も無ければ、切り替えは「話す」と「受信箱」だけ", async ({ page }) => {
   await page.route("**/api/hosts/waiting", (route) =>
     route.fulfill({ json: { hosts: [], waiting: [], ended: [] } }),
   );
@@ -98,7 +98,10 @@ test("知らせるホストも作業役も無ければ、切り替えは出な�
     await route.fulfill({ response, json: { ...list, items } });
   });
   await login(page);
-  await expect(page.getByRole("navigation", { name: "画面" })).toHaveCount(0);
+  const tabs = page.getByRole("navigation", { name: "画面" }).getByRole("link");
+  await expect(tabs).toHaveText([/^話す/, /^受信箱/]);
+  // 読み直しの途中で試験が終わると、ほかの試験の失敗として出る。
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("鍵が無いと報告できず、報告のほかの道は中継されない", async ({ request }) => {

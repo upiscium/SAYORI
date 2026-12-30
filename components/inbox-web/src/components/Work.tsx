@@ -1,8 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { type ItemSummary, type State, TASK_MAX } from "@/lib/api";
-import { SendForm, SendText } from "./SendForm";
+import type { ItemSummary, State } from "@/lib/api";
 import styles from "./inbox.module.css";
 
 const ENDED: State[] = ["done", "failed", "closed"];
@@ -40,11 +39,7 @@ export function Work({
         {title}
         <span>{found.length}</span>
       </h2>
-      {found.length > 0 ? (
-        <ul className={styles.list}>{found.map(row)}</ul>
-      ) : (
-        <p className={styles.sessionsNote}>ありません。</p>
-      )}
+      {found.length > 0 && <ul className={styles.list}>{found.map(row)}</ul>}
     </section>
   );
   return (
@@ -53,74 +48,5 @@ export function Work({
       {group("途中", tasks.filter((item) => !ENDED.includes(item.state)))}
       {group("終わった", tasks.filter((item) => ENDED.includes(item.state)))}
     </>
-  );
-}
-
-/** 「作業」の下の「頼む」欄。頼む先はプロジェクトだけ。 */
-export function WorkAsk({
-  projects,
-  to,
-  text,
-  busy,
-  onTo,
-  onText,
-  onAsk,
-}: {
-  projects: string[];
-  to: string;
-  text: string;
-  busy: boolean;
-  onTo: (project: string) => void;
-  onText: (text: string) => void;
-  onAsk: () => void;
-}) {
-  const ready = !busy && to !== "" && text.trim() !== "";
-  return (
-    <SendForm className={`${styles.ask} ${styles.askBelow}`} ready={ready} onSend={onAsk}>
-      <label htmlFor="ask" className={styles.hidden}>
-        頼む
-      </label>
-      <SendText
-        id="ask"
-        rows={2}
-        value={text}
-        maxLength={TASK_MAX}
-        onChange={(event) => onText(event.target.value)}
-        placeholder="作業を頼む（例：一覧を新しい順にして）"
-        aria-describedby="ask-note"
-      />
-      <span className={styles.askLine}>
-        <label htmlFor="ask-to" className={styles.hidden}>
-          頼む先
-        </label>
-        <select
-          id="ask-to"
-          className={styles.input}
-          value={to}
-          onChange={(event) => onTo(event.target.value)}
-        >
-          {/* 違うプロジェクトで動き出さないよう、2 つ以上あるときは毎回選ぶ。 */}
-          {projects.length > 1 && <option value="">頼む先を選ぶ</option>}
-          {projects.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className={styles.button}
-          data-tone="primary"
-          data-size="small"
-          disabled={!ready}
-          onClick={onAsk}
-        >
-          頼む
-        </button>
-      </span>
-      <p id="ask-note" className={text === "" ? styles.hidden : styles.meta}>
-        1 行目は題になり、スマホの通知に出ます。
-      </p>
-    </SendForm>
   );
 }

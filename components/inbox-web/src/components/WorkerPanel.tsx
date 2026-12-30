@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
-import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
+import { checkLabel, formatShort, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
 import { SendForm, SendText } from "./SendForm";
@@ -58,7 +58,7 @@ export function WorkerPanel({ item, busy, act }: Props) {
         <Ask item={item} busy={busy} act={act} />
       </Thread>
       {item.state === "answered" && (
-        <p className={styles.waiting}>答えました。作業役が続きを始めるのを待っています（1〜2 分）。</p>
+        <p className={styles.waiting}>続きが始まるのを待っています（1〜2 分）。</p>
       )}
       {item.state === "closed" && <p className={styles.waiting}>作業が終わったため、閉じました。</p>}
       {item.state !== "needs_answer" && item.state !== "awaiting_go" && <NextAsk id={item.id} />}
@@ -83,15 +83,48 @@ function Ask({ item, busy, act, href }: Props & InTask) {
   );
 }
 
-/** 作業のやりとりの中の、質問か許可の 1 件。中身は、その項目から読む。 */
+type AskSummary = NonNullable<NonNullable<Item["worker"]>["asks"]>[number];
+
+/** 会話の中に出す、答えていない質問か許可の 1 件。答え方は、作業のページと同じ。 */
+export function AskCard({ ask, onChanged }: { ask: AskSummary; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const act = async (run: () => Promise<Item>) => {
+    setBusy(true);
+    setError(false);
+    try {
+      await run();
+      return true;
+    } catch {
+      setError(true);
+      return false;
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+  return (
+    <>
+      <AskOfTask ask={ask} busy={busy} act={act} />
+      {error && (
+        <li className={styles.error} role="alert">
+          答えられませんでした。先に別の所で答えていないか、開いて確かめてください。
+        </li>
+      )}
+    </>
+  );
+}
+
+/** やりとりの中の、質問か許可の 1 件。中身は、その項目から読む。 */
 function AskOfTask({
   ask,
   task,
   busy,
   act,
 }: {
-  ask: NonNullable<NonNullable<Item["worker"]>["asks"]>[number];
-  task: Item;
+  ask: AskSummary;
+  /** 作業のページなら、その作業。答えた後に読み直す。 */
+  task?: Item;
   busy: boolean;
   act: Props["act"];
 }) {
@@ -132,7 +165,9 @@ function AskOfTask({
       href={itemHref(ask.id)}
       act={(run, done) =>
         act(async () => {
-          setItem(await run());
+          const next = await run();
+          setItem(next);
+          if (task === undefined) return next;
           try {
             return await api<Item>(`/items/${task.id}`);
           } catch {
@@ -216,7 +251,7 @@ function FollowUp({ item, busy, act }: Props) {
         aria-describedby="follow-up-note"
       />
       <p id="follow-up-note" className={styles.meta}>
-        この作業の変更の上から、新しい作業を始めます。1 行目は題になり、スマホの通知に出ます。
+        この作業の変更の上から始めます。
       </p>
       <button
         type="button"
@@ -294,41 +329,36 @@ function Task({ item, busy, act }: Props) {
         )}
       </Thread>
       {item.state === "requested" && (
-        <>
-          <p className={styles.waiting}>受け付けました。1〜2 分で始まります。</p>
-          <div className={styles.actions}>
-            <ConfirmButton
-              label="頼むのをやめる"
-              confirmLabel="始まる前に取り消す"
-              tone="danger"
-              disabled={busy}
-              onConfirm={() =>
-                act(async () => {
-                  await api(`/worker/tasks/${item.id}/cancel`, { method: "POST" });
-                  return api<Item>(`/items/${item.id}`);
-                }, "取り消しました。")
-              }
-            />
-          </div>
-        </>
+        <p className={styles.waiting}>1〜2 分で始まります。</p>
       )}
-      {item.state === "closed" && <p className={styles.waiting}>始まる前に取り消しました。</p>}
-      {item.state === "running" && (
+      {item.state === "closed" && <p className={styles.waiting}>取り消しました。</p>}
+      {/* 準備中・作業中・答えを待っていることは、上の状態に出ている。ここには、時刻だけを足す。 */}
+      {item.state === "running" && item.worker?.progress !== "preparing" && item.worker?.active_at && (
+        <p className={styles.waiting}>最後に動いたのは {formatShort(item.worker.active_at)}</p>
+      )}
+      {item.state === "waiting" && !openAsk && (
         <p className={styles.waiting}>
-          {item.worker?.progress === "preparing"
-            ? "作業場所を準備しています。"
-            : "作業役が動いています" +
-              (item.worker?.active_at ? `（最後に動いたのは ${formatTime(item.worker.active_at)}）。` : "。")}
+          {next
+            ? `${formatShort(next.due_at)} に続きを確かめます。`
+            : "続きが始まるのを待っています（1〜2 分）。"}
         </p>
       )}
-      {item.state === "waiting" && (
-        <p className={styles.waiting}>
-          {openAsk
-            ? "上の質問の答えを待っています。"
-            : next
-              ? `${formatTime(next.due_at)} に続きを確かめます。`
-              : "答えがそろいました。作業役が続きを始めるのを待っています（1〜2 分）。"}
-        </p>
+      {(item.state === "requested" || item.state === "running" || item.state === "waiting") && (
+        <div className={styles.actions}>
+          <ConfirmButton
+            label="作業を取り消す"
+            confirmLabel={item.state === "requested" ? "始まる前に取り消す" : "途中で止める"}
+            tone="danger"
+            size="small"
+            disabled={busy}
+            onConfirm={() =>
+              act(async () => {
+                await api(`/worker/tasks/${item.id}/cancel`, { method: "POST" });
+                return api<Item>(`/items/${item.id}`);
+              }, "取り消しました。")
+            }
+          />
+        </div>
       )}
       {!openAsk && asks.some((ask) => ask.state === "answered") && <NextAsk id={item.id} />}
       {(item.state === "done" || item.state === "failed") && <FollowUp item={item} busy={busy} act={act} />}
@@ -406,7 +436,7 @@ function Questions({ item, busy, act, href }: Props & InTask) {
               </label>
             ))}
             <label htmlFor={`free-${item.id}-${index}`} className={styles.label}>
-              自由に書く（書くと、上の選択の代わりに使います）
+              自由に書く
             </label>
             <SendText
               id={`free-${item.id}-${index}`}
@@ -481,7 +511,7 @@ function Operation({ item, busy, act, href }: Props & InTask) {
               extra={
                 <span className={styles.confirmField}>
                   <label htmlFor={`refuse-${item.id}`} className={styles.label}>
-                    理由（任意。作業役に伝わります）
+                    作業役への理由（任意）
                   </label>
                   <input
                     id={`refuse-${item.id}`}
