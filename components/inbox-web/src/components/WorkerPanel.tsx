@@ -6,6 +6,7 @@ import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQ
 import { checkLabel, formatTime, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
+import { SendForm, SendText } from "./SendForm";
 import { Message, Thread } from "./Thread";
 import styles from "./inbox.module.css";
 
@@ -183,6 +184,7 @@ function FollowUp({ item, busy, act }: Props) {
       here.current = false;
     };
   }, []);
+  const ready = text.trim() !== "" && !busy;
   const send = async () => {
     let made = 0;
     const ok = await act(async () => {
@@ -197,18 +199,12 @@ function FollowUp({ item, busy, act }: Props) {
     if (ok && here.current) router.push(itemHref(made));
   };
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (text.trim() !== "" && !busy) void send();
-      }}
-    >
+    <SendForm ready={ready} onSend={() => void send()}>
       <label htmlFor="follow-up" className={styles.label}>
         続きを頼む
       </label>
-      <textarea
+      <SendText
         id="follow-up"
-        className={styles.textarea}
         rows={3}
         value={text}
         maxLength={TASK_MAX}
@@ -222,10 +218,16 @@ function FollowUp({ item, busy, act }: Props) {
       <p id="follow-up-note" className={styles.meta}>
         この作業の変更の上から、新しい作業を始めます。1 行目は題になり、スマホの通知に出ます。
       </p>
-      <button type="submit" className={styles.button} data-tone="primary" disabled={busy || text.trim() === ""}>
+      <button
+        type="button"
+        className={styles.button}
+        data-tone="primary"
+        disabled={!ready}
+        onClick={() => void send()}
+      >
         続きを頼む
       </button>
-    </form>
+    </SendForm>
   );
 }
 
@@ -368,7 +370,11 @@ function Questions({ item, busy, act, href }: Props & InTask) {
 
   // 自由に書いた答えがあれば、それを使う。無ければ、選んだもの。
   const answerOf = (index: number) => free[index]?.trim() || (picked[index] ?? []).join(", ");
-  const complete = questions.every((_, index) => answerOf(index) !== "");
+  const ready = !busy && questions.every((_, index) => answerOf(index) !== "");
+  const reply = () => {
+    const answers = Object.fromEntries(questions.map((q, index) => [q.question, answerOf(index)]));
+    void act(() => send(item, { answers }), "答えを送りました。");
+  };
   const choose = (index: number, label: string, many: boolean) =>
     setPicked((before) => {
       const now = before[index] ?? [];
@@ -379,14 +385,7 @@ function Questions({ item, busy, act, href }: Props & InTask) {
 
   return (
     <Message id={`ask-${item.id}`} from="作業役" at={item.created_at} href={href} open>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!complete || busy) return;
-          const answers = Object.fromEntries(questions.map((q, index) => [q.question, answerOf(index)]));
-          void act(() => send(item, { answers }), "答えを送りました。");
-        }}
-      >
+      <SendForm ready={ready} onSend={reply}>
         {questions.map((q, index) => (
           <fieldset key={q.question} className={styles.question}>
             <legend className={styles.sectionTitle}>{q.question}</legend>
@@ -409,9 +408,8 @@ function Questions({ item, busy, act, href }: Props & InTask) {
             <label htmlFor={`free-${item.id}-${index}`} className={styles.label}>
               自由に書く（書くと、上の選択の代わりに使います）
             </label>
-            <input
+            <SendText
               id={`free-${item.id}-${index}`}
-              className={styles.input}
               maxLength={2000}
               value={free[index] ?? ""}
               onChange={(event) => setFree((before) => ({ ...before, [index]: event.target.value }))}
@@ -419,11 +417,17 @@ function Questions({ item, busy, act, href }: Props & InTask) {
           </fieldset>
         ))}
         <div className={styles.actions}>
-          <button type="submit" className={styles.button} data-tone="primary" disabled={busy || !complete}>
+          <button
+            type="button"
+            className={styles.button}
+            data-tone="primary"
+            disabled={!ready}
+            onClick={reply}
+          >
             答える
           </button>
         </div>
-      </form>
+      </SendForm>
     </Message>
   );
 }

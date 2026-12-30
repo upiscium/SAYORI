@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { type ItemSummary, type State, TASK_MAX } from "@/lib/api";
+import { SendForm, SendText } from "./SendForm";
 import styles from "./inbox.module.css";
 
 const ENDED: State[] = ["done", "failed", "closed"];
@@ -75,19 +76,12 @@ export function WorkAsk({
 }) {
   const ready = !busy && to !== "" && text.trim() !== "";
   return (
-    <form
-      className={`${styles.ask} ${styles.askBelow}`}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (ready) onAsk();
-      }}
-    >
+    <SendForm className={`${styles.ask} ${styles.askBelow}`} ready={ready} onSend={onAsk}>
       <label htmlFor="ask" className={styles.hidden}>
         頼む
       </label>
-      <textarea
+      <SendText
         id="ask"
-        className={styles.textarea}
         rows={2}
         value={text}
         maxLength={TASK_MAX}
@@ -114,11 +108,12 @@ export function WorkAsk({
           ))}
         </select>
         <button
-          type="submit"
+          type="button"
           className={styles.button}
           data-tone="primary"
           data-size="small"
           disabled={!ready}
+          onClick={onAsk}
         >
           頼む
         </button>
@@ -126,6 +121,6 @@ export function WorkAsk({
       <p id="ask-note" className={text === "" ? styles.hidden : styles.meta}>
         1 行目は題になり、スマホの通知に出ます。
       </p>
-    </form>
+    </SendForm>
   );
 }
