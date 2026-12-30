@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import claude_cli, vault_ask
+from . import claude_cli, sorting, vault_ask, vault_list
 from .claude_cli import ClaudeError, Session
 from .vault_dav import Vault, VaultError
 
@@ -72,13 +72,20 @@ UNDO_MIXED = (
     "予定と、タスク・家計簿が混ざっているので、取り消していません。"
     "それぞれのアプリで直してください。"
 )
+MISFILED = (
+    "できていません。タスクか家計簿の用件なのに、カレンダーに書き込みました（{did}）。"
+    "「取り消す」で戻してから、もう一度頼んでください。"
+)
+NOT_FILED = "カレンダーにも入れていません。"
+WHICH_ONE = "タスクと予定の、どちらに入れますか？（何も入れていません）"
 GO_FAILED = "実行できませんでした。カレンダーを確かめてから、もう一度頼んでください。"
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["outcome", "text"],
+    "required": ["what", "outcome", "text"],
     "properties": {
+        "what": {"type": "string", "enum": ["task", "event", "ledger", "unsure", "other"]},
         "outcome": {"type": "string", "enum": ["done", "failed", "needs_answer", "needs_go"]},
         "text": {"type": "string"},
         "plan": {
@@ -107,7 +114,7 @@ DONE_SCHEMA: dict[str, Any] = {
 }
 
 PROMPT = """\
-あなたは、本人のカレンダーの係です。本人が頼んだ用件を読み、Google カレンダーの道具で実行して、\
+あなたは、本人のタスク・予定・家計簿の係です。本人が頼んだ用件を読んで実行し、\
 結果を指定の形の JSON で返してください。ほかのことはしないでください。
 
 今は {now} です（日本時間）。
@@ -118,13 +125,27 @@ PROMPT = """\
 この用件で、これまでに行った操作：
 {actions}
 
-決まり：
+最初に、用件がどれかを決めて what に入れる。道具を使うのは、その後：
+- task（タスク）：本人がすること。「〜って覚えといて」「やることに入れて」「〜を買う」\
+「〜を出す」など。時刻も、会う相手も、行く先の約束も無ければ、タスク。\
+日付だけがあるときもタスクで、その日付は期限にする。日付が無くても聞き返さず、期限なしで入れる。
+- event（予定）：時刻がある、人と会う、予約・会議・授業など、その時にその場所にいる約束。\
+「予定に」「カレンダーに」と言われたときも予定。
+- ledger（家計簿）：使ったお金、入ったお金。
+- unsure：タスクか予定か、どうしても決まらない。何もせず needs_answer にして、\
+どちらに入れるかを 1 回だけ聞く。すでに聞いていたら、本人の答えで決める。
+- other：どれでもない。
+やりとりの途中の短い答え（「明日で」など）は、最初の用件の続きとして読み、what を変えない。
+タスクと家計簿に、カレンダーの道具を使ってはいけない。タスクを入れられないときも、\
+予定で代わりにしない。
+{only}
+予定の決まり（what が event のときだけ。Google カレンダーの道具で行う）：
 - 予定を足す：create_event を 1 回。summary・startTime・endTime\
 （と、必要なら allDay・location）だけを渡す。\
 時刻は「2026-12-29T15:00:00」の形で、時差や Z を付けない。
 - 時刻が書かれていなければ、終日の予定にする（allDay を true、endTime は次の日の 0 時）。
 - 終わりの時刻や長さが書かれていなければ、1 時間にする。
-- 日付が読み取れなければ、補わない。outcome を failed にして、何を足せばよいかを text に書く。
+- 予定の日付が読み取れなければ、補わない。outcome を failed にして、何を足せばよいかを text に書く。
 - 予定を変える：先に必ず list_events で相手を探す（id を知っていても、今の値を確かめる）。\
 相手が 1 件に決まれば update_event を 1 回。\
 渡すのは eventId と、summary・startTime・endTime のうち変えるものだけ。
@@ -249,7 +270,18 @@ def _event_id(result: str | None) -> str:
 # --- step 1: a request the owner wrote
 
 
-def build_prompt(item: Mapping[str, Any], now: datetime, vault_rules: str | None = None) -> str:
+ONLY_TASKS = """
+この用件はタスクと決まっているので、カレンダーの道具は渡していません。what は task です。
+"""
+
+
+def build_prompt(
+    item: Mapping[str, Any],
+    now: datetime,
+    vault_rules: str | None = None,
+    *,
+    only_tasks: bool = False,
+) -> str:
     local = now.astimezone(TOKYO)
     stamp = f"{local:%Y-%m-%d}（{WEEKDAYS[local.weekday()]}）{local:%H:%M}"
     lines = []
@@ -268,6 +300,7 @@ def build_prompt(item: Mapping[str, Any], now: datetime, vault_rules: str | None
         now=stamp,
         talk="\n".join(lines) or "（なし）",
         actions="\n".join(done) or "（なし）",
+        only=ONLY_TASKS if only_tasks else "",
         vault=vault_rules if vault_rules is not None else vault_ask.rules(None),
     )
 
@@ -285,14 +318,32 @@ def _vault(env: Mapping[str, str]) -> tuple[Vault | None, vault_ask.Context | No
 
 def handle_requested(item: Mapping[str, Any], env: Mapping[str, str], now: datetime) -> Result:
     vault, vault_ctx, why = _vault(env)
+    said = _said(item)
+    if said and vault_list.asked_for_all(said[-1]):
+        # Nothing but 「残ってるタスクは？」: answered from the files, with no model.
+        if vault_ctx is None:
+            return Result("failed", why)
+        return Result("done", vault_ask.everything(vault_ctx, now).text)
+    only_tasks = sorting.surely_tasks(said)
+    if only_tasks and (vault is None or vault_ctx is None):
+        return Result("failed", f"{why}{NOT_FILED}")
+    if len(said) == 1 and vault is not None and vault_ctx is not None:
+        title = sorting.plain_add(said[0])
+        if title is not None:
+            # 「牛乳を買うって覚えといて」, with no date in it: added with no model.
+            wish = [{"kind": "task_create", "title": title}]
+            added = vault_ask.apply(wish, vault_ctx, vault, now, "")
+            return Result(added.outcome, added.text, added.actions)
     try:
         session = claude_cli.run(
-            build_prompt(item, now, vault_ask.rules(vault_ctx, why)),
+            build_prompt(item, now, vault_ask.rules(vault_ctx, why), only_tasks=only_tasks),
             model=MODEL,
-            tools=(LIST, CREATE, UPDATE),
+            # A task never reaches the calendar: the tools are not there.
+            tools=() if only_tasks else (LIST, CREATE, UPDATE),
             schema=SCHEMA,
             env=env,
             deny=(DELETE,),
+            bare=only_tasks,
         )
     except ClaudeError as error:
         if error.kind == claude_cli.TOOLS_UNAVAILABLE:
@@ -312,6 +363,15 @@ def handle_requested(item: Mapping[str, Any], env: Mapping[str, str], now: datet
     except ClaudeError:
         answer = {}
     ops = vault_ask.wanted(answer)
+    what = answer.get("what")
+    if what in ("task", "ledger") and result.actions:
+        # It says itself that this was no event. Recorded, so that it can be undone.
+        did = "、".join(str(a.get("summary")) for a in result.actions)
+        return replace(result, text=MISFILED.format(did=did))
+    if what in ("task", "ledger") and vault_ctx is None:
+        return Result("failed", f"{why}{NOT_FILED}", usage=session.usage)
+    if what in ("event", "unsure") and ops:
+        return Result("needs_answer", WHICH_ONE, usage=session.usage)
     if not ops:
         return result
     if result.actions:
@@ -320,8 +380,35 @@ def handle_requested(item: Mapping[str, Any], env: Mapping[str, str], now: datet
     if vault is None or vault_ctx is None:
         return Result("failed", why, usage=session.usage)
     text = str(answer.get("text") or "")[:MAX_TEXT]
-    done = vault_ask.apply(ops, vault_ctx, vault, now, text)
+    done = vault_ask.apply(
+        ops,
+        vault_ctx,
+        vault,
+        now,
+        text,
+        asked_back=_was_asked_back(item),
+        reload=lambda: vault_ask.load(vault, vault_ask.cache_file(env)),
+    )
     return Result(done.outcome, done.text, done.actions, session.usage)
+
+
+def _talk(item: Mapping[str, Any]) -> list[tuple[str, str]]:
+    return [
+        (event["type"], str(event.get("body") or ""))
+        for event in item.get("events") or []
+        if isinstance(event, dict) and event.get("type") in ("asked", "answered")
+    ]
+
+
+def _said(item: Mapping[str, Any]) -> list[str]:
+    """What the owner wrote on this request, oldest first."""
+    return [body for kind, body in _talk(item) if kind == "asked"]
+
+
+def _was_asked_back(item: Mapping[str, Any]) -> bool:
+    """Is the owner's last text the answer to 「どれですか」 (the question about one title)?"""
+    talk = _talk(item)
+    return len(talk) > 1 and talk[-1][0] == "asked" and "どれですか" in talk[-2][1]
 
 
 def _wrote(session: Session | None) -> bool:

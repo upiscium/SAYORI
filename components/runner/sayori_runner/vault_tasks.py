@@ -216,6 +216,11 @@ def set_done(text: str, today: str) -> str:
     return _replace(text, values)
 
 
+def set_dropped(text: str) -> str:
+    """`status: cancelled`: closed without being done. The dates stay as they are."""
+    return _replace(text, {"status": "cancelled"})
+
+
 def restore(text: str, fields: dict[str, str | bool | None]) -> str:
     """Put back the values of some of `start`, `due`, `status`, `completed`, `backlog`."""
     unknown = set(fields) - set(RESTORE_KEYS)

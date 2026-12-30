@@ -115,7 +115,9 @@ class LoadTest(unittest.TestCase):
             self.assertNotIn("Memo", cache.read_text(encoding="utf-8"))
             self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
 
-    def test_the_lists_come_from_the_vaults_settings_and_bad_settings_fail(self) -> None:
+    def test_the_lists_come_from_the_vaults_settings_and_bad_ones_stop_only_the_ledger(
+        self,
+    ) -> None:
         settings = {
             "expense_categories": ["食費"],
             "payment_methods": ["現金"],
@@ -124,8 +126,18 @@ class LoadTest(unittest.TestCase):
         v = vault(**{vault_ask.SETTINGS: json.dumps(settings)})
         self.assertEqual(vault_ask.load(v).lists.income, ("給料",))
         v.put(vault_ask.SETTINGS, "{")
-        with self.assertRaises(VaultError):
-            vault_ask.load(v)
+        ctx = vault_ask.load(v)
+        self.assertIsNone(ctx.lists)
+        self.assertEqual(ctx.tasks[0].title, "牛乳を買う")
+        self.assertIn(vault_ask.NO_LEDGER, vault_ask.rules(ctx))
+        self.assertIn("1. 牛乳を買う", vault_ask.rules(ctx))
+        before = dict(v.files)
+        spent = {"kind": "ledger_expense", "amount": 500, "cat": "食費", "pay": "現金"}
+        refused = vault_ask.apply([spent], ctx, v, NOW, "x")
+        self.assertEqual((refused.outcome, refused.text), ("failed", vault_ask.NO_LEDGER))
+        self.assertEqual(v.files, before)
+        done = vault_ask.apply([{"kind": "task_done", "task": 1}], ctx, v, NOW, "x")
+        self.assertEqual(done.outcome, "done")
 
     def test_the_rules_name_the_tasks_by_number_and_say_when_the_vault_is_not_set(self) -> None:
         text = vault_ask.rules(vault_ask.load(vault()))
