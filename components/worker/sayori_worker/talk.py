@@ -245,6 +245,7 @@ class Talk:
         self.cwd = config.data / "talk"  # empty: the talk reads no files
         self.now: Callable[[], datetime] = lambda: datetime.now().astimezone()
         self.went: list[int] = []  # the workers that may go ahead, by what was said to this process
+        self.went_just_now: list[int] = []  # those of the turn before
 
     def tools(self, turn: Turn) -> list[Any]:
         names = "、".join(self.config.projects)
@@ -466,12 +467,14 @@ class Talk:
         return found
 
     def _take_back(self, turn: Turn) -> None:
-        """「やっぱり先に見せて」 right after an order: it does not hang on Claude to see it."""
-        if any(ahead.stops(m["text"]) for m in turn.messages):
-            for n in self.went:
-                if ahead.noted(self.config, n) == ahead.GO:
-                    ahead.note(self.config, n, TAKEN_BACK)
-            self.went = []
+        """「やっぱり先に見せて」 after an order: it does not hang on Claude to see it."""
+        texts = [m["text"] for m in turn.messages]
+        # Right after the order a hint is enough. Later, or with a new order, it may be of another.
+        hint = ahead.said(texts) != ahead.GO and any(map(ahead.takes_back, texts))
+        clear = any(map(ahead.stops, texts))
+        for n in self.went if clear else self.went_just_now if hint else []:
+            if n not in turn.made and ahead.noted(self.config, n) == ahead.GO:
+                ahead.note(self.config, n, TAKEN_BACK)
 
     def _both(self, turn: Turn) -> str | None:
         """With a second order, also one that was refused, the first does not go ahead either."""
@@ -576,6 +579,7 @@ class Talk:
                         break
                     added = await mid.take()
                     turn.messages += added
+                    self._take_back(turn)
                     turn.old, turn.told = True, 0.0
                     text = "\n\n".join(m["text"] for m in added)
                     again = f"（今：{stamp(self.now())}）\n{midturn.AGAIN}\n{text}"
@@ -641,6 +645,7 @@ class Talk:
                 await self._tell("".join(turn.live))
             raise
         finally:
+            self.went_just_now = [n for n in turn.made if n in self.went]
             beat.cancel()
 
     async def _answer(self, turn: Turn, before: dict[str, Any] | None) -> str | None:

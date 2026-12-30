@@ -155,7 +155,9 @@ def _second_thought(inbox: Inbox, task: dict[str, Any]) -> bool:
     """The owner wrote of going out in an answer to the worker, after the order."""
     for ask in task["worker"]["asks"]:
         answer = inbox.get_ask(ask["id"])["worker"]["answer"] or {}
-        texts = [answer.get("reason") or "", *map(str, (answer.get("answers") or {}).values())]
+        # With the questions: 「GitHub に出してよいですか？」「いいえ」.
+        texts = [answer.get("reason") or ""]
+        texts += [f"{q}\n{a}" for q, a in (answer.get("answers") or {}).items()]
         if any(map(ahead.takes_back, texts)):
             return True
     return False

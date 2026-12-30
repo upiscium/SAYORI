@@ -1171,6 +1171,12 @@ def test_a_check_that_does_not_work_asks(goes, inbox, launched, monkeypatch, bro
         ("Read", {"file_path": "/x"}, {"allow": False}, "done"),
         ("AskUserQuestion", QUESTION, {"answers": {"色は？": "青"}}, "done"),
         ("AskUserQuestion", QUESTION, {"answers": {"色は？": "青。先に見せて"}}, "stopped"),
+        (
+            "AskUserQuestion",
+            QUESTION,
+            {"answers": {"終わったら GitHub に出してよいですか？": "いいえ"}},
+            "stopped",
+        ),
         ("Read", {"file_path": "/x"}, {"allow": False, "reason": "公開しないで"}, "stopped"),
     ],
 )

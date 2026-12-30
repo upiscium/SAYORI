@@ -1,6 +1,7 @@
 """What counts as「Draft PRまで」, and what the check before it goes out finds."""
 
 import re
+import time
 
 import pytest
 
@@ -83,6 +84,15 @@ def test_said_plainly_at_the_end_it_counts(text):
         "公開前に一度声をかけて。並びを直して、Draft PRまで",
         "出す時は一言ちょうだい。並びを直して、Draft PRまで",
         "GitHubには上げないで。並びを直して、Draft PRまで",
+        "公開はだめ。並びを直して、Draft PRまで",
+        "PRは出すな。並びを直して、Draft PRまで",
+        "pushはやめて。並びを直して、Draft PRまで",
+        "差分を見てから決める。並びを直して、Draft PRまで",
+        "確認が済んでから。並びを直して、Draft PRまで",
+        "終わったら確認する。並びを直して、Draft PRまで",
+        "確認を挟んで、Draft PRまで",
+        "チェックを入れて、Draft PRまで",
+        "一旦止めて、Draft PRまで",
         # For another task.
         "作業12の続きをDraft PRまで",
         "READMEの誤字を直して。動いている作業12をDraft PRまで進めて",
@@ -138,12 +148,25 @@ def test_of_many_messages_the_last_counts_and_a_stop_in_any_holds():
         ("青。GitHub には出さないで", True),
         ("公開しないで、先に見せて", True),
         ("青。GitHub に出すのは待つ", True),
+        ("GitHub に出してよいですか？\nいいえ", True),
+        ("PRはまだ", True),
+        ("PRは作らないで", True),
+        ("見てから決める", True),
+        ("やっぱり確認してからにして", True),
+        ("後で確認する", True),
+        ("色は？\n青", False),
         ("青", False),
         ("表の形で、日付も入れて", False),
     ],
 )
 def test_what_an_answer_takes_back(text, want):
     assert ahead.takes_back(text) is want
+
+
+def test_long_blanks_are_read_quickly():
+    began = time.monotonic()
+    ahead.said(["公開" + " " * 20_000 + "x。Draft PRまで"])
+    assert time.monotonic() - began < 2
 
 
 # In two parts, so that no scanner takes this file for a leak.

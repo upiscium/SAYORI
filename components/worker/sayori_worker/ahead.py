@@ -42,14 +42,23 @@ OTHER = re.compile(
 # Anywhere: the owner wants to see it first, or does not want it out.
 STOP = re.compile(
     r"見せ|待って|目を通|(?:前|先)に.{0,6}(?:見|聞|確認|相談|連絡|知らせ|教え)"
-    r"|(?:出さ|上げ|あげ|(?:公開|push|プッシュ)\s*(?:は|を)?\s*(?:し)?)(?:ない|なく|ず)"
+    r"|(?:出さ|上げ|あげ|(?:公開|push|プッシュ)\s{0,3}(?:は|を)?\s{0,3}(?:し)?)(?:ない|なく|ず)"
     r"|(?:私|わたし|僕|ぼく|俺|自分)[にがも]|(?:見|読んで?|確認し|チェックし)て(?:もら|いただ)"
-    r"|(?:確認|チェック|ok|オーケー|許可|承認|了承|了解|合図|返事)\s*[をがの]?\s*"
+    r"|(?:確認|チェック|ok|オーケー|許可|承認|了承|了解|合図|返事)\s{0,3}[をがの]?\s{0,3}"
     r"(?:もら|いただ|出(?:た|し|る|す)|取|とっ|得|経|来|くれ)"
+    r"|(?:確認|チェック).{0,3}(?:挟|入れ|済|終|する(?:$|[ねよか]))|見て(?:から|決)|[一1]旦|止めて"
+    r"|やっぱ.{0,12}(?:確認|見|聞|やめ|待)"
     r"|レビュー|声を?(?:かけ|掛け)|[一ひ](?:言|こと|声)|手元(?:だけ|まで|に(?:置|残|留))"
 )
 # A sentence about going out. With a condition in it, that condition may be for this order.
-OUT = re.compile(r"出[すしせさ]|公開|push|プッシュ|github|\bpr\b|プルリク|上げ|あげ")
+OUT = re.compile(r"出[すしせさ]|公開|push|プッシュ|github|(?<![a-z])pr(?![a-z])|プルリク|上げ|あげ")
+NEVER = re.compile(
+    r"だめ|ダメ|駄目|禁止|やめ|止め|不要|いらない|無し|なし|[すくう]な(?:$|[,よ])|まだ"
+)
+# In an answer to the worker, or right after an order: each is enough.
+DOUBT = re.compile(
+    r"見て|見る|確認|やめ|止め|待[っつ]|保留|てから|だめ|ダメ|駄目|やっぱ|draft|ドラフト"
+)
 # What the owner may have taken from somewhere else. The innermost brackets first.
 FENCED = re.compile(
     r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|<(\w+)[^>]*>.*?(?:</\1>|\Z)|^[^\S\n]*[>＞|｜][^\n]*",
@@ -78,13 +87,15 @@ def stops(text: str) -> bool:
     """Whether the owner wants to see it first, or does not want it out, by what they write here."""
     plain = _plain("".join(c for c in text if unicodedata.category(c) != "Cf"))
     return bool(STOP.search(plain)) or any(
-        OUT.search(line) and CONDITION.search(line) for line in plain.split("\n")
+        OUT.search(line) and (CONDITION.search(line) or NEVER.search(line))
+        for line in plain.split("\n")
     )
 
 
 def takes_back(text: str) -> bool:
-    """The same for what the owner says while the work goes on, where a word on it is enough."""
-    return stops(text) or bool(OUT.search(_plain(text)))
+    """The same for what is said while the work goes on, where a word on it is enough."""
+    plain = _plain(text)
+    return stops(text) or bool(OUT.search(plain) or DOUBT.search(plain))
 
 
 def said(messages: list[str]) -> str | None:

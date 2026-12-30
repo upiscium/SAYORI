@@ -993,11 +993,25 @@ def test_the_owner_can_take_the_words_back(open_role):
     assert "間に合いません" in open_role.claude.answers[-1]
 
 
-def test_a_word_against_it_right_after_does_not_hang_on_claude(open_role):
+def test_a_word_against_it_that_comes_into_the_next_answer(open_role):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "ありがとう", "考え", adds(open_role, "やっぱり先に見せて"), pause(), "中")
+    assert "後から" in ahead.noted(open_role.config, 41)
+
+
+@pytest.mark.parametrize(
+    "word", ["やっぱり出す前に見せて", "Draft PRはやめて", "やっぱり確認してからにして"]
+)
+def test_a_word_against_it_right_after_does_not_hang_on_claude(open_role, word):
     say(open_role, "直して。Draft PRまで", ORDER, "始めました")
     say(open_role, "ありがとう", "はい")
     assert ahead.noted(open_role.config, 41) == ahead.GO
-    say(open_role, "やっぱり出す前に見せて", "はい")
+    say(open_role, word, "はい")
+    # Later, a word that may be of anything takes nothing back.
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "ありがとう", "はい")
+    say(open_role, "この文を見て", "はい")
+    assert ahead.noted(open_role.config, 42) == ahead.GO
     assert "後から" in ahead.noted(open_role.config, 41)
 
 
