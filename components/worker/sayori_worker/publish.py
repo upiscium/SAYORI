@@ -1,25 +1,41 @@
 """Put a finished task on GitHub: a push of its one commit and a Draft PR, after the owner's GO.
 
+The GO comes at the end, or came with the order (「Draft PRまで」, see `ahead`). In that case the
+program looks for what should not be in public first, and asks after all when it finds something.
+
 The program does it, not the worker, and only what the owner saw: the commit is named by its hash,
 and the title and the text are the ones that were shown.
 """
 
 import asyncio
 import json
+import re
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import workspace
+from . import ahead, leaks, workspace
 from .config import Config, Project
 from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, stored
+from .policy import QUESTION_TOOL
 from .workspace import WorkspaceError
 
 TOOL = "publish"
 TITLE_MAX = 70
 MAX_TRIES = 3
 RETRY_SECONDS = 900  # the launcher may build a shell first
+WHY = "聞く理由"  # the name under which the owner sees it
+MAX_ADDED = 400_000  # characters the check reads
+# What counts from the moment it is out (CI and what it puts in), and what this check is made of.
+GUARDED = re.compile(
+    r"(^|/)(\.github|\.kumiki|\.claude|deploy|nix)/"
+    r"|(^|/)(\.env[^/]*|\.gitattributes|\.gitmodules|\.mcp\.json|CODEOWNERS|[Jj]ustfile"
+    r"|Dockerfile[^/]*|action\.ya?ml|(docker-)?compose[^/]*\.ya?ml)$"
+    r"|(^|/)sayori_worker/(ahead|leaks|publish|policy|hook)\.py$|(^|/)sayori_inbox/auth\.py$"
+)
+DONE = "Draft PR を出しました"
 FOOTER = "🤖 作業役（Claude）が作った変更です。"
 
 
@@ -36,9 +52,12 @@ def waiting(config: Config, task_id: int) -> bool:
     return _file(config, task_id).exists()
 
 
-def _ask(inbox: Inbox, task_id: int, asked: dict[str, Any]) -> dict[str, Any]:
+def _ask(
+    inbox: Inbox, task_id: int, asked: dict[str, Any], went_ahead: bool = False
+) -> dict[str, Any]:
     """Store the ask, or read the one that is there: the inbox keeps one for a call."""
-    return asyncio.run(stored(lambda: inbox.ask(task_id, _call(task_id), TOOL, asked)))
+    more = {"ahead": True} if went_ahead else {}
+    return asyncio.run(stored(lambda: inbox.ask(task_id, _call(task_id), TOOL, asked, **more)))
 
 
 def _known(config: Config, task_id: int, repository: str) -> str | None:
@@ -71,19 +90,115 @@ def _asked(
     new = workspace.git(config, task_id, "rev-list", "--count", head, "--not", f"--remotes={known}")
     if new.strip() != "1":
         return "元のブランチに、まだ GitHub に無い commit があります。"
-    changed = workspace.git(
-        config, task_id, "diff", "--name-only", "--no-renames", "-z", f"{head}~1", head
-    )
     return {
         "repository": project.github,
         "base": project.base.removeprefix(f"{known}/"),
         "branch": workspace.branch(task_id),
         "commit": head,
         "files": stat,
-        "workflows": any(name.startswith(".github/") for name in changed.split("\0")),
+        "workflows": any(n.startswith(".github/") for n in _names(config, task_id, head)),
         "title": _title(title) or f"作業 {task_id} の変更",
         "body": f"{report}\n\n{FOOTER}".replace("\0", ""),
     }
+
+
+def _names(config: Config, task_id: int, commit: str) -> list[str]:
+    names = workspace.git(
+        config, task_id, "diff", "--name-only", "--no-renames", "-z", f"{commit}~1", commit
+    )
+    return [n for n in names.split("\0") if n]
+
+
+def _added(config: Config, task_id: int, commit: str) -> Iterator[tuple[str, str]]:
+    """Every line the commit adds, with its place, and what else of the commit is in public."""
+    names = _names(config, task_id, commit)
+    for name in names:
+        yield "ファイルの名前", name
+        # `--text`: a `.gitattributes` of the worker could else make git leave the lines out.
+        diff = workspace.git(
+            config,
+            task_id,
+            *("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--text"),
+            *("--unified=0", f"{commit}~1", commit, "--", f":(top,literal){name}"),
+        )
+        number, inside = 0, False
+        for line in diff.split("\n"):
+            head = re.match(r"@@ -\S+ \+(\d+)", line)
+            if head:
+                number, inside = int(head[1]), True
+            elif inside and line.startswith("+"):
+                yield f"{name} の {number} 行目", line[1:]
+                number += 1
+    for line in workspace.git(config, task_id, "log", "-1", "--format=%B", commit).split("\n"):
+        yield "commit の文", line
+
+
+def _people(config: Config, task_id: int, *what: str) -> set[str]:
+    return set(
+        workspace.git(config, task_id, "log", "--format=%an <%ae>%n%cn <%ce>", *what).split("\n")
+    ) - {""}
+
+
+def _reached_out(inbox: Inbox, task: dict[str, Any]) -> bool:
+    """The owner let the worker do something outside its sandbox: what it saw there may be in the
+    text in a form no program knows."""
+    if any(c.get("command") for c in task["worker"].get("checks", [])):
+        return True
+    for ask in task["worker"]["asks"]:
+        worker = inbox.get_ask(ask["id"])["worker"]
+        if worker["tool"] != QUESTION_TOOL and (worker["answer"] or {}).get("allow") is True:
+            return True
+    return False
+
+
+def _why_ask(
+    config: Config, inbox: Inbox, task: dict[str, Any], asked: dict[str, Any]
+) -> str | None:
+    """Why this change does not go without a look of the owner. None: it goes."""
+    task_id, commit = task["id"], asked["commit"]
+    if config.hidden is None:
+        return "この使い方は、設定で止まっています"
+    if _reached_out(inbox, task):
+        return "作業の途中で、隔離の外の操作を許可しています"
+    before = workspace.carried(config, task_id)
+    if before is not None and not _went_out(config, before):
+        return f"前の作業 {before} の変更も入っていて、それはまだ GitHub に出ていません"
+    guarded = [
+        n
+        for n in _names(config, task_id, commit)
+        if GUARDED.search(n) or workspace.DEPENDENCY_FILES.search(n)
+    ]
+    if guarded:
+        return "出した時点で効くものか、守りの部分を変えています（" + "、".join(guarded[:5]) + "）"
+    if not _people(config, task_id, "-1", commit) <= _people(config, task_id, f"{commit}~1"):
+        return "commit に付く名前かメールアドレスが、このリポジトリで初めてのものです"
+    if any(re.search(r"[\ufffd\x00-\x1f]", n) for n in _names(config, task_id, commit)):
+        return "名前を読めないファイルが入っています"
+    counts = workspace.git(
+        config, task_id, "diff", "--numstat", "--no-renames", "-z", f"{commit}~1", commit
+    )
+    if any(c.startswith("-\t") for c in counts.split("\0")):
+        return "文として読めないファイル（画像など）が入っています"
+    lines = list(_added(config, task_id, commit))
+    if any("\0" in line for _, line in lines):  # git looks for these at the start only
+        return "文として読めないファイルが入っています"
+    if sum(len(line) + 1 for _, line in lines) > MAX_ADDED:
+        return "変更が大きく、全部は調べられません"
+    lines += [("題", asked["title"])]
+    lines += [("本文", line) for line in asked["body"].split("\n")]
+    found = leaks.find(lines, config.hidden)
+    return "公開してよいか分からないものがあります：" + "／".join(found) if found else None
+
+
+def _went_out(config: Config, task_id: int) -> bool:
+    if not waiting(config, task_id):
+        return False
+    return _load(config, task_id).get("ended", ["", ""])[1].startswith(DONE)
+
+
+def goes(config: Config, task_id: int) -> bool:
+    """It was allowed with the order: there is nothing to wait for."""
+    return waiting(config, task_id) and _load(config, task_id).get("ahead") is True
 
 
 def _save(config: Config, task_id: int, saved: dict[str, Any]) -> None:
@@ -99,18 +214,48 @@ def _load(config: Config, task_id: int) -> dict[str, Any]:
 
 
 def propose(
-    config: Config, project: Project, inbox: Inbox, task_id: int, title: str, report: str, stat: str
+    config: Config,
+    project: Project,
+    inbox: Inbox,
+    task: dict[str, Any],
+    title: str,
+    report: str,
+    stat: str,
 ) -> str | None:
-    """Ask the owner. None when it was asked, else why this change stays on this host."""
+    """Ask the owner, or note that it goes without. None when that is done, else why this change
+    stays on this host."""
+    task_id = task["id"]
     try:
         asked = _asked(config, project, task_id, title, report, stat)
     except WorkspaceError as exc:
         return f"GitHub に出す準備ができませんでした（{exc}）。"
     if isinstance(asked, str):
         return asked
-    _save(config, task_id, {"asked": asked, "report": report, "tries": 0})
+    free = False
+    said = ahead.noted(config, task_id)
+    if said is not None:  # the owner wrote it, so they hear why they are asked after all
+        why: str | None = said
+        if said == ahead.GO:
+            try:
+                why = _why_ask(config, inbox, task, asked)
+            except Exception as exc:  # noqa: BLE001 — a check that fails has found nothing out
+                why = f"出す前の検査が動きませんでした（{type(exc).__name__}）"
+        free = why is None
+        if why is not None:
+            asked[WHY] = f"「Draft PRまで」とありましたが、聞きます。{why}"
+    saved = {"asked": asked, "report": report, "tries": 0, "ahead": free}
+    _save(config, task_id, saved)
+    if free and (said := ahead.noted(config, task_id)) != ahead.GO:  # while it was checked
+        asked[WHY], free = f"「Draft PRまで」とありましたが、聞きます。{said}", False
+        _save(config, task_id, saved | {"ahead": False})
     try:
-        _ask(inbox, task_id, asked)
+        try:
+            _ask(inbox, task_id, asked, free)
+        except Refused:
+            if not free:
+                raise
+            _save(config, task_id, saved | {"ahead": False})  # an inbox of the version before
+            _ask(inbox, task_id, asked)
     except (Conflict, NeedsGo, Refused):
         _file(config, task_id).unlink()
         return "GitHub に出すかを、受信箱で聞けませんでした。"
@@ -159,7 +304,7 @@ def settle(config: Config, inbox: Inbox, task_id: int) -> tuple[str, str] | None
     while there is no answer. Safe to do again: it may have stopped half way."""
     saved = _load(config, task_id)
     if "ended" not in saved:
-        ended = _settle(config, inbox, task_id, saved["asked"])
+        ended = _settle(config, inbox, task_id, saved["asked"], saved.get("ahead") is True)
         if ended is None:
             return None
         # First, so a report that is cut still says it.
@@ -171,10 +316,10 @@ def settle(config: Config, inbox: Inbox, task_id: int) -> tuple[str, str] | None
 
 
 def _settle(
-    config: Config, inbox: Inbox, task_id: int, asked: dict[str, Any]
+    config: Config, inbox: Inbox, task_id: int, asked: dict[str, Any], went_ahead: bool
 ) -> tuple[str, str] | None:
     kept = f"変更は手元のブランチ {asked['branch']} にあります。"
-    ask = _ask(inbox, task_id, asked)
+    ask = _ask(inbox, task_id, asked, went_ahead)
     if ask["worker"]["input"] != asked:
         return "failed", f"本人が見た内容と違うため、GitHub に出していません。{kept}"
     if ask["state"] != "resumed":
@@ -215,4 +360,5 @@ def _settle(
             "failed",
             f"ブランチ {asked['branch']} は GitHub に出しましたが、Draft PR を作れませんでした。",
         )
-    return "done", f"Draft PR を出しました：{link}"
+    how = "（「Draft PRまで」と頼まれていたので、聞かずに）" if answer.get("ahead") else ""
+    return "done", f"{DONE}{how}：{link}"

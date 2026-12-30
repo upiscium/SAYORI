@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from sayori_worker import cli, publish, session, workspace
+from sayori_worker import ahead, cli, publish, session, workspace
 from sayori_worker.config import Config, Project
 from sayori_worker.inbox import Conflict, InboxError, NeedsGo, Refused
 
@@ -75,16 +75,23 @@ class FakeInbox:
                 text += f"\n確認が抜けています：{c['what']}"
         self.tasks[task_id] |= {"state": outcome, "summary": text}
 
-    def ask(self, task_id, tool_use_id, tool, tool_input):
+    def get_ask(self, ask_id):
+        return next(a for a in self.asks.values() if a["id"] == ask_id)
+
+    def ask(self, task_id, tool_use_id, tool, tool_input, ahead=False):
         if self.down:
             raise InboxError("down")
         if tool_use_id not in self.asks:
+            if self.tasks[task_id]["state"] not in ("running", "waiting"):
+                raise Conflict("409")
             worker = {"task_id": task_id, "tool": tool, "input": tool_input, "answer": None}
             state = "needs_answer" if tool == "AskUserQuestion" else "awaiting_go"
+            if ahead:
+                worker["answer"], state = {"allow": True, "ahead": True}, "resumed"
             ask = {"id": 100 + len(self.asks), "state": state, "worker": worker}
             self.asks[tool_use_id] = ask
             self.tasks[task_id]["worker"]["asks"].append(ask)
-            self.tasks[task_id]["state"] = "waiting"
+            self.tasks[task_id]["state"] = "running" if ahead else "waiting"
         return self.asks[tool_use_id]
 
     def check(self, task_id, tool_use_id, tool_input):
@@ -1013,3 +1020,307 @@ def test_no_prompt_names_a_file_to_put_in():
     out = session.no_files("前の結果 @/home/x/token と @~/y")
     assert "@" not in out and "＠/home/x/token" in out
     assert session.no_files("そのまま") == "そのまま"
+
+
+# --- 「Draft PRまで」: it goes to GitHub without an ask at the end
+
+
+@pytest.fixture
+def goes(github):
+    config, bare, bin_ = github
+    return replace(config, hidden=("Mars",)), bare, bin_
+
+
+def ordered(config, inbox, said=ahead.GO):
+    return cli.dispatch(config, inbox, "P", "x", said=said)[0]
+
+
+def writes(text="b\n", name="b.txt", title="足す", report="書いた"):
+    def end(config, inbox, task):
+        file = config.worktree(task["id"]) / name
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_bytes(text if isinstance(text, bytes) else text.encode())
+        return session.Outcome("done", report, title)
+
+    return end
+
+
+def asked_why(inbox, i):
+    """Why it was asked after all."""
+    ask = inbox.asks[f"publish-{i}"]
+    assert ask["state"] == "awaiting_go"
+    return ask["worker"]["input"][publish.WHY]
+
+
+def test_an_order_with_the_words_goes_to_github_at_once(goes, inbox, launched, monkeypatch):
+    config, bare, bin_ = goes
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "done"
+    assert branches(bare) == ["main", f"worker/{i}"]
+    asked = inbox.asks[f"publish-{i}"]["worker"]["input"]
+    assert sh("git", "rev-parse", f"worker/{i}", cwd=bare).strip() == asked["commit"]
+    assert publish.WHY not in asked and (bin_ / "body").read_text() == asked["body"]
+    assert "--draft" in (bin_ / "args").read_text().splitlines()
+    told = inbox.tasks[i]["summary"]
+    assert "聞かずに" in told and "pull/1" in told and "書いた" in told
+    # Nothing is left to do, and a second run does nothing.
+    (bin_ / "args").unlink()
+    assert cli.tick(config, inbox) == [] and cli.run(config, inbox, i) == "not running"
+    assert not (bin_ / "args").exists()
+
+
+def test_what_was_not_understood_is_asked_with_the_reason(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    fake_session(monkeypatch, writes(), writes())
+    i = ordered(config, inbox, "条件が付いていました")
+    assert cli.run(config, inbox, i) == "stopped"
+    assert "条件が付いていました" in asked_why(inbox, i) and branches(bare) == ["main"]
+    plain = ordered(config, inbox, None)
+    assert cli.run(config, inbox, plain) == "stopped"
+    assert publish.WHY not in inbox.asks[f"publish-{plain}"]["worker"]["input"]
+
+
+@pytest.mark.parametrize(
+    ("end", "why"),
+    [
+        (writes("a\n10.1.2.3\n"), "b.txt の 2 行目：アドレス"),
+        (writes("on mars\n"), "b.txt の 1 行目：設定で隠す"),
+        (writes(title="10.1.2.3 を直す"), "題：アドレス"),
+        (writes(report="よい\n10.1.2.3"), "本文：アドレス"),
+        (writes(name="10.1.2.3.txt"), "ファイルの名前：アドレス"),
+        (writes(b"\0\1\2"), "読めないファイル"),
+        (writes(b"a\n" * 5000 + b"\0b\n"), "読めないファイル"),
+        (writes("10%\r-10.1.2.3\n"), "b.txt の 1 行目"),
+        (writes("10.1.2.3\n", "b\r.txt"), "名前を読めない"),
+        (writes("10.1.2.3\n", "b\udcff.txt"), "名前を読めない"),
+        (writes("a\n" * 300_000), "大きく"),
+        (writes(name=".github/workflows/ci.yml"), ".github/workflows/ci.yml"),
+        (writes(name="sub/package.json"), "sub/package.json"),
+        (writes("++ b/x\n10.1.2.3\n"), "b.txt の 2 行目"),
+        (writes("10.1.2.3\n", "-x [a]*?.txt"), "-x [a]*?.txt の 1 行目"),
+        (writes("10.1.2.3\n", "日本.txt"), "日本.txt の 1 行目"),
+    ],
+)
+def test_what_the_check_finds_is_asked(goes, inbox, launched, monkeypatch, end, why):
+    config, bare, bin_ = goes
+    fake_session(monkeypatch, end)
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "stopped"
+    assert why in asked_why(inbox, i)
+    assert "10.1.2.3" not in asked_why(inbox, i).replace("10.1.2.3.txt", "")
+    assert branches(bare) == ["main"]
+    # And then it is as it was: the owner allows what they saw.
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    assert cli.run(config, inbox, i) == "done"
+    assert branches(bare) == ["main", f"worker/{i}"]
+    assert "聞かずに" not in inbox.tasks[i]["summary"].split("---")[0]
+    assert publish.WHY not in (bin_ / "body").read_text()
+
+
+def test_only_what_is_added_is_looked_at(goes, inbox, launched, monkeypatch):
+    """What the repository has is in public already, and so is what goes away."""
+    config, bare, _ = goes
+    repo = config.projects["P"].repo
+    (repo / "a.txt").write_text("10.1.2.3\na\n10.1.2.4\n")
+    sh("git", "commit", "-qam", "old", cwd=repo)
+    sh("git", "push", "-q", "origin", "main", cwd=repo)
+    fake_session(monkeypatch, writes("10.1.2.3\nb\n", "a.txt"))
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "done"
+
+
+def test_attributes_of_the_worker_hide_nothing(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    repo = config.projects["P"].repo
+    (repo / ".gitattributes").write_text("*.txt -diff\n")
+    sh("git", "add", "-A", cwd=repo)
+    sh("git", "commit", "-qm", "attributes", cwd=repo)
+    sh("git", "push", "-q", "origin", "main", cwd=repo)
+    fake_session(monkeypatch, writes("10.1.2.3\n"))
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
+
+
+@pytest.mark.parametrize("broken", ["leaks", "inbox", "off"])
+def test_a_check_that_does_not_work_asks(goes, inbox, launched, monkeypatch, broken):
+    config, bare, _ = goes
+    if broken == "leaks":
+        monkeypatch.setattr(publish.leaks, "find", lambda *_: 1 / 0)
+    if broken == "off":
+        config = replace(config, hidden=None)
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    if broken == "inbox":
+        inbox.ask(i, "toolu_1", "AskUserQuestion", QUESTION)
+        inbox.answer("toolu_1", {"answers": {"色は？": "青"}})
+        inbox.resumed(100)
+        inbox.get_ask = lambda _: (_ for _ in ()).throw(InboxError("down"))
+    assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
+    assert asked_why(inbox, i)
+
+
+@pytest.mark.parametrize(
+    ("tool", "given", "answer", "ends"),
+    [
+        ("Bash", {"command": "x"} | OUT, {"allow": True}, "stopped"),
+        ("Read", {"file_path": "/x"}, {"allow": True}, "stopped"),
+        ("Read", {"file_path": "/x"}, {"allow": False}, "done"),
+        ("AskUserQuestion", QUESTION, {"answers": {"色は？": "青"}}, "done"),
+    ],
+)
+def test_a_look_outside_is_asked(goes, inbox, launched, monkeypatch, tool, given, answer, ends):
+    config, bare, _ = goes
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    inbox.ask(i, "toolu_1", tool, given)
+    inbox.answer("toolu_1", answer)
+    inbox.resumed(100)
+    assert cli.run(config, inbox, i) == ends
+    assert ends == "done" or "隔離の外" in asked_why(inbox, i)
+
+
+def test_a_name_that_is_new_to_the_repository_is_asked(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "other@example.invalid")
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "stopped" and "初めて" in asked_why(inbox, i)
+
+
+def test_taken_back_before_it_goes(goes, inbox, launched, monkeypatch):
+    config, bare, bin_ = goes
+    find = publish.leaks.find
+
+    def late(*given):  # the owner presses while the check runs
+        inbox.tasks[1]["state"] = "closed"
+        return find(*given)
+
+    monkeypatch.setattr(publish.leaks, "find", late)
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "taken back"
+    assert branches(bare) == ["main"] and not (bin_ / "args").exists()
+    assert inbox.tasks[i]["state"] == "closed"
+
+
+def test_it_goes_out_once_after_a_stop_half_way(goes, inbox, launched, monkeypatch):
+    config, bare, bin_ = goes
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    gh, calls = publish._gh, []
+
+    def dies(args, *more):
+        calls.append(args[1])
+        if len(calls) == 2:
+            gh(args, *more)
+            raise KeyboardInterrupt  # made, and the program is gone before it could note it
+        return gh(args, *more)
+
+    monkeypatch.setattr(publish, "_gh", dies)
+    with pytest.raises(KeyboardInterrupt):
+        cli.run(config, inbox, i)
+    (bin_ / "there").write_text("https://github.example/pull/1\n")
+    old(inbox, i)
+    assert cli.tick(config, inbox) == [i]
+    assert cli.run(config, inbox, i) == "done"
+    assert calls == ["list", "create", "list"]  # not a second one
+    assert inbox.tasks[i]["summary"].count("pull/1") == 1
+
+
+def test_an_inbox_that_is_down_at_that_moment(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    find = publish.leaks.find
+
+    def down(*given):
+        inbox.down = True
+        return find(*given)
+
+    monkeypatch.setattr(publish.leaks, "find", down)
+    monkeypatch.setattr("sayori_worker.inbox.asyncio.sleep", lambda _: _nothing())
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "later" and branches(bare) == ["main"]
+    inbox.down = False
+    old(inbox, i)
+    assert cli.tick(config, inbox) == [i]
+    assert cli.run(config, inbox, i) == "done" and branches(bare) == ["main", f"worker/{i}"]
+
+
+async def _nothing():
+    pass
+
+
+@pytest.mark.parametrize("before_out", [True, False])
+def test_a_follow_up_goes_only_on_top_of_what_is_out(
+    goes, inbox, launched, monkeypatch, before_out
+):
+    config, bare, _ = goes
+    fake_session(monkeypatch, writes(), writes(name="c.txt"))
+    first = ordered(config, inbox, ahead.GO if before_out else None)
+    cli.run(config, inbox, first)
+    if not before_out:
+        inbox.answer(f"publish-{first}", {"allow": False})
+        cli.tick(config, inbox)
+        cli.run(config, inbox, first)
+    monkeypatch.setattr(ahead, "noted", lambda *_: ahead.GO)
+    second, ended = follow(config, inbox, first)
+    assert ended == ("done" if before_out else "stopped")
+    assert before_out or f"前の作業 {first}" in asked_why(inbox, second)
+
+
+@pytest.mark.parametrize(
+    ("source", "text", "want"),
+    [
+        ("manual", "直して。Draft PRまで", ahead.GO),
+        ("manual", "直して。Draft PRまで？", "頼む文の最後"),
+        ("manual", "直して", None),
+        ("sayori", "直して。Draft PRまで", None),
+        ("muse", "直して。Draft PRまで", None),
+    ],
+)
+def test_only_the_order_of_the_owner_counts(config, inbox, launched, source, text, want):
+    task = inbox.create_task(text, "P")
+    task |= {"state": "requested", "source": source}
+    assert cli.tick(config, inbox) == [task["id"]]
+    noted = ahead.noted(config, task["id"])
+    assert noted == want or noted.startswith(want)
+
+
+def test_a_text_for_the_worker_does_not_count(config, inbox, launched):
+    i, _ = cli.dispatch(config, inbox, "P", "直して。Draft PRまで")
+    assert ahead.noted(config, i) is None
+
+
+def test_the_words_taken_back_while_it_is_checked(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    find = publish.leaks.find
+
+    def late(*given):
+        ahead.note(config, 1, "後から")
+        return find(*given)
+
+    monkeypatch.setattr(publish.leaks, "find", late)
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
+    assert "後から" in asked_why(inbox, i) and not publish.goes(config, i)
+
+
+def test_an_inbox_of_the_version_before_asks(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    ask = inbox.ask
+
+    def old_ask(*given, **more):
+        if more:
+            raise Refused("422")
+        return ask(*given)
+
+    inbox.ask = old_ask
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
+    inbox.answer(f"publish-{i}", {"allow": True})
+    cli.tick(config, inbox)
+    assert cli.run(config, inbox, i) == "done"

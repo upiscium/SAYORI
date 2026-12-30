@@ -170,7 +170,7 @@ uv run python -m sayori_inbox.passphrase
 - `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、取り消す（`closed`）。取り消すと、待っている質問と予約も閉じ、動いている作業役は、次に受信箱へ知らせる時に断られる（数秒で自分で止まるのは、`components/worker` がその確かめを持つ版から）。「GitHub に出す」を許可した後は 409。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えか、これから行う確認が残っていれば 409。`failed` は、残りを `closed` にする。
-- `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
+- `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。`ahead` が true なら（`publish` だけ。ほかは 422）、本人が頼む文で許可したものとして `resumed` で残し、誰にも聞かない。この後は、作業を取り消せない（409）。先に取り消されていれば 409。
 - `GET /internal/worker/asks`：`state` は `open`（既定。`needs_answer`・`awaiting_go`）・`answered`。
 - `GET /internal/worker/asks/{ask_id}`：質問 1 件（状態によらず返す）。承認の `worker.shown` は、本人に見せる操作の全文（見えない文字は `⟦U+202E⟧` の形。Bash のコマンドは必ず最後に置く）。`worker.task_title` は作業の題。
 - `POST /api/worker/asks/{ask_id}/answer`：画面から答える。

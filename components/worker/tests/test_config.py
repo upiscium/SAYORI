@@ -47,3 +47,24 @@ def test_missing_settings_do_not_show_the_path(tmp_path):
     with pytest.raises(ConfigError) as exc:
         load(str(tmp_path / "SECRET.toml"))
     assert "SECRET" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("more", "want"),
+    [
+        ("", None),
+        ('[ahead]\nhidden = [" Mars ", "b"]', ("Mars", "b")),
+        ("[ahead]", ConfigError),
+        ("[ahead]\nhidden = []", ConfigError),
+        ('[ahead]\nhidden = "Mars"', ConfigError),
+        ('[ahead]\nhidden = ["a", " "]', ConfigError),
+    ],
+)
+def test_the_words_to_hide(tmp_path, more, want):
+    file = write(tmp_path, tmp_path / "data")
+    Path(file).write_text(Path(file).read_text() + more)
+    if want is ConfigError:
+        with pytest.raises(ConfigError):
+            load(file)
+    else:
+        assert load(file).hidden == want

@@ -30,8 +30,6 @@ def _run(args: list[str], cwd: Path, timeout: int = 120, env: dict[str, str] | N
             args,
             cwd=cwd,
             capture_output=True,
-            text=True,
-            errors="replace",
             timeout=timeout,
             env=env,
         )
@@ -39,7 +37,8 @@ def _run(args: list[str], cwd: Path, timeout: int = 120, env: dict[str, str] | N
         raise WorkspaceError(f"{args[0]} を実行できませんでした（{type(exc).__name__}）") from None
     if done.returncode != 0:
         raise WorkspaceError(f"{args[0]} が失敗しました（終了コード {done.returncode}）")
-    return done.stdout
+    # As it is: `text=True` would turn a CR inside a line or a name into the end of it.
+    return done.stdout.decode(errors="replace")
 
 
 def git_dir(config: Config, task_id: int) -> Path:

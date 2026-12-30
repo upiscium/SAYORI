@@ -281,9 +281,18 @@ def _ask_title(tool: str, tool_input: dict[str, Any]) -> str:
 
 
 def create_ask(
-    path: str, task_id: int, tool_use_id: str, tool: str, tool_input: dict[str, Any]
+    path: str,
+    task_id: int,
+    tool_use_id: str,
+    tool: str,
+    tool_input: dict[str, Any],
+    ahead: bool = False,
 ) -> tuple[int, bool]:
-    """Return (item_id, created). The tool call is the key: the same call is stored once."""
+    """Return (item_id, created). The tool call is the key: the same call is stored once.
+
+    `ahead`: the human allowed it with the order. It is kept as allowed and taken up, so nobody is
+    asked, and from here on the task cannot be taken back: one that was before is a 409.
+    """
     with transaction(path) as conn:
         row = conn.execute(
             "SELECT item_id, task_id FROM worker_asks WHERE tool_use_id = ?", (tool_use_id,)
@@ -295,15 +304,29 @@ def create_ask(
         _task(conn, task_id, ACTIVE_TASK_STATES)
         if tool == shown.PUBLISH_TOOL and _scheduled(conn, task_id):
             raise Conflict("the task has a check to come")  # its work is not over
+        if ahead and _unfinished(conn, task_id):
+            raise Conflict("the task waits for something else")
         _drop_scheduled(conn, task_id)
         state = "needs_answer" if tool == QUESTION_TOOL else "awaiting_go"
+        if ahead:
+            state = "resumed"
         item_id = _insert_item(conn, "worker_ask", state, _ask_title(tool, tool_input), "", None)
         conn.execute(
-            "INSERT INTO worker_asks (item_id, task_id, tool_use_id, tool, input)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (item_id, task_id, tool_use_id, tool, json.dumps(tool_input, ensure_ascii=False)),
+            "INSERT INTO worker_asks (item_id, task_id, tool_use_id, tool, input, answer)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                item_id,
+                task_id,
+                tool_use_id,
+                tool,
+                json.dumps(tool_input, ensure_ascii=False),
+                json.dumps({"allow": True, "ahead": True}) if ahead else None,
+            ),
         )
         _event(conn, item_id, "created", "sayori")
+        if ahead:
+            _event(conn, item_id, "answered", "sayori", "頼む文の「Draft PRまで」で許可")
+            return item_id, True
         _set_state(conn, task_id, "waiting")
         return item_id, True
 

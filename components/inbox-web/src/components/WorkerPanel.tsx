@@ -541,8 +541,8 @@ function Operation({ item, busy, act, href }: Props & InTask) {
         )}
       </Message>
       {answer && (
-        <Message from="あなた" at={answeredAt(item)}>
-          <p>{answer.allow ? "許可しました。" : `却下しました。${answer.reason ?? ""}`}</p>
+        <Message from={answer.ahead ? "SAYORI" : "あなた"} at={answer.ahead ? item.created_at : answeredAt(item)}>
+          <p>{answer.ahead ? "頼む文の「Draft PRまで」により、聞かずに進めました。" : answer.allow ? "許可しました。" : `却下しました。${answer.reason ?? ""}`}</p>
         </Message>
       )}
     </>

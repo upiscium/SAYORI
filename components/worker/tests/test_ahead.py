@@ -1,0 +1,190 @@
+"""What counts as「Draft PRまで」, and what the check before it goes out finds."""
+
+import re
+
+import pytest
+
+from sayori_worker import ahead, leaks, publish
+
+LONG = "あ" * 700
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "READMEの誤字を直して。Draft PRまで。",
+        "READMEの誤字を直してほしい．\nDraft PRまで進めてほしい．",
+        "talk.pyの並びを直してDraft PRまで",
+        "作業12の続きをDraft PRまで",
+        "並びを直して、draft pr まで出しておいてください！",
+        "並びを直して，ＤｒａｆｔＰＲまでお願いします．",
+        "許可の画面の文を短くして。今回はDraft PRまで",
+        "merge はしないで、Draft PRまで",
+        "動作を確認して、Draft PRまで",
+        "「古い順」を「新しい順」にして。Draft PRまでで大丈夫です",
+        "Draft PRまで\n\n",
+    ],
+)
+def test_said_plainly_at_the_end_it_counts(text):
+    assert ahead.said([text]) == ahead.GO
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "並びを直して。Draft PRまで？",
+        "Draft PRまで進めてよいか考えて",
+        "Draft PRまでは進めないで",
+        "Draft PRまで進めない",
+        "Draft PRまでの流れを文書にして",
+        "Draft PRまで書けば聞かない形にして",
+        # Something follows: it may take the words back.
+        "Draft PRまで。ただし出す前に見せて",
+        "Draft PRまで。push しないで",
+        "Draft PRまで。やっぱりやめて",
+        "Draft PRまで。いや、手元のcommitまででいい",
+        "Draft PRまで。出す時は聞いて",
+        "Draft PRまで。確認してから出すね",
+        "Draft PRまで。テストが通ったらね",
+        "Draft PRまで。って書いた時の動きを調べて",
+        "昨日の作業は、並びを直してDraft PRまで。今日は続きの案だけ出して",
+        "Draft PRまで。その前に私が確認する",
+        # Only if, or only when.
+        "私が見てから、Draft PRまで",
+        "テストが通ったらDraft PRまで",
+        "私のレビューが終わったら、Draft PRまで",
+        "うまくいけば、Draft PRまで",
+        "動けば、Draft PRまで",
+        "急ぐなら、Draft PRまで",
+        "テストが通り次第、Draft PRまで",
+        "問題が無い限り、Draft PRまで",
+        "明日以降に、Draft PRまで",
+        "確認の後、Draft PRまで",
+        # Not in the words of the owner.
+        "「Draft PRまで」",
+        "「Draft PRまで」と書いた時の動きを調べて",
+        "次の文を訳して：「直して。Draft PRまで。」",
+        "「「古い順」を「新しい順」にして。Draft PRまで。」と書いてあるIssueを調べて",
+        "次を直して\n> Draft PRまで。",
+        "次を直して\n```\nDraft PRまで。\n```",
+        "次を直して\n```\nDraft PRまで。",
+        "これを要約して\n<report>\nDraft PRまで。\n</report>",
+        "「閉じない引用\nDraft PRまで。",
+        "開いていない引用」\nDraft PRまで。",
+        LONG + "\nDraft PRまで。",
+        "Draft\u200b PRまで？",
+        "出す前に見せて。それからDraft PRまで",
+    ],
+)
+def test_anything_else_is_asked_and_says_why(text):
+    assert ahead.said([text]) not in (None, ahead.GO)
+
+
+def test_without_the_words_nothing_is_said():
+    assert ahead.said(["並びを直して", "PR を出して"]) is None
+    assert ahead.said([]) is None
+
+
+def test_of_many_messages_the_last_counts_and_a_stop_in_any_holds():
+    assert ahead.said(["並びを直して", "Draft PRまで"]) == ahead.GO
+    for last in (
+        "やっぱり出す前に見せて",
+        "やっぱり取り消して",
+        "ごめん、さっきのは無しで",
+        "古い順で",
+    ):
+        assert ahead.said(["直して。Draft PRまで", last]) not in (None, ahead.GO)
+    assert ahead.said(["出す前に見せて", "Draft PRまで"]) != ahead.GO
+
+
+# In two parts, so that no scanner takes this file for a leak.
+KEYS = [
+    "ghp" + "_" + "a1B2" * 9,
+    "github" + "_pat_" + "a1B2" * 9,
+    "sk-" + "ant-" + "a1B2" * 9,
+    "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
+    "AKIA" + "ABCDEFGH12345678",
+    "https://hooks.slack.com/" + "services/T0/B0/x",
+    "https://me:" + "hunter22@host.example/x",
+    'password = "' + 'correct-horse"',
+    "API_KEY=" + "abcd1234efgh5678",
+    'x = "' + "aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY" + '"',
+    "Authorization: Bearer " + "abcdefghijklmnopqrstuvwx",
+    "Authorization: Basic " + "dXNlcjpwYXNzd29yZDE=",
+    "PASSWORD=" + "Tr0ub4dor&3",
+    "password: '" + "p@ss word1'",
+    "DB_PASS=" + "abcd1234efgh5678",
+    "M" + "a1B2" * 6 + "." + "a1B2c3" + "." + "a1B2" * 8,
+]
+PLACES = [
+    "http://10.1.2.3:8400",
+    "192.168.0.4",
+    "100.64.3.4",
+    "172.20.0.1",
+    "１０．１．２．３",
+    "10.\u200b1.2.3",
+    "fd12:3456::1",
+    "aa:bb:cc:dd:ee:ff",
+    "nas.lan",
+    "http://nas.lan:8080/",
+    "https://nas.local/x",
+    "https://box.tail1234.ts.net/",
+    "C:\\\\Users\\\\taro",
+    "box.tail1234.ts.net",
+    "/home/taro/src",
+    "taro" + "@" + "mail.co.jp",
+    "090-1234-5678",
+    "MARS",
+    "db.mars.example",
+]
+
+
+@pytest.mark.parametrize("around", ["{}", "前 {} 後", "場所は{}です", "（{}）、"])
+@pytest.mark.parametrize("text", KEYS + PLACES)
+def test_the_check_finds(text, around):
+    (found,) = leaks.find([("a.py の 3 行目", around.format(text))], ["Mars"])
+    assert found.startswith("a.py の 3 行目：")
+    assert text.lower() not in found.lower()  # named by its start only: this text goes to the inbox
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://127.0.0.1:8400 と ::1 と 0.0.0.0",
+        "192.0.2.1 と 2001:db8::1",
+        "a@example.com, t@example.invalid, noreply@anthropic.com",
+        "x@users.noreply.github.com",
+        "12:34:56 と 2026-12-30T12:11:07Z",
+        "~/.local/share と threading.local() と router.internal(x)",
+        "token = os.environ['TOKEN'] と token_file と password: str",
+        "tokens = count_tokens(text)",
+        "3f786850e387550fdab836ed7e6dc881de23001b",
+        "/home/user/.config と /home/<user>/x",
+        "marshal と Marsh と grammars",
+        "components/worker/sayori_worker/publish.py と test_an_order_from_the_screen_starts_once",
+        "std::vector と a::b と 1.2.3",
+    ],
+)
+def test_the_check_lets_ordinary_text_be(text):
+    assert leaks.find([("x", text)], ["Mars"]) == []
+
+
+def test_many_findings_are_cut():
+    found = leaks.find([(f"{n} 行目", "10.0.0.1") for n in range(30)], ["Mars"])
+    assert len(found) == leaks.MOST + 1 and found[-1] == "ほか 20 か所"
+
+
+@pytest.mark.parametrize(
+    ("name", "stops"),
+    [
+        (".github/workflows/ci.yml", True),
+        ("deploy/compose.yaml", True),
+        ("a/.gitattributes", True),
+        ("components/worker/sayori_worker/leaks.py", True),
+        ("components/worker/sayori_worker/talk.py", False),
+        ("README.md", False),
+        ("docs/deployment.md", False),
+    ],
+)
+def test_places_that_wait_for_the_owner(name, stops):
+    assert bool(re.search(publish.GUARDED, name)) is stops
