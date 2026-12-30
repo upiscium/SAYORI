@@ -80,3 +80,55 @@ test("会話役が止まると、「受信箱」に「頼む」欄が出る。�
   await expect(page.getByLabel("作業だけ")).toBeVisible();
   await expect(page.getByLabel("頼む", { exact: true })).toHaveCount(0);
 });
+
+test("送っている間に書き足した文は、消えない", async ({ page }) => {
+  await open(page, empty);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route("**/api/talk/messages", async (route) => {
+    await held;
+    await route.fulfill({ status: 201, json: { id: 99 } });
+  });
+  await field(page).fill("1 つ目");
+  const sent = page.waitForResponse("**/api/talk/messages");
+  await field(page).press("Control+Enter");
+  await field(page).fill("1 つ目の続き");
+  answer();
+  await sent;
+  await expect(page.getByRole("button", { name: "送る" })).toBeEnabled();
+  await expect(field(page)).toHaveValue("1 つ目の続き");
+});
+
+test("送れたか分からない文は、ほかの画面から戻って送り直しても、同じ文として送る", async ({ page }) => {
+  await open(page, empty);
+  const keys: string[] = [];
+  await page.route("**/api/talk/messages", (route) => {
+    keys.push(route.request().postDataJSON().key);
+    return keys.length === 1 ? route.abort() : route.fulfill({ status: 201, json: { id: 99 } });
+  });
+  await field(page).fill("届いたか分からない文");
+  await field(page).press("Control+Enter");
+  await expect(page.getByText(/送れたか分かりません/)).toBeVisible();
+  const bar = page.getByRole("navigation", { name: "画面" });
+  await bar.getByRole("link", { name: /受信箱/ }).click();
+  await expect(field(page)).toHaveCount(0);
+  await bar.getByRole("link", { name: /話す/ }).click();
+  await expect(field(page)).toHaveValue("届いたか分からない文");
+  await field(page).press("Control+Enter");
+  await expect(field(page)).toHaveValue("");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+test("読み直しが間隔より遅くても、返事が画面に出る", async ({ page }) => {
+  const state = { ...empty, messages: [said(1, "聞きたい", { state: "working" })] };
+  await open(page, state);
+  await expect(page.getByText("考えています。")).toBeVisible();
+  await page.unroute(/\/api\/talk(\?|$)/);
+  await page.route(/\/api\/talk(\?|$)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    await route.fulfill({ json: { ...state, live: "遅れて届いた返事" } }).catch(() => {});
+  });
+  await expect(page.getByText("遅れて届いた返事")).toBeVisible({ timeout: 8_000 });
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

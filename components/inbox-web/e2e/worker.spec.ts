@@ -385,7 +385,7 @@ test("動いている作業を、画面から止められる", async ({ page, re
   await worker(request, "PUT", `/tasks/${t}/session`, { session_id: `s-${t}` });
   await page.goto(`/?view=work&item=${t}`);
   await page.getByRole("button", { name: "作業を取り消す" }).click();
-  await page.getByRole("button", { name: "途中で止める" }).click();
+  await page.getByRole("button", { name: "途中で止める", exact: true }).click();
   await expect(page.getByText("取り消しました。").first()).toBeVisible();
   expect((await fetchItem(page, t)).state).toBe("closed");
   // 「作業」には、文を書く欄を出さない。

@@ -18,7 +18,7 @@ import { ItemDetail } from "./ItemDetail";
 import { SendForm, SendText } from "./SendForm";
 import { hasHosts, Sessions, SessionsLine, useWaiting } from "./Sessions";
 import { type Tab, Tabs } from "./Tabs";
-import { isAway, Talk, useTalk } from "./Talk";
+import { isAway, newDraft, Talk, useTalk } from "./Talk";
 import { Work, yourTurn } from "./Work";
 import styles from "./inbox.module.css";
 
@@ -200,7 +200,7 @@ export function Inbox() {
 
   // 本人が文を書くのは「話す」だけ。「頼む」欄は、会話役が止まっている間だけ出す。
   const talk = useTalk(view === "talk" && selected === null);
-  const [talkText, setTalkText] = useState("");
+  const [talkDraft, setTalkDraft] = useState(() => newDraft());
   const showAsk = isAway(talk) || askText !== "";
 
   const [onlyWork, setOnlyWork] = useState(false);
@@ -508,8 +508,8 @@ export function Inbox() {
         {selected === null && view === "talk" ? (
           <Talk
             talk={talk}
-            text={talkText}
-            onText={setTalkText}
+            draft={talkDraft}
+            onDraft={setTalkDraft}
             itemHref={(id) => href(id)}
             inboxHref={href(null, "inbox")}
             onChanged={load}

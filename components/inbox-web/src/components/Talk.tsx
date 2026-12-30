@@ -40,17 +40,21 @@ const isBusy = (page: TalkPage | null) =>
 export function useTalk(open: boolean): TalkState {
   const [page, setPage] = useState<TalkPage | null>(null);
   const [failed, setFailed] = useState(false);
-  const newest = useRef(0);
+  const asked = useRef(0);
+  const shown = useRef(0);
   const misses = useRef(0);
   const reload = useCallback(async () => {
-    const mine = ++newest.current;
+    const mine = ++asked.current;
     try {
       const next = await api<TalkPage>(open ? "/talk" : "/talk?limit=1");
-      if (mine !== newest.current) return; // 後から出した読み直しが、先に届いている。
+      // 後から出した読み直しが先に届いていたら、捨てる。遅い回線でも、届いた順に進める。
+      if (mine < shown.current) return;
+      shown.current = mine;
       misses.current = 0;
       setPage(next);
       setFailed(false);
     } catch {
+      if (mine < shown.current) return;
       misses.current += 1;
       if (misses.current >= 2) setFailed(true); // 1 回だけの失敗では、騒がない。
     }
@@ -91,11 +95,18 @@ function turnsOf(messages: TalkMessage[]): TalkMessage[][] {
   return [...turns.entries()].sort(([a], [b]) => a - b).map(([, turn]) => turn);
 }
 
+/** 書きかけの文と、その鍵。送り直しても 1 件になるよう、書いた文ごとに鍵を 1 つ持つ。 */
+export interface Draft {
+  text: string;
+  key: string;
+}
+export const newDraft = (text = ""): Draft => ({ text, key: newKey() });
+
 interface Props {
   talk: TalkState;
-  /** 書きかけの文。項目を開いて戻っても残るよう、外で持つ。 */
-  text: string;
-  onText: (text: string) => void;
+  /** 項目を開いて戻っても、文も鍵も残るよう、外で持つ。 */
+  draft: Draft;
+  onDraft: (next: (now: Draft) => Draft) => void;
   itemHref: (id: number) => string;
   inboxHref: string;
   /** 質問に答えるなど、受信箱の項目が変わったとき。 */
@@ -103,7 +114,7 @@ interface Props {
 }
 
 /** 「話す」：本人が文を書く、ふだんの入口（docs/talk/DESIGN.md）。 */
-export function Talk({ talk, text, onText, itemHref, inboxHref, onChanged }: Props) {
+export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: Props) {
   const router = useRouter();
   const { page, failed, reload } = talk;
   const away = isAway(talk);
@@ -112,8 +123,6 @@ export function Talk({ talk, text, onText, itemHref, inboxHref, onChanged }: Pro
   const [chosen, setChosen] = useState<Model | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // 送り直しても 1 件になるよう、書いた文ごとに 1 つ持つ。
-  const [key, setKey] = useState(newKey);
   const end = useRef<HTMLDivElement>(null);
 
   const messages = page?.messages ?? [];
@@ -153,11 +162,11 @@ export function Talk({ talk, text, onText, itemHref, inboxHref, onChanged }: Pro
         }),
       "送れたか分かりません。もう一度送ってください（同じ文は、2 つになりません）。",
     );
-  const ready = !busy && !away && page !== null && text.trim() !== "";
+  const ready = !busy && !away && page !== null && draft.text.trim() !== "";
   const send = async () => {
-    if (!(await post(text.trim(), key))) return;
-    onText("");
-    setKey(newKey());
+    if (!(await post(draft.text.trim(), draft.key))) return;
+    // 送っている間に書き足した文は、消さない。
+    onDraft((now) => (now.key === draft.key ? newDraft() : now));
     setChosen(null); // この後は、会話の側が覚えている。
   };
   const showOlder = () =>
@@ -233,11 +242,11 @@ export function Talk({ talk, text, onText, itemHref, inboxHref, onChanged }: Pro
         <span className={styles.askLine}>
           <SendText
             id="talk"
-            value={text}
+            value={draft.text}
             maxLength={TEXT_MAX}
             onChange={(event) => {
-              onText(event.target.value);
-              setKey(newKey()); // 直した文は、別の文として送る。
+              const next = newDraft(event.target.value); // 直した文は、別の文として送る。
+              onDraft(() => next);
             }}
             placeholder="例：牛乳を買うって覚えといて"
           />

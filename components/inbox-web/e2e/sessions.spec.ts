@@ -100,6 +100,8 @@ test("知らせるホストも作業役も無ければ、切り替えは「話�
   await login(page);
   const tabs = page.getByRole("navigation", { name: "画面" }).getByRole("link");
   await expect(tabs).toHaveText([/^話す/, /^受信箱/]);
+  // 読み直しの途中で試験が終わると、ほかの試験の失敗として出る。
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("鍵が無いと報告できず、報告のほかの道は中継されない", async ({ request }) => {
