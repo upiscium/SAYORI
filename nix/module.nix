@@ -46,6 +46,12 @@ let
     ${pkgs.runtimeShell} ${src}/deploy/restore.sh ${cfg.envFile} "$1"
   '';
 
+  # 本人のタスク（Obsidian）を 1 つ操作する命令。会話役が使う。Vault の設定は、呼ぶ側の環境変数で受ける。
+  tasks = pkgs.writeShellScriptBin "sayori-tasks" ''
+    export PYTHONPATH=${src}/components/runner PYTHONDONTWRITEBYTECODE=1
+    exec ${pkgs.python313}/bin/python3 -m sayori_runner tasks "$@"
+  '';
+
   # runner の命令を 1 回動かす service と、それを起動する timer。
   runnerService = command: slot: {
     description = "SAYORI ${command} (${slot})";
@@ -179,6 +185,20 @@ in
       description = "急ぎのメールを確かめる時刻（systemd の OnCalendar。時刻帯は timeZone）。null で止める。";
     };
 
+    talk = {
+      enable = lib.mkEnableOption "会話役（docs/talk/DESIGN.md。Claude の利用枠を使う）。worker.toml に [talk] も要る";
+      command = lib.mkOption {
+        type = lib.types.str;
+        example = "/home/user/.local/share/sayori-worker/bin/sayori-worker";
+        description = "sayori-worker の命令の場所。";
+      };
+      path = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [ ];
+        description = "会話役の PATH に足すもの（worker.toml の launcher が使う命令など）。";
+      };
+    };
+
     runnerPath = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -301,6 +321,27 @@ in
           TimeoutStartSec = "2min";
           LogLevelMax = "notice";
           SyslogLevel = "notice";
+        };
+      };
+    } // lib.optionalAttrs cfg.talk.enable {
+      # 受信箱の「話す」に答える。動き続ける。Vault の設定が要るので、利用者の unit ではなく、ここに置く。
+      sayori-talk = {
+        description = "SAYORI talk";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "sayori.service" "network-online.target" ];
+        wants = [ "network-online.target" ];
+        unitConfig.ConditionPathExists = cfg.envFile;
+        path = cfg.talk.path ++ [ tasks ];
+        # 作業役は、利用者の systemd に起動させる（この unit を止めても、作業役は止まらない）。
+        script = ''
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          exec ${cfg.talk.command} talk
+        '';
+        serviceConfig = {
+          User = cfg.user;
+          EnvironmentFile = cfg.envFile;
+          Restart = "on-failure";
+          RestartSec = 5;
         };
       };
     } // lib.optionalAttrs (cfg.urgentCalendar != null) {

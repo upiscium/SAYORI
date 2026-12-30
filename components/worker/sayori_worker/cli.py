@@ -6,12 +6,13 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
 from . import publish, session, workspace
 from .config import Config, ConfigError, load
-from .inbox import Conflict, Inbox, InboxError
+from .inbox import Conflict, Inbox, InboxError, TalkInbox
 from .workspace import WorkspaceError
 
 # A task in `running` with no process for this long has lost its worker.
@@ -20,6 +21,12 @@ LOST_AFTER_SECONDS = 900
 # A launcher that cannot start says so at once; one that stays is the worker itself.
 LAUNCH_WAIT_SECONDS = 3
 FINISH_WAITS = (2, 10, 60)
+# How often a worker looks whether the owner took its task back.
+LOOK_SECONDS = 5
+
+
+class TakenBack(Exception):
+    """The owner closed the task: nothing of it goes on."""
 
 
 def launch(config: Config, inbox: Inbox, project: str, task_id: int) -> bool:
@@ -71,6 +78,22 @@ def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:
     return next((t for t in tasks if t["id"] == task_id), None)
 
 
+async def _while_wanted(inbox: Inbox, task_id: int, work: Coroutine[Any, Any, Any]) -> Any:
+    job = asyncio.ensure_future(work)
+    ended = False
+    while not ended:
+        ended = bool((await asyncio.wait({job}, timeout=LOOK_SECONDS))[0])  # then once more
+        try:
+            tasks = await asyncio.to_thread(inbox.active_tasks)
+        except InboxError:
+            continue  # it does not answer now: the work goes on
+        if _find(tasks, task_id) is None:
+            job.cancel()  # and with it the CLI and what it runs
+            await asyncio.gather(job, return_exceptions=True)
+            raise TakenBack
+    return job.result()
+
+
 def run(config: Config, inbox: Inbox, task_id: int) -> str:
     """One run. Every way out but a stop for the owner ends the task."""
     with workspace.lock(config, task_id) as mine:
@@ -96,7 +119,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                 before = task["worker"].get("after")
                 workspace.prepare(config, project, task_id, before and before["id"])
             session.clean_environment()
-            out = asyncio.run(session.run(config, project, inbox, task, resume))
+            work = session.run(config, project, inbox, task, resume)
+            out = asyncio.run(_while_wanted(inbox, task_id, work))
             if out.kind in ("done", "unchecked"):
                 kind, title = "done" if out.kind == "done" else "failed", out.title
                 out = session.Outcome(kind, out.text)
@@ -128,6 +152,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                         f"{out.text}\n\n---\n手元のブランチ {where} に commit しました"
                         f"（push はしていません）。{why}\n\n{stat}",
                     )
+        except TakenBack:
+            return "taken back"
         except (WorkspaceError, ConfigError) as exc:
             out = session.Outcome("failed", str(exc))
         except Exception as exc:  # noqa: BLE001 — whatever happened, the owner must hear of it
@@ -139,6 +165,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
         try:
             _finish(inbox, task_id, out)
         except Conflict:
+            if _find(inbox.active_tasks(), task_id) is None:
+                return "taken back"  # just before it ended
             text = "待っている質問か確認が残ったまま終わりました。"
             _finish(inbox, task_id, session.Outcome("failed", f"{text}\n\n---\n{out.text}"))
             return "failed"
@@ -246,10 +274,17 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
     return started
 
 
-def dispatch(config: Config, inbox: Inbox, project: str, text: str) -> tuple[int, bool]:
+def dispatch(
+    config: Config,
+    inbox: Inbox,
+    project: str,
+    text: str,
+    key: str | None = None,
+    after: int | None = None,
+) -> tuple[int, bool]:
     """The number of the task, and whether its worker could be started."""
     config.project(project)
-    task_id = inbox.create_task(text, project)["id"]
+    task_id = inbox.create_task(text, project, key, after)["id"]
     return task_id, launch(config, inbox, project, task_id)
 
 
@@ -264,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         "tick", help="答えの入った作業と、確認の時刻の来た作業を再開する（1 分ごと）"
     )
     commands.add_parser("mcp", help="メインの道具（MCP、標準入出力）")
+    commands.add_parser("talk", help="会話役（画面からの話しかけに答え続ける）")
     args = parser.parse_args(argv)
     try:
         config = load(args.config)
@@ -278,6 +314,10 @@ def main(argv: list[str] | None = None) -> int:
             from .tools import server  # only here: the other commands do not need it
 
             server(config, inbox).run("stdio")
+        elif args.command == "talk":
+            from . import talk  # only here: the other commands do not need it
+
+            return talk.serve(config, inbox, TalkInbox(config.inbox_url, config.inbox_token))
         else:
             tick(config, inbox)
     except (ConfigError, InboxError, WorkspaceError) as exc:

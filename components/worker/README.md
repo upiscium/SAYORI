@@ -59,6 +59,40 @@ sayori-worker tick                                              # 答えの入�
 - 記録できなかったときは、本人の画面にもそう出る。質問は開いたまま残る。
 - メインはサンドボックスの外で動き、受信箱の鍵のファイルを読める。上の決まりは、取り違えを防ぐもので、メインが自分で API を呼ぶことまでは防がない。
 
+## 会話役
+
+受信箱の画面から話しかけられた文に答え続けるプログラム。設計は [`docs/talk/DESIGN.md`](../../docs/talk/DESIGN.md)。**設定に `[talk]` が無ければ、何もせずに終わる。**
+
+```sh
+sayori-worker talk
+```
+
+- 受信箱（`/internal/talk/*`）に新しい文が来るのを待ち、1 回に 1 つの返事を作る。返事の途中で届いた文は、次の返事でまとめて答える。
+- 後ろのセッションは、次の文が届いた時にだけ替える：前の返事から 55 分、または文脈が 6 万トークンを超えて 10 分、または 12 万トークン。新しいセッションには、決めたこと・動いている作業・直前のやりとりを渡す。
+- 使える道具は `dispatch`（作業役を立てる）・`design`（相談用のセッションを立てる。設定の `design` があるときだけ）・`task_add`・`task_change`・`task_list`（本人のタスク）・`request`（予定・家計簿を「頼む」に渡す）・`decide`（決めたことを記録する）・`search`（前の会話を探す）・`work_list`（作業の一覧）だけ。コマンド、ファイル、Web は使えない。ホストの設定（`CLAUDE.md` など）は読まない。
+- タスクは、設定の `tasks` の命令（runner の `sayori_runner tasks`）に渡す。命令が使えない回は、`request` も断る（予定で代わりにしないため）。Vault の鍵は、その命令にだけ渡し、Claude には渡さない。
+- `design` は、`start_design` と同じく、プロジェクトのフォルダで Claude Code のセッションを立て、Claude のアプリで開く URL を返す。URL は、返事の文に無ければプログラムが足す。1 回の返事で 1 つまで。途中で切れた返事が立てたものは、Claude のアプリの一覧に残る。
+- GitHub の Issue の実装は渡さない。KAGARI は、本人が Issue にラベルを付けると自分で始めるので、会話役はその案内だけをする。
+- 返事に付いてくる利用枠の値（5 時間と週の、使った割合と戻る時刻）を、受信箱に送る。作業役も同じ。値を取るために Claude を呼ぶことはしない。
+- 途中で落ちた返事は、「途中で切れた」にして、自動ではやり直さない。1 つのホストで動くのは 1 つだけ（`data` の `talk.lock`）。
+
+動かすのは、ホストの設定の `services.sayori.talk`（`nix/module.nix`）。Vault の設定が root だけの読めるファイルにあるため、利用者の unit にはしない。止めるのは `systemctl stop sayori-talk`。立てた作業役は、`launcher` の `systemd-run --user` で別に動いているので止まらない。
+
+```nix
+services.sayori.talk = {
+  enable = true;
+  command = "<sayori-worker の場所>";
+  path = [ ];   # 再開役の PATH と同じもの
+};
+```
+
+返事の質と速さは、本物の Claude で測る（合格の線は設計の 9 節）。仮のフォルダの受信箱に話しかけるので、本人のデータには触らず、作業役も立てない。**Claude の利用枠を使う**（120 回の返事）。
+
+```sh
+uv run python measure_talk.py --out ~/talk-measured --talks sonnet                          # まず 24 回
+uv run python measure_talk.py --out ~/talk-measured --talks sonnet sonnet opus haiku --add  # 結果を見た後に、残り 96 回
+```
+
 ## 設定
 
 `~/.config/sayori/worker.toml`（`SAYORI_WORKER_CONFIG` で変えられる）。このフォルダは作業役から読めない。
@@ -78,6 +112,13 @@ launcher = ["systemd-run", "--user", "--collect", "--quiet", "-p", "MemoryMax=8G
 [inbox]
 url = "http://127.0.0.1:8400"
 token_file = "~/.config/sayori/inbox-token"
+
+[talk]                                  # 会話役を動かす。無ければ止まったまま
+model = "sonnet"                        # ふだんのモデル。本人が画面で選んだ時は、その会話の間だけ替わる
+tasks = ["sayori-tasks"]                # タスクの命令。無ければ、会話役は「タスクは使えない」と答える
+# 相談用のセッションを立てる命令の前に付けるもの。書かなければ、会話役は立てない。
+# 会話役の service の外で動かす。中で動かすと、service を止めた時に相談も止まる。
+design = ["systemd-run", "--user", "--pipe", "--wait", "--collect", "--quiet", "--same-dir", "--expand-environment=no", "--setenv=PATH", "-p", "KillMode=process"]
 
 [projects.SAYORI]
 repo = "~/src/SAYORI"

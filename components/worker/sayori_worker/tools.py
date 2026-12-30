@@ -79,14 +79,15 @@ def tasks(config: Config, inbox: Inbox) -> dict[str, Any]:
     }
 
 
-def start_design(config: Config, project: str, topic: str) -> str:
+def start_design(config: Config, project: str, topic: str, launch: tuple[str, ...] = ()) -> str:
+    """`launch` goes before the command that starts it, so that it outlives who started it."""
     repo = config.project(project).repo
     name = f"{project}-設計"
     env = {k: v for k, v in os.environ.items() if not session.of_a_session(k)}
 
-    def claude(*args: str) -> str:
+    def claude(*args: str, before: tuple[str, ...] = ()) -> str:
         done = subprocess.run(  # noqa: S603
-            [config.claude, *args],
+            [*before, config.claude, *args],
             cwd=repo,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -96,9 +97,11 @@ def start_design(config: Config, project: str, topic: str) -> str:
         )
         return done.stdout if done.returncode == 0 else ""
 
-    first = f"{name}の担当です。本人とここで対話して設計を決めます。相談の内容：\n\n{topic}"
+    first = session.no_files(
+        f"{name}の担当です。本人とここで対話して設計を決めます。相談の内容：\n\n{topic}"
+    )
     try:
-        out = claude("--bg", "-n", name, "--remote-control", name, first)
+        out = claude("--bg", "-n", name, "--remote-control", name, first, before=launch)
         started = re.search(r"backgrounded · ([0-9a-f]+)", out)
         if started is None:
             return "設計担当を立てられませんでした。フォルダが信頼済みかを確かめてください。"

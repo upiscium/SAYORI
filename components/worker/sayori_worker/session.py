@@ -17,15 +17,16 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     HookMatcher,
     PermissionResultDeny,
+    RateLimitEvent,
     ResultError,
     ResultMessage,
     SystemMessage,
     query,
 )
 
-from . import later, policy, workspace
+from . import later, policy, usage, workspace
 from .config import Config, Project
-from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, stored
+from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, TalkInbox, stored
 
 BASH_TIMEOUT_MS = 600_000
 ACTIVE_SECONDS = 60  # how often the screen hears that the worker goes on
@@ -329,6 +330,14 @@ def first_prompt(config: Config, task: dict[str, Any]) -> str:
     return ordered + follow_up + task["body"]
 
 
+def _tell_usage(config: Config, event: RateLimitEvent) -> None:
+    try:
+        known = usage.windows(event.rate_limit_info)
+        TalkInbox(config.inbox_url, config.inbox_token).limits(known)
+    except InboxError:
+        pass  # only for the screen
+
+
 async def run(
     config: Config, project: Project, inbox: Inbox, task: dict[str, Any], resume: str | None
 ) -> Outcome:
@@ -341,6 +350,8 @@ async def run(
             async for message in query(prompt=prompt, options=opts):
                 if isinstance(message, SystemMessage) and message.subtype == "init" and not resume:
                     inbox.set_session(task["id"], message.data["session_id"])
+                if isinstance(message, RateLimitEvent):
+                    _tell_usage(config, message)
                 if isinstance(message, ResultMessage):
                     result = message
         except ResultError:  # comes after the result it is about, which says what to do

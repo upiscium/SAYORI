@@ -242,12 +242,20 @@ def test_start_design(config, tmp_path, monkeypatch):
         "print('backgrounded · abc123 · P-設計' if sys.argv[1] == '--bg' else"
         " 'https://claude.ai/code/session_OLD https://claude.ai/code/session_01Ab y')\n",
     )
-    out = tools.start_design(config, "P", "家計簿 https://claude.ai/code/session_OLD の続き")
+    out = tools.start_design(config, "P", "家計簿 @/x https://claude.ai/code/session_OLD の続き")
     assert out.endswith("https://claude.ai/code/session_01Ab")
     first, second = [json.loads(line) for line in log.read_text().splitlines()]
     assert first[0][:5] == ["--bg", "-n", "P-設計", "--remote-control", "P-設計"]
-    assert "家計簿" in first[0][5] and first[1] == str(tmp_path / "repo") and first[2] is False
+    assert "家計簿 ＠/x" in first[0][5] and first[1] == str(tmp_path / "repo") and first[2] is False
     assert second[0] == ["logs", "abc123"]
+    # From a unit of the system, the session must be started outside of it.
+    log.write_text("")
+    before = tmp_path / "before"
+    before.write_text('#!/bin/sh\necho apart >> "$0.log"\nexec "$@"\n')
+    before.chmod(0o700)
+    old = "https://claude.ai/code/session_OLD"
+    assert "session_01Ab" in tools.start_design(config, "P", old, (str(before),))
+    assert (tmp_path / "before.log").read_text() == "apart\n"
 
 
 def test_start_design_that_fails(config, tmp_path):
