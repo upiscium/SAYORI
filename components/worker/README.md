@@ -89,7 +89,8 @@ services.sayori.talk = {
 返事の質と速さは、本物の Claude で測る（合格の線は設計の 9 節）。仮のフォルダの受信箱に話しかけるので、本人のデータには触らず、作業役も立てない。**Claude の利用枠を使う**（120 回の返事）。
 
 ```sh
-uv run python measure_talk.py --out ~/talk-measured
+uv run python measure_talk.py --out ~/talk-measured --talks sonnet                          # まず 24 回
+uv run python measure_talk.py --out ~/talk-measured --talks sonnet sonnet opus haiku --add  # 結果を見た後に、残り 96 回
 ```
 
 ## 設定

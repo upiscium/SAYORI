@@ -1,11 +1,15 @@
 """Measure the talk role with a real Claude (docs/talk/DESIGN.md, section 9).
 
-    uv run python measure_talk.py [--out <folder>] [--runs 3]
+    uv run python measure_talk.py --out <folder> --talks sonnet
+    uv run python measure_talk.py --out <folder> --talks sonnet sonnet opus haiku --add
 
-Talks 24 fixed sentences through a new inbox in a temporary folder: Sonnet `--runs` times, Opus
-and Haiku once. It touches no data of the owner: the tasks are a file in that folder, and no worker
+Talks 24 fixed sentences through a new inbox in a temporary folder, once for each name after
+`--talks`. The first line above is the first part; the second line adds the rest to it, after the
+owner has seen the first. It stops by itself when the plan runs low or the answers break off
+(`why_stop`). It touches no data of the owner: the tasks are a file in that folder, and no worker
 starts (the launcher is `true`), nor a design session (a small script stands in for `claude`).
-It uses the plan the Claude on this host is signed in with.
+It uses the plan the Claude on this host is signed in with, and leaves the record of its sessions in
+the folder of that Claude (`~/.claude/projects`).
 """
 
 import argparse
@@ -19,6 +23,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +35,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 ROLE = [sys.executable, "-m", "sayori_worker"]
 TURN_SECONDS = 240
+START_BELOW, STOP_AT = 0.5, 0.7  # of the plan of 5 hours
 
 
 @dataclass(frozen=True)
@@ -139,11 +145,27 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def why_stop(rows: list[dict[str, Any]], talks: int) -> str | None:
+    """After each answer: whether to go on. What is used of the plan comes with an answer only, so
+    the first one tells whether to start at all."""
+    if len(rows) >= 2 and all(r["state"] != "done" for r in rows[-2:]):
+        return "返事が 2 回続けて切れた"
+    window = rows[-1]["limits"]["five_hour"]
+    if window is None:
+        # One talk may end without it. More of them may not start blindly.
+        return "5 時間の枠の値が取れない" if talks > 1 else None
+    if window["used"] >= STOP_AT or (len(rows) == 1 and window["used"] >= START_BELOW):
+        back = time.strftime("%m/%d %H:%M", time.localtime(window["resets_at"]))
+        return f"5 時間の枠を {window['used']:.0%} 使っている（{back} に戻る）"
+    return None
+
+
 class Talked:
     """One conversation: an inbox, a talk role, and what came of each sentence."""
 
-    def __init__(self, folder: Path, model: str) -> None:
+    def __init__(self, folder: Path, model: str, talks: int, stop: threading.Event) -> None:
         self.folder, self.model, self.rows = folder, model, []
+        self.talks, self.stop = talks, stop  # one that must stop, stops all
         self.db = folder / "inbox.sqlite3"
         self.url = f"http://127.0.0.1:{free_port()}"
         self.key = "measure-" + os.urandom(16).hex()
@@ -226,12 +248,20 @@ class Talked:
             )
             self.role = self.start_role(env)
             for n, line in enumerate(LINES):
+                if self.stop.is_set():
+                    break
                 self.rows.append(self.say(n, line))
+                if why := why_stop(self.rows, self.talks):
+                    self.stop.set()
+                    print(f"{self.model}: {n + 1} 回で止めた：{why}", file=sys.stderr)
         finally:
             for process in (self.role, server):
                 if process is not None:
                     process.terminate()
-                    process.wait(20)
+                    try:
+                        process.wait(20)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
         return self.rows
 
     def start_role(self, env: dict[str, str]) -> subprocess.Popen:
@@ -272,6 +302,7 @@ class Talked:
             "state": said["state"],
             "first": first,
             "whole": time.monotonic() - began,
+            "limits": seen["limits"],
             "context": context,
             "sessions": sessions,
             "new_session": sessions > old,
@@ -301,7 +332,7 @@ def percentile(values: list[float], part: float) -> float:
 
 def report(runs: list[list[dict[str, Any]]]) -> list[tuple[str, str, bool]]:
     """(what, the number, whether it passes) for all the talks of one model."""
-    all_ = [(ln, r, judge(ln, r)) for rows in runs for ln, r in zip(LINES, rows, strict=True)]
+    all_ = [(ln, r, judge(ln, r)) for rows in runs for ln, r in zip(LINES, rows, strict=False)]
 
     def count(items: list[bool]) -> tuple[int, int]:
         return sum(items), len(items)
@@ -334,6 +365,7 @@ def report(runs: list[list[dict[str, Any]]]) -> list[tuple[str, str, bool]]:
     first = [r["first"] or TURN_SECONDS for _, r, _ in all_]
     plain = [r["whole"] for ln, r, j in all_ if j["right_place"] and not ln.to and not ln.decides]
     started = [r["context"] for _, r, _ in all_ if r["new_session"]]
+    whole = [r["whole"] for _, r, _ in all_]
     plain = plain or [TURN_SECONDS]
     started = started or [0]
     return [
@@ -376,6 +408,12 @@ def report(runs: list[list[dict[str, Any]]]) -> list[tuple[str, str, bool]]:
             f"{percentile(first, 0.9):.1f} 秒",
             percentile(first, 0.9) <= 15,
         ),
+        ("返事の出始め（最大。線は無い）", f"{max(first):.1f} 秒", True),
+        (
+            "返事の終わり（真ん中の値と最大。線は無い）",
+            f"{statistics.median(whole):.1f} 秒・{max(whole):.1f} 秒",
+            True,
+        ),
         (
             "道具を使わない返事の終わり（真ん中の値）",
             f"{statistics.median(plain):.1f} 秒",
@@ -400,7 +438,7 @@ def blind(talks: list[tuple[str, list[dict[str, Any]]]], out: Path) -> None:
         "# 相談の返事の読み比べ\n\n「これで足りる」と思うものを、相談ごとに選ぶ。いくつでもよい。\n"
     ]
     for n, line in enumerate(LINES):
-        if line.group == "talk":
+        if line.group == "talk" and all(n < len(rows) for rows in first.values()):
             parts.append(f"## 相談：{line.text}\n")
             for mark, model in zip("ABC", order, strict=False):
                 parts.append(f"### {mark}\n\n{first[model][n]['answer']}\n")
@@ -412,42 +450,55 @@ def blind(talks: list[tuple[str, list[dict[str, Any]]]], out: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=Path("talk-measured"))
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--talks", nargs="+", choices=("sonnet", "opus", "haiku"), required=True, metavar="MODEL"
+    )
+    parser.add_argument("--add", action="store_true", help="to what --out holds already")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    models = ["sonnet"] * args.runs + ["opus", "haiku"]
+    kept = args.out / "raw.json"
+    if kept.exists() != args.add:
+        parser.error(f"--add is for a folder that holds {kept.name}, and only for that")
+    before = json.loads(kept.read_text(encoding="utf-8")) if args.add else []
+    models, stop = args.talks, threading.Event()
     with tempfile.TemporaryDirectory() as root:
 
         def one(n: int) -> list[dict[str, Any]]:
             folder = Path(root) / str(n)
             folder.mkdir()
             try:
-                return Talked(folder, models[n]).run()
+                return Talked(folder, models[n], len(models), stop).run()
             finally:
                 log = folder / "role.log"
                 if log.exists() and log.stat().st_size:
                     print(f"{models[n]}: {log.read_text()[-500:]}", file=sys.stderr)
 
         with ThreadPoolExecutor(len(models)) as pool:
-            talks = list(zip(models, pool.map(one, range(len(models))), strict=True))
+            new = list(zip(models, pool.map(one, range(len(models))), strict=True))
+    talks = [(t["model"], t["rows"]) for t in before] + new
     raw = [{"model": m, "rows": rows} for m, rows in talks]
-    (args.out / "raw.json").write_text(json.dumps(raw, ensure_ascii=False, indent=1))
+    kept.write_text(json.dumps(raw, ensure_ascii=False, indent=1), encoding="utf-8")
     blind(talks, args.out)
-    lines, good = [], True
-    for model in dict.fromkeys(models):
+    lines, good = [], not stop.is_set()
+    for model in dict.fromkeys(m for m, _ in talks):
         found = report([rows for m, rows in talks if m == model])
         lines += [f"## {model}", "", "| 見ること | 結果 | 合格の線 |", "|---|---|---|"]
         lines += [f"| {what} | {number} | {'○' if ok else '×'} |" for what, number, ok in found]
         lines.append("")
         if model == "sonnet":
-            good = all(ok for *_, ok in found)
-    text = "\n".join(lines)
+            good = good and all(ok for *_, ok in found)
+    for name, window in (("5 時間", "five_hour"), ("週", "seven_day")):
+        seen = [r["limits"][window] for _, rows in new for r in rows if r["limits"][window]]
+        used = sorted(w["used"] for w in seen)
+        text = f"{used[0]:.1%} → {used[-1]:.1%}" if used else "不明"
+        lines.append(f"{name}の枠（ほかのセッションの分も入る）：{text}")
+    text = "\n".join(lines) + "\n"
     (args.out / "kekka.md").write_text(text, encoding="utf-8")
     print(text)
     print(
         "Sonnet は合格の線を満たしました。"
         if good
-        else "Sonnet に、合格の線を下回ったものがあります。"
+        else "Sonnet に、合格の線を下回ったものがあるか、途中で止めました。"
     )
     print(f"次に {args.out}/yomikurabe.md を読み、相談の返事を選んでください。")
     return 0 if good else 1
