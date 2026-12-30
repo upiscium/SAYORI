@@ -168,6 +168,16 @@ CREATE TABLE IF NOT EXISTS talk_decisions (
     created_at REAL NOT NULL,
     dropped_at REAL
 );
+CREATE TABLE IF NOT EXISTS talk_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- one for each writing: the newest of a key holds
+    key TEXT NOT NULL,  -- the name, as it is compared
+    name TEXT NOT NULL,
+    now TEXT NOT NULL,
+    next TEXT NOT NULL,  -- empty when nothing is left: no longer told of
+    turn INTEGER NOT NULL REFERENCES talk_messages(id),
+    created_at REAL NOT NULL,
+    dropped_at REAL
+);
 CREATE TABLE IF NOT EXISTS claude_limits (
     name TEXT PRIMARY KEY,
     used REAL,
@@ -176,6 +186,7 @@ CREATE TABLE IF NOT EXISTS claude_limits (
 );
 CREATE INDEX IF NOT EXISTS talk_messages_state ON talk_messages(state);
 CREATE INDEX IF NOT EXISTS talk_decisions_message ON talk_decisions(message_id);
+CREATE INDEX IF NOT EXISTS talk_topics_key ON talk_topics(key, id);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts

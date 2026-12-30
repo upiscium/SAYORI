@@ -22,6 +22,10 @@ class NeedsGo(InboxError):
     """The owner must allow this first."""
 
 
+class Missing(InboxError):
+    """404: there is no such thing."""
+
+
 class Refused(InboxError):
     """The values do not fit."""
 
@@ -64,7 +68,8 @@ class _Client:
             with self._opener.open(req, timeout=15) as res:
                 return json.loads(res.read())
         except urllib.error.HTTPError as exc:
-            kind = {403: NeedsGo, 409: Conflict, 422: Refused}.get(exc.code, InboxError)
+            kinds = {403: NeedsGo, 404: Missing, 409: Conflict, 422: Refused}
+            kind = kinds.get(exc.code, InboxError)
             raise kind(f"{method} status {exc.code}") from None
         except (OSError, ValueError, http.client.HTTPException) as exc:
             raise InboxError(f"{method} {type(exc).__name__}") from None
@@ -190,6 +195,20 @@ class TalkInbox(_Client):
 
     def search(self, word: str) -> list[dict[str, Any]]:
         return self._call("GET", "/search?" + urllib.parse.urlencode({"word": word[:100]}))
+
+    def topics(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/topics")
+
+    def topic(self, name: str) -> dict[str, Any]:
+        return self._call("GET", "/topic?" + urllib.parse.urlencode({"name": name}))
+
+    def write_topic(self, name: str, now: str, next_: str, seen: int | None) -> dict[str, Any]:
+        """`written` is false when the topic has a note that was not read: it comes back."""
+        body = {"name": name, "now": now, "next": next_, "seen": seen}
+        return self._call("POST", "/topic", body)
+
+    def take_topic_back(self, name: str) -> dict[str, Any]:
+        return self._call("POST", "/topic/back", {"name": name})
 
     def done(self, text: str, key: str, result: str, action: dict[str, Any]) -> int:
         """Keep what was done with a task, so that the owner can undo it."""
