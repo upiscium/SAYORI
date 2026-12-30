@@ -167,7 +167,7 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/worker/tasks/{task_id}/active`：作業役が今動いた（`worker.active_at` に時刻だけを残す。`running` のときだけ）。
 - 作業の `progress`（一覧にも付く）：`preparing`（準備中）・`answer`（答えを待っている）・`check`（確認の時刻を待っている）・null。
 - `POST /internal/worker/tasks/{task_id}/start`：頼まれた作業を取る（`requested` → `running`）。`first` が true になるのは 1 回だけ。
-- `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、取り消す（`closed`）。取り消すと、待っている質問と予約も閉じ、動いている作業役は数秒後に自分で止まる。「GitHub に出す」を許可した後は 409。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
+- `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、取り消す（`closed`）。取り消すと、待っている質問と予約も閉じ、動いている作業役は、次に受信箱へ知らせる時に断られる（数秒で自分で止まるのは、`components/worker` がその確かめを持つ版から）。「GitHub に出す」を許可した後は 409。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えか、これから行う確認が残っていれば 409。`failed` は、残りを `closed` にする。
 - `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。
@@ -201,7 +201,7 @@ uv run python -m sayori_inbox.passphrase
 
 会話役が使うもの：
 
-- `POST /internal/talk/take`：待っている文を全部、1 回分として受け取る。`wait`（8 秒まで）の間に来なければ `{"turn": null}`。待っている間、DB は読まない。返事中の文が残っていれば 409（先に `cut` で閉じる）。渡すのは、いちばん新しい呼び出しだけ。
+- `POST /internal/talk/take`：待っている文を全部、1 回分として受け取る。`wait`（8 秒まで）の間に来なければ `{"turn": null}`。待っている間、DB は読まない。受け取ろうとした時に返事中の文が残っていれば 409（先に `cut` で閉じる）。見るのは新しい文が来た時だけなので、呼び出しが失敗か時間切れになった会話役は、次の `take` の前に必ず `cut` を呼ぶ（待ちの接続が切れた後に来た文が、`working` のまま残ることがあるため）。渡すのは、いちばん新しい呼び出しだけ。
 - `GET /internal/talk/handover`、`POST /internal/talk/sessions`：新しいセッションに渡す材料と、セッションの始まりの記録。
 - `PUT /internal/talk/live`、`POST /internal/talk/finish`、`POST /internal/talk/cut`：途中の返事（メモリにだけ置く）、済み、途中で切れた。
 - `POST /internal/talk/decisions`：決めたことを残す。`quote` が、返事中の本人の文に、そのままの形で無ければ 422。

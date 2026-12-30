@@ -231,7 +231,7 @@ def _undo(conn: sqlite3.Connection, item: sqlite3.Row, done: bool) -> str | None
         stops = item["state"] in ("requested", *ACTIVE_TASK_STATES)
         if stops and not going_out(conn, item["id"]):
             return f"/api/worker/tasks/{item['id']}/cancel"
-    elif item["state"] == "done" and done:
+    elif item["state"] == "done" and done and item["archived_at"] is None:
         return f"/api/items/{item['id']}/undo"
     elif item["state"] == "awaiting_go":
         return f"/api/items/{item['id']}/close"
@@ -243,7 +243,7 @@ def _did(conn: sqlite3.Connection, message_id: int) -> list[dict[str, Any]]:
     numbers = range(1, MAX_STARTS + 1)
     keys = [f"{kind}:talk-{message_id}-{n}" for n in numbers for kind in ("worker", "talk")]
     rows = conn.execute(
-        "SELECT id, kind, state, title FROM items"
+        "SELECT id, kind, state, title, archived_at FROM items"
         f" WHERE dedupe_key IN ({_marks(tuple(keys))}) ORDER BY id",  # noqa: S608
         keys,
     ).fetchall()
@@ -255,7 +255,8 @@ def _did(conn: sqlite3.Connection, message_id: int) -> list[dict[str, Any]]:
         ).fetchall()
         done = any(a["state"] == "done" for a in actions)
         what = [a["summary"] for a in actions]
-        out.append(dict(item) | {"what": what, "undo": _undo(conn, item, done)})
+        seen = {k: item[k] for k in ("id", "kind", "state", "title")}
+        out.append(seen | {"what": what, "undo": _undo(conn, item, done)})
     return out
 
 

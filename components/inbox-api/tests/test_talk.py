@@ -235,6 +235,28 @@ def test_a_task_the_talk_role_did_can_be_undone(client):
     assert waiting["actions"][0]["before"] == {"x": 1}
 
 
+def test_nothing_is_offered_for_what_was_put_away(client):
+    i = say(client, "牛乳を買うって覚えといて")
+    take(client)
+    action = {"kind": "task_create", "target": "a.md", "summary": "タスク「牛乳を買う」を足した"}
+    body = {"text": "牛乳", "key": f"talk-{i}-1", "result": "足しました。", "actions": [action]}
+    n = client.post("/internal/talk/done", json=body).json()["id"]
+    assert did(client)[0]["undo"] == f"/api/items/{n}/undo"
+    assert client.post(f"/api/items/{n}/archive").status_code == 200
+    (thing,) = did(client)
+    assert thing["undo"] is None and "archived_at" not in thing
+
+
+def test_what_came_late_is_no_part_of_the_next_answer(client):
+    talked(client, "1 つ目")
+    client.put("/internal/talk/live", json=LIVE)
+    say(client, "2 つ目", 2)
+    take(client)
+    assert read(client)["live"] == ""
+    client.post("/internal/talk/cut")
+    assert [m["text"] for m in read(client)["messages"]] == ["1 つ目", "はい", "2 つ目"]
+
+
 def test_what_is_left_of_the_plan(client, clock):
     def known():
         return {k: v and v["used"] for k, v in read(client)["limits"].items()}

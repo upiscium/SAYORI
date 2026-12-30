@@ -131,10 +131,12 @@ def take(request: Request, body: TakeIn) -> dict[str, Any]:
     if not hub.wait(body.wait):
         return {"turn": None}
     try:
-        return {"turn": talk.take(_path(request), _now(request))}
+        turn = talk.take(_path(request), _now(request))
     except BaseException:
         hub.ring()  # still there: the next call must look again
         raise
+    hub.live = ""  # what came late from the answer before is no part of this one
+    return {"turn": turn}
 
 
 @internal.get("/handover")
