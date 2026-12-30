@@ -207,6 +207,9 @@ uv run python -m sayori_inbox.passphrase
 - `PUT /internal/talk/live`、`POST /internal/talk/finish`、`POST /internal/talk/cut`：途中の返事（メモリにだけ置く）、済み、途中で切れた。`finish` の `read` は、Claude に渡した最後の文の番号。それより後に足した文は `queued` に戻り、次の回になる。
 - `POST /internal/talk/decisions`：決めたことを残す。`quote` が、返事中の本人の文に、そのままの形で無ければ 422。
 - `GET /internal/talk/search`：会話の全文から言葉で探す（新しい 10 件）。
+- `GET /internal/talk/topics`、`GET /internal/talk/topic?name=`：話題の覚え書きの一覧（新しい 50 件）と 1 件。1 件には、書いた回の本人の文（3 回分、300 字まで）と、その回に決めたことが付く。無ければ 404。
+- `POST /internal/talk/topic`：覚え書きを書き直す（`name`・`now`・`next`・`seen`）。`seen` は、最後に読んだ版の番号。今の版と違えば書かずに、`written` を false にして今の中身を返す。`next` が空の話題は、`handover` の一覧に出ない。返事中の文が無ければ 409、鍵に見える文字があれば 422。
+- `POST /internal/talk/topic/back`：その話題に最後に書いた回の分を取り消し（その回に 2 度書いていれば両方）、前の版に戻す。記録には残る。
 - `POST /internal/talk/requests`：受信箱の「頼む」欄と同じ用件（予定・家計簿）を作る。同じ `key` は 1 件。
 - `POST /internal/talk/done`：会話役が自分で済ませたタスクの操作を、済んだ用件として残す（ほかの用件と同じに取り消せる）。同じ `key` は 1 件。
 - `PUT /internal/talk/limits`：Claude の返事に付いてきた、利用枠の値。1 回分をまるごと入れ替える（無い枠は、分からないになる）。

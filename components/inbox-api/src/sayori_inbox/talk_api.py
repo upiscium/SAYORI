@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import limits, service, talk
+from . import limits, service, talk, topics
 from .api import ActionIn, RequestIn, _path
 
 # Shorter than the time a container has to stop (10 seconds).
@@ -67,6 +67,23 @@ class KeyedRequestIn(RequestIn):
 class DoneIn(KeyedRequestIn):
     result: str = Field(min_length=1, max_length=4000)
     actions: list[ActionIn] = Field(min_length=1, max_length=10)
+
+
+TopicName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=40, pattern=r"^[^\r\n]*$"),
+]
+
+
+class TopicIn(_In):
+    name: TopicName
+    now: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    next: Annotated[str, StringConstraints(strip_whitespace=True, max_length=150)]
+    seen: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
+class TopicNameIn(_In):
+    name: TopicName
 
 
 class WindowIn(_In):
@@ -162,7 +179,7 @@ def join(request: Request, body: JoinIn) -> dict[str, Any]:
 
 @internal.get("/handover")
 def handover(request: Request) -> dict[str, Any]:
-    return talk.handover(_path(request))
+    return talk.handover(_path(request)) | {"topics": topics.handover(_path(request))}
 
 
 @internal.post("/sessions", status_code=201)
@@ -215,6 +232,31 @@ def search(
     request: Request, word: Annotated[str, Query(min_length=1, max_length=100)]
 ) -> list[dict[str, Any]]:
     return talk.search(_path(request), word)
+
+
+@internal.get("/topics")
+def list_topics(request: Request) -> list[dict[str, Any]]:
+    return topics.listed(_path(request))
+
+
+@internal.get("/topic")
+def read_topic(request: Request, name: TopicName) -> dict[str, Any]:
+    return topics.read(_path(request), name)
+
+
+@internal.post("/topic")
+def write_topic(request: Request, body: TopicIn) -> dict[str, Any]:
+    try:
+        return topics.write(
+            _path(request), _now(request), body.name, body.now, body.next, body.seen
+        )
+    except service.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@internal.post("/topic/back")
+def take_topic_back(request: Request, body: TopicNameIn) -> dict[str, Any]:
+    return topics.back(_path(request), _now(request), body.name)
 
 
 @internal.post("/requests")

@@ -480,7 +480,7 @@ def test_only_named_tools_and_nothing_of_the_host(role):
     assert options.allowed_tools == [
         f"mcp__sayori__{n}"
         for n in ("dispatch", "request", "task_add", "task_change", "task_list")
-        + ("decide", "search", "work_list")
+        + ("decide", "search", "work_list", "topic")
     ]
     assert json.loads(options.settings) == {"crossSessionInbound": "refuse"}
 
