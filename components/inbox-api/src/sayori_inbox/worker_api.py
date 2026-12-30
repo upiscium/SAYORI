@@ -55,6 +55,7 @@ class TaskIn(_In):
     # The name of a project, not a path: where it is on the host is the worker's own setting.
     project: ProjectName
     dedupe_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+    after_task_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
 
 class OrderIn(_In):
@@ -197,7 +198,12 @@ def note_active(request: Request, task_id: int) -> dict[str, Any]:
 
 @internal.post("/tasks")
 def create_task(request: Request, body: TaskIn, response: Response) -> dict[str, Any]:
-    task_id, created = worker.create_task(_path(request), body.text, body.project, body.dedupe_key)
+    try:
+        task_id, created = worker.create_task(
+            _path(request), body.text, body.project, body.dedupe_key, body.after_task_id
+        )
+    except worker.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
     response.status_code = 201 if created else 200
     return worker.get(_path(request), task_id, "worker_task")
 

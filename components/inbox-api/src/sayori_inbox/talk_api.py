@@ -1,0 +1,217 @@
+"""HTTP routes of the talk with the owner (docs/talk/DESIGN.md)."""
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from . import limits, service, talk
+from .api import ActionIn, RequestIn, _path
+
+# Shorter than the time a container has to stop (10 seconds).
+WAIT_MAX = 8.0
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+Model = Literal["sonnet", "opus", "haiku"]
+Key = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{8,100}$")]
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class MessageIn(_In):
+    text: Text
+    key: Key  # one for one press of the button
+    # Only when the owner chose one just now. Else the talk goes on with the one it has.
+    model: Model | None = None
+
+
+class TakeIn(_In):
+    wait: float = Field(default=0, ge=0, le=WAIT_MAX)
+
+
+class SessionIn(_In):
+    model: Model
+    handover: str = Field(max_length=100_000)
+    why: str = Field(pattern=r"^[a-z]{1,20}$")
+
+
+class LiveIn(_In):
+    text: str = Field(max_length=200_000)
+
+
+class FinishIn(_In):
+    session_id: int = Field(ge=1, le=2**63 - 1)
+    sdk_id: str = Field(pattern=r"^[A-Za-z0-9-]{1,100}$")
+    model: Model
+    context: int = Field(ge=0, le=100_000_000)
+    text: str = Field(min_length=1, max_length=200_000)
+
+
+class DecisionIn(_In):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=500)]
+
+
+class KeyedRequestIn(RequestIn):
+    key: Key
+
+
+class DoneIn(KeyedRequestIn):
+    result: str = Field(min_length=1, max_length=4000)
+    actions: list[ActionIn] = Field(min_length=1, max_length=10)
+
+
+class WindowIn(_In):
+    used: float = Field(ge=0, le=10)  # 1.0 is all of it
+    resets_at: float = Field(ge=0, le=1e11)
+
+
+class LimitsIn(_In):
+    five_hour: WindowIn | None = None
+    seven_day: WindowIn | None = None
+
+
+browser = APIRouter(prefix="/api/talk")
+internal = APIRouter(prefix="/internal/talk")
+
+
+def _hub(request: Request) -> talk.Hub:
+    return request.app.state.talk
+
+
+def _now(request: Request) -> float:
+    return request.app.state.clock()
+
+
+@browser.get("")
+def read(
+    request: Request,
+    before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    hub = _hub(request)
+    out = talk.page(_path(request), limit, before)
+    now = _now(request)
+    known = limits.view(_path(request), now)
+    return out | {"live": hub.live, "here": hub.here(now), "limits": known}
+
+
+@browser.post("/messages")
+def post(request: Request, body: MessageIn, response: Response) -> dict[str, Any]:
+    message_id, created = talk.post(_path(request), _now(request), body.key, body.text, body.model)
+    _hub(request).ring()
+    response.status_code = 201 if created else 200
+    return {"id": message_id}
+
+
+@browser.post("/messages/{message_id}/withdraw")
+def withdraw(request: Request, message_id: int) -> dict[str, Any]:
+    talk.withdraw(_path(request), message_id)
+    return {"id": message_id}
+
+
+@browser.get("/decisions")
+def decisions(request: Request) -> list[dict[str, Any]]:
+    return talk.decisions(_path(request))
+
+
+@browser.post("/decisions/{decision_id}/drop")
+def drop_decision(request: Request, decision_id: int) -> dict[str, Any]:
+    talk.drop_decision(_path(request), _now(request), decision_id)
+    return {"id": decision_id}
+
+
+@internal.post("/take")
+def take(request: Request, body: TakeIn) -> dict[str, Any]:
+    """Wait for a turn: `{"turn": null}` when there was none in that time."""
+    hub = _hub(request)
+    hub.seen = _now(request)
+    if not hub.wait(body.wait):
+        return {"turn": None}
+    try:
+        turn = talk.take(_path(request), _now(request))
+    except BaseException:
+        hub.ring()  # still there: the next call must look again
+        raise
+    hub.live = ""  # what came late from the answer before is no part of this one
+    return {"turn": turn}
+
+
+@internal.get("/handover")
+def handover(request: Request) -> dict[str, Any]:
+    return talk.handover(_path(request))
+
+
+@internal.post("/sessions", status_code=201)
+def start_session(request: Request, body: SessionIn) -> dict[str, Any]:
+    now = _now(request)
+    return {"id": talk.start_session(_path(request), now, body.model, body.handover, body.why)}
+
+
+@internal.put("/live")
+def write_live(request: Request, body: LiveIn) -> dict[str, Any]:
+    """What is written so far, for the screen. Not stored."""
+    hub = _hub(request)
+    hub.live, hub.seen = body.text, _now(request)
+    return {"ok": True}
+
+
+@internal.post("/finish")
+def finish(request: Request, body: FinishIn) -> dict[str, Any]:
+    answer = talk.finish(_path(request), _now(request), **body.model_dump())
+    _over(request)
+    return {"id": answer}
+
+
+@internal.post("/cut")
+def cut(request: Request) -> dict[str, Any]:
+    """The turn that goes on, if there is one, ends without an answer. A talk role that starts
+    says this first."""
+    _hub(request).leave()
+    n = talk.cut(_path(request), _now(request), _hub(request).live)
+    _over(request)
+    return {"messages": n}
+
+
+def _over(request: Request) -> None:
+    hub = _hub(request)
+    hub.live = ""
+    hub.ring()  # something may have been written meanwhile
+
+
+@internal.post("/decisions")
+def decide(request: Request, body: DecisionIn) -> dict[str, Any]:
+    try:
+        return {"id": talk.decide(_path(request), _now(request), body.text, body.quote)}
+    except service.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@internal.get("/search")
+def search(
+    request: Request, word: Annotated[str, Query(min_length=1, max_length=100)]
+) -> list[dict[str, Any]]:
+    return talk.search(_path(request), word)
+
+
+@internal.post("/requests")
+def create_request(request: Request, body: KeyedRequestIn) -> dict[str, Any]:
+    """Hand on a task, an event or an expense to what the ask field of the inbox does with it."""
+    item_id = service.create_request(_path(request), body.text, key="talk:" + body.key)
+    return {"id": item_id}
+
+
+@internal.post("/done")
+def record_done(request: Request, body: DoneIn) -> dict[str, Any]:
+    """Keep what the talk role did itself with the tasks, so that the owner can undo it."""
+    actions = [a.model_dump() for a in body.actions]
+    key = "talk:" + body.key
+    return {"id": service.record_request(_path(request), body.text, body.result, actions, key)}
+
+
+@internal.put("/limits")
+def put_limits(request: Request, body: LimitsIn) -> dict[str, Any]:
+    limits.put(_path(request), _now(request), body.model_dump(exclude_none=True))
+    return {"ok": True}

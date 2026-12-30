@@ -103,7 +103,13 @@ def seed(api: Api, tag: str) -> dict[str, Any]:
     ids["ordered"] = api.post("/api/worker/tasks", order | {"after_task_id": ids["ended"]})["id"]
 
     ids["session"] = f"{tag}-session"
+    said = {"text": f"{tag} 話す", "key": f"{tag}-message"}
+    ids["said"] = api.post("/api/talk/messages", said)["id"]
     return ids
+
+
+def said(api: Api, message_id: int) -> dict[str, Any]:
+    return next(m for m in api.get("/api/talk")["messages"] if m["id"] == message_id)
 
 
 def report(api: Api, sessions: list[str]) -> None:
@@ -117,9 +123,11 @@ def report(api: Api, sessions: list[str]) -> None:
 
 # Read to compare: the same version must see the same before and after the newer one had the file.
 def snapshot(api: Api, ids: dict[str, Any]) -> dict[str, Any]:
-    seen = {k: api.item(v) for k, v in ids.items() if k not in ("check", "session")}
+    seen = {k: api.item(v) for k, v in ids.items() if k not in ("check", "session", "said")}
     waits = api.get("/api/hosts/waiting")["waiting"]
     seen["session"] = [s for s in waits if s["id"] == ids["session"]]
+    if "said" in ids:  # the version before may not have the talk
+        seen["said"] = said(api, ids["said"])
     return seen
 
 
@@ -168,6 +176,14 @@ def go_on(api: Api, ids: dict[str, Any]) -> None:
     api.post(f"/internal/items/{ids['approval']}/sent")
     # `work` took it, and its Claude (a stand-in, `run.py`) had no answer.
     state("request", "failed")
+
+    turn = api.post("/internal/talk/take")["turn"]
+    if turn is not None:  # all that was said is one turn, which the first of the calls has
+        talk = {"model": "sonnet", "handover": "", "why": "first"}
+        answer = {"session_id": api.post("/internal/talk/sessions", talk)["id"], "text": "はい"}
+        answer |= {"sdk_id": "abc", "model": "sonnet", "context": 1}
+        api.post("/internal/talk/finish", answer)
+    need(said(api, ids["said"])["state"] == "done", "what was said has no answer")
 
 
 # The commands the timers run, and the ids each must tell about (keys of `seed`).

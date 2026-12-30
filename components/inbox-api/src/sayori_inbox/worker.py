@@ -97,7 +97,19 @@ def _drop_scheduled(conn: sqlite3.Connection, task_id: int) -> None:
     )
 
 
-def create_task(path: str, text: str, project: str, key: str | None) -> tuple[int, bool]:
+def _check_after(conn: sqlite3.Connection, after: int | None, project: str) -> None:
+    """The task this one starts from has ended, and is of the same project."""
+    if after is None:
+        return
+    _task(conn, after, ENDED_TASK_STATES)
+    before = conn.execute("SELECT project FROM worker_tasks WHERE item_id = ?", (after,)).fetchone()
+    if before["project"] != project:
+        raise Invalid("the task before is of another project")
+
+
+def create_task(
+    path: str, text: str, project: str, key: str | None, after: int | None = None
+) -> tuple[int, bool]:
     """Return (item_id, created). A repeated key returns the task that is there."""
     dedupe_key = None if key is None else "worker:" + key
     with transaction(path) as conn:
@@ -107,10 +119,12 @@ def create_task(path: str, text: str, project: str, key: str | None) -> tuple[in
             ).fetchone()
             if row is not None:
                 return row["id"], False
+        _check_after(conn, after, project)
         title = text.splitlines()[0][:40]
         item_id = _insert_item(conn, "worker_task", "running", title, text, dedupe_key)
         conn.execute(
-            "INSERT INTO worker_tasks (item_id, project) VALUES (?, ?)", (item_id, project)
+            "INSERT INTO worker_tasks (item_id, project, after_task_id) VALUES (?, ?, ?)",
+            (item_id, project, after),
         )
         _event(conn, item_id, "created", "sayori")
         return item_id, True
@@ -143,13 +157,7 @@ def order_task(
         known = conn.execute("SELECT 1 FROM worker_projects WHERE name = ?", (project,)).fetchone()
         if known is None:
             raise Invalid("unknown project")
-        if after is not None:
-            _task(conn, after, ENDED_TASK_STATES)
-            before = conn.execute(
-                "SELECT project FROM worker_tasks WHERE item_id = ?", (after,)
-            ).fetchone()
-            if before["project"] != project:
-                raise Invalid("the task before is of another project")
+        _check_after(conn, after, project)
         title = shown.title(text.splitlines()[0][:40])
         item_id = _insert_item(conn, "worker_task", "requested", title, text, dedupe_key, "manual")
         conn.execute(
@@ -177,10 +185,30 @@ def note_active(path: str, task_id: int) -> None:
         conn.execute("UPDATE worker_tasks SET active_at = ? WHERE item_id = ?", (now(), task_id))
 
 
+def going_out(conn: sqlite3.Connection, task_id: int) -> bool:
+    """The human allowed the change to go to GitHub: from here on it cannot be taken back."""
+    rows = conn.execute(
+        "SELECT answer FROM worker_asks WHERE task_id = ? AND tool = ? AND answer IS NOT NULL",
+        (task_id, shown.PUBLISH_TOOL),
+    )
+    return any(json.loads(r["answer"]).get("allow") is True for r in rows)
+
+
 def cancel_task(path: str, task_id: int) -> None:
-    """Only before it starts: a worker that runs would go on, and end a closed task."""
+    """Take a task back. Its worker looks for this every few seconds and stops: nothing of it
+    goes to GitHub, and what it changed stays in its own folder."""
     with transaction(path) as conn:
-        _task(conn, task_id, ("requested",))
+        _task(conn, task_id, ("requested", *ACTIVE_TASK_STATES))
+        if going_out(conn, task_id):
+            raise Conflict("the change goes to GitHub already")
+        conn.execute(
+            "UPDATE worker_checks SET state = 'closed', updated_at = ?"
+            " WHERE task_id = ? AND state IN ('scheduled', 'resumed')",
+            (now(), task_id),
+        )
+        for ask_id in _unfinished(conn, task_id):
+            _set_state(conn, ask_id, "closed")
+            _event(conn, ask_id, "closed", "human", "the task was taken back")
         _set_state(conn, task_id, "closed")
         _event(conn, task_id, "closed", "human")
 
