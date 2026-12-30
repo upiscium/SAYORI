@@ -69,6 +69,25 @@ class DeskTest(unittest.TestCase):
         self.assertTrue(desk(v, "undo", action=dropped["action"])["ok"])
         self.assertEqual(v.text(MILK), task("牛乳を買う", "2026-12-23"))
 
+    def test_what_was_closed_elsewhere_since_the_list_stays_as_it_is(self) -> None:
+        for closed in ("done", "cancelled"):
+            for op in ("done", "drop"):
+                v = vault()
+                ref, read = refs(v)["牛乳を買う"], vault_ask.load
+
+                def late(
+                    *args: Any, read: Any = read, v: FakeVault = v, closed: str = closed
+                ) -> Any:
+                    ctx = read(*args)
+                    v.put(MILK, v.text(MILK).replace("status: todo", f"status: {closed}"))
+                    return ctx
+
+                with mock.patch.object(vault_ask, "load", side_effect=late):
+                    answer = desk(v, op, ref=ref)
+                self.assertEqual((answer["ok"], answer["why"]), (False, "failed"))
+                self.assertIn("もう閉じられて", answer["text"])
+                self.assertIn(f"status: {closed}", v.text(MILK))
+
     def test_nothing_is_written_for_what_cannot_be_checked(self) -> None:
         v = vault()
         files = dict(v.files)

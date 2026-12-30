@@ -16,10 +16,12 @@ _TASK = re.compile(
 # A time of day, a meeting or a booking: may be an event.
 _EVENT = re.compile(
     r"予定|カレンダー|会議|打ち?合わ?せ|ミーティング|面談|面接|予約|約束|待ち合わせ|集合|飲み会"
-    r"|授業|講義|ゼミ|診察|病院|歯医者|と会う|正午|午前|午後"
-    r"|[0-9一二三四五六七八九十]+時(?!間)|[0-9]{1,2}:[0-9]{2}"
+    r"|授業|講義|ゼミ|診察|病院|歯医者|[とに]会う|正午|午前|午後"
+    r"|[朝昼夜夕][0-9]|夕方[0-9]|[0-9]\s*(?:am|pm)(?![a-z])"
+    r"|[0-9一二三四五六七八九十]+時(?!間)|[0-9]{1,2}:[0-9]{2}",
+    re.IGNORECASE,
 )
-_LEDGER = re.compile(r"[0-9]円|家計簿|支出|収入")
+_LEDGER = re.compile(r"[0-9十百千万]\s*円|[¥￥\\$]\s*[0-9]|家計簿|支出|収入")
 
 # 「〇〇を買うって覚えといて」 and nothing else: a verb in its plain form, then the asking.
 _ADD = re.compile(

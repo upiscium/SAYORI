@@ -461,15 +461,23 @@ def _task_dates(op: Mapping[str, Any], vault: Vault) -> dict[str, Any]:
     }
 
 
+def _still_open(text: str) -> vault_tasks.Task:
+    """The task as it is now. One that was closed elsewhere since the list was read stays so."""
+    was = vault_tasks.read_task(text)
+    if was is None:
+        raise Refused("相手のファイルが、タスクの形ではありませんでした。")
+    if was.status not in OPEN:
+        raise Refused("そのタスクは、ほかの所でもう閉じられていました。何も変えていません。")
+    return was
+
+
 def _task_done(op: Mapping[str, Any], vault: Vault, now: datetime) -> dict[str, Any]:
     task = op["task"]
     day = today(now).isoformat()
     seen: dict[str, Any] = {}
 
     def change(text: str) -> str:
-        was = vault_tasks.read_task(text)
-        if was is None:
-            raise Refused("相手のファイルが、タスクの形ではありませんでした。")
+        was = _still_open(text)
         seen["before"] = {"status": was.status, "completed": was.completed}
         seen["wrote"] = {"status": "done", "completed": was.completed or day}
         return vault_tasks.set_done(text, day)
@@ -488,9 +496,7 @@ def _task_drop(op: Mapping[str, Any], vault: Vault) -> dict[str, Any]:
     seen: dict[str, Any] = {}
 
     def change(text: str) -> str:
-        was = vault_tasks.read_task(text)
-        if was is None:
-            raise Refused("相手のファイルが、タスクの形ではありませんでした。")
+        was = _still_open(text)
         seen["before"] = {"status": was.status}
         return vault_tasks.set_dropped(text)
 
