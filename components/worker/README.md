@@ -117,7 +117,7 @@ model = "sonnet"                        # ふだんのモデル。本人が画�
 tasks = ["sayori-tasks"]                # タスクの命令。無ければ、会話役は「タスクは使えない」と答える
 # 相談用のセッションを立てる命令の前に付けるもの。書かなければ、会話役は立てない。
 # 会話役の service の外で動かす。中で動かすと、service を止めた時に相談も止まる。
-design = ["systemd-run", "--user", "--pipe", "--wait", "--collect", "--quiet", "--same-dir", "--setenv=PATH", "-p", "KillMode=process"]
+design = ["systemd-run", "--user", "--pipe", "--wait", "--collect", "--quiet", "--same-dir", "--expand-environment=no", "--setenv=PATH", "-p", "KillMode=process"]
 
 [projects.SAYORI]
 repo = "~/src/SAYORI"

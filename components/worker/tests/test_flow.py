@@ -298,6 +298,7 @@ def test_a_task_taken_back_stops_and_leaves_no_commit(config, inbox, launched, m
 
 def test_a_task_taken_back_just_before_its_end(config, inbox, launched, monkeypatch):
     def end(config, inbox, task):
+        (config.worktree(task["id"]) / "b.txt").write_text("b")
         inbox.tasks[task["id"]]["state"] = "closed"
         return session.Outcome("done", "できた")
 
@@ -305,6 +306,8 @@ def test_a_task_taken_back_just_before_its_end(config, inbox, launched, monkeypa
     i = cli.dispatch(config, inbox, "P", "x")[0]
     assert cli.run(config, inbox, i) == "taken back"
     assert inbox.tasks[i]["state"] == "closed"
+    repo = config.projects["P"].repo
+    assert "b.txt" not in sh("git", "ls-tree", "--name-only", f"worker/{i}", cwd=repo)
 
 
 def test_a_task_goes_on_while_the_inbox_is_away(config, inbox, launched, monkeypatch):

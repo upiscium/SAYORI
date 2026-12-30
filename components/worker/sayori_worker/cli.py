@@ -80,7 +80,9 @@ def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:
 
 async def _while_wanted(inbox: Inbox, task_id: int, work: Coroutine[Any, Any, Any]) -> Any:
     job = asyncio.ensure_future(work)
-    while not (await asyncio.wait({job}, timeout=LOOK_SECONDS))[0]:
+    ended = False
+    while not ended:
+        ended = bool((await asyncio.wait({job}, timeout=LOOK_SECONDS))[0])  # then once more
         try:
             tasks = await asyncio.to_thread(inbox.active_tasks)
         except InboxError:

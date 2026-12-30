@@ -1,6 +1,7 @@
 """Calls to inbox-api (`/internal/worker/*`). Errors carry no text of the items."""
 
 import asyncio
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -65,7 +66,7 @@ class _Client:
         except urllib.error.HTTPError as exc:
             kind = {403: NeedsGo, 409: Conflict, 422: Refused}.get(exc.code, InboxError)
             raise kind(f"{method} status {exc.code}") from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             raise InboxError(f"{method} {type(exc).__name__}") from None
 
 

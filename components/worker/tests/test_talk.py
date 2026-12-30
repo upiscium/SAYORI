@@ -4,8 +4,10 @@ import asyncio
 import json
 import os
 import sys
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     RateLimitEvent,
     RateLimitInfo,
+    ResultError,
     ResultMessage,
     StreamEvent,
     TextBlock,
@@ -20,7 +23,7 @@ from claude_agent_sdk import (
 
 from sayori_worker import cli, session, talk, usage
 from sayori_worker.config import Config, ConfigError, Project, load
-from sayori_worker.inbox import Conflict, InboxError, Refused
+from sayori_worker.inbox import Conflict, Inbox, InboxError, Refused
 
 
 class FakeTalk:
@@ -126,7 +129,7 @@ class Claude:
             if isinstance(act, dict):  # an error of the API
                 yield AssistantMessage([TextBlock("API Error")], "m", error=act["error"])
                 yield result(is_error=True)
-                return
+                raise ResultError("API Error")  # as the SDK does after such a result
             block = {"type": "content_block_start", "content_block": {"type": "text"}}
             yield StreamEvent("u", "s", block)
             for part in (act[:2], act[2:]):
@@ -465,6 +468,34 @@ def test_the_owner_hears_of_a_limit(role):
     assert "利用枠" in role.talk.record[-1]["text"] and role.talk.record[-1]["state"] == "cut"
 
 
+def test_what_was_written_before_a_limit_is_kept(role):
+    say(role, "a", "ここまで書けた", {"error": "rate_limit"})
+    text = role.talk.record[-1]["text"]
+    assert text.startswith("ここまで書けた\n\n") and "利用枠" in text
+
+
+def test_the_owners_words_go_whole_or_say_they_do_not(role):
+    long = "あ" * 15_000 + "ただし本番には触らない"
+    order = ("dispatch", {"project": "SAYORI", "text": "直す"})
+    say(role, long, order, "はい")
+    assert role.inbox.made[-1][0].endswith("ただし本番には触らない")
+    role.talk.say("い" * 20_000)
+    say(role, "終わり", order, "はい")
+    text = role.inbox.made[-1][0]
+    assert len(text) == talk.ORDER_MAX and text.endswith(talk.CUT)
+
+
+def test_one_design_session_even_when_its_link_is_not_known(role, monkeypatch):
+    role.config = replace(role.config, talk_design=())
+    made = []
+    monkeypatch.setattr(
+        talk.tools, "start_design", lambda *a: made.append(a) or "URL が分かりません。"
+    )
+    order = ("design", {"project": "SAYORI", "topic": "x"})
+    say(role, "相談したい", order, order, order, "立てました。")
+    assert len(made) == 1 and "1 つです" in role.claude.answers[-1]
+
+
 def test_an_answer_outlives_a_restart_of_the_inbox(role):
     role.talk.down = 2
     say(role, "a", "答え")
@@ -538,3 +569,20 @@ def test_what_a_run_before_left_is_cut_first(role, monkeypatch):
     with talk._only_one(config) as first, talk._only_one(config) as second:
         assert (first, second) == (True, False)
     assert Path(config.data / "talk").is_dir()
+
+
+def test_an_inbox_that_stops_in_the_middle_of_an_answer():
+    class Half(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"[")
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Half) as server:
+        threading.Thread(target=server.handle_request).start()
+        with pytest.raises(InboxError, match="IncompleteRead"):
+            Inbox(f"http://127.0.0.1:{server.server_port}", "k").active_tasks()

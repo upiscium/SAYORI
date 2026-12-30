@@ -22,6 +22,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     RateLimitEvent,
+    ResultError,
     ResultMessage,
     StreamEvent,
     TextBlock,
@@ -44,6 +45,8 @@ BEAT_SECONDS = 15  # how often it is heard while it answers
 MAX_WORKERS = 2  # in one turn
 MAX_STARTS = 10  # workers, requests and changed tasks in one turn (inbox-api looks for so many)
 TASKS_SECONDS = 60
+ORDER_MAX = 20_000  # of the text of a task: inbox-api takes no longer one
+CUT = "\n（長いため、本人の文はここまで。続きは、受信箱の会話にある）"
 UNUSABLE = ("not_set", "unreachable", "failed")  # answers of the command for the tasks
 MAX_STEPS = 12  # of the model in one turn
 
@@ -159,6 +162,7 @@ class Turn:
     messages: list[dict[str, Any]]
     started: int = 0
     workers: int = 0
+    designs: int = 0
     links: list[str] = field(default_factory=list)  # that the answer must hold
     no_tasks: bool = False  # the tasks could not be used: nothing else may stand in for them
     heard: bool = False  # anything of Claude's: from here on it is never run again
@@ -178,6 +182,13 @@ class Turn:
 
 class Failed(Exception):
     pass
+
+
+def with_said(text: str, said: str) -> str:
+    """What the model wrote, and below it the owner's own words, as far as an order can hold them."""
+    text += "\n\n本人が書いた文（そのまま）：\n\n"
+    left = ORDER_MAX - len(text)
+    return text + (said if len(said) <= left else said[: left - len(CUT)] + CUT)
 
 
 class Desk:
@@ -245,7 +256,7 @@ class Talk:
                     f"始めていません。project は次のどれか：{names}。text は空にできません。"
                 )
             # The owner's own words go with it: what is written here may have lost something.
-            text = f"{text[:12000]}\n\n---\n本人が書いた文（そのまま）：\n\n{turn.said[:6000]}"
+            text = with_said(f"{text[:12000]}\n\n---", turn.said)
             turn.workers += 1
             try:
                 number, started = await asyncio.to_thread(
@@ -384,9 +395,10 @@ class Talk:
             {"project": str, "topic": str},
         )
         async def design(given: dict[str, Any]) -> dict[str, Any]:
-            if turn.links:
+            if turn.designs:
                 return said("立てていません。1 回の返事で立てられるのは 1 つです。")
-            topic = f"{given['topic'][:6000]}\n\n本人が書いた文（そのまま）：\n\n{turn.said[:6000]}"
+            topic = with_said(given["topic"][:6000], turn.said)
+            turn.designs += 1  # also when it is not known whether one was made
             try:
                 out = await asyncio.to_thread(
                     tools.start_design,
@@ -396,6 +408,7 @@ class Talk:
                     self.config.talk_design,
                 )
             except ConfigError:
+                turn.designs -= 1  # nothing was tried
                 return said(f"立てていません。project は次のどれか：{names}。")
             # The program puts it into the answer if the model leaves it out.
             turn.links += tools.URL.findall(out)
@@ -465,21 +478,24 @@ class Talk:
         messages: AsyncIterator[Any] = query(
             prompt=prompt, options=self.options(turn, model, resume)
         )
-        async for m in messages:
-            if isinstance(m, StreamEvent):
-                turn.heard = True
-                await self._show(turn, m.event)
-            elif isinstance(m, AssistantMessage):
-                turn.heard = True
-                turn.error = m.error or turn.error
-                said += [b.text for b in m.content if isinstance(b, TextBlock)]
-                used = m.usage or {}
-                read = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-                context = sum(used.get(k) or 0 for k in read) or context
-            elif isinstance(m, RateLimitEvent):
-                await self._tell_usage(m)
-            elif isinstance(m, ResultMessage):
-                result = m
+        try:
+            async for m in messages:
+                if isinstance(m, StreamEvent):
+                    turn.heard = True
+                    await self._show(turn, m.event)
+                elif isinstance(m, AssistantMessage):
+                    turn.heard = True
+                    turn.error = m.error or turn.error
+                    said += [b.text for b in m.content if isinstance(b, TextBlock)]
+                    used = m.usage or {}
+                    context = sum(used.get(k) or 0 for k in READ) or context
+                elif isinstance(m, RateLimitEvent):
+                    await self._tell_usage(m)
+                elif isinstance(m, ResultMessage):
+                    result = m
+        except ResultError:  # comes after the result it is about, which says what to do
+            if result is None:
+                raise
         if result is None or result.is_error or result.subtype != "success":
             raise Failed(turn.error or (result.subtype if result else "no result"))
         text = "\n\n".join(t for t in said if t.strip()) or "（返事の文がありませんでした）"
@@ -503,6 +519,11 @@ class Talk:
         beat = asyncio.ensure_future(self._beat(turn))
         try:
             return await self._answer(turn, given["session"])
+        except Failed as exc:
+            if str(exc) in LIMITS:  # below what was written, which is kept
+                turn.live.append(("\n\n" if turn.live else "") + LIMITS[str(exc)])
+                await self._tell("".join(turn.live))
+            raise
         finally:
             beat.cancel()
 
@@ -539,12 +560,11 @@ class Talk:
             # Not the text of the error: it may repeat what was said.
             why = str(exc) if isinstance(exc, Failed) else type(exc).__name__
             print(f"sayori-worker: talk: cut ({why})", file=sys.stderr)
-            if why in LIMITS:
-                self.talk.live(LIMITS[why])
             self.talk.cut()
             return True
 
 
+READ = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 LIMITS = {
     "rate_limit": "Claude の利用枠に達したか、混み合っています。",
     "billing_error": "Claude の支払いか契約の問題で、答えられませんでした。",

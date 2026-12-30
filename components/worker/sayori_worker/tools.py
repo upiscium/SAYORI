@@ -97,7 +97,9 @@ def start_design(config: Config, project: str, topic: str, launch: tuple[str, ..
         )
         return done.stdout if done.returncode == 0 else ""
 
-    first = f"{name}の担当です。本人とここで対話して設計を決めます。相談の内容：\n\n{topic}"
+    first = session.no_files(
+        f"{name}の担当です。本人とここで対話して設計を決めます。相談の内容：\n\n{topic}"
+    )
     try:
         out = claude("--bg", "-n", name, "--remote-control", name, first, before=launch)
         started = re.search(r"backgrounded · ([0-9a-f]+)", out)
