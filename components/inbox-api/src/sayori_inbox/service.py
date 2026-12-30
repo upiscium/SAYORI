@@ -294,14 +294,23 @@ def _add_actions(
 
 
 def create_request(
-    path: str, text: str, source: str = "manual", limit: tuple[int, str] | None = None
+    path: str,
+    text: str,
+    source: str = "manual",
+    limit: tuple[int, str] | None = None,
+    key: str | None = None,
 ) -> int:
     """Store what the human asked for. `text` is already trimmed and 1 to 2000 characters.
 
     With `limit` = (count, after): refuse (`TooMany`) when `count` requests of this `source`
     were made after `after`. The count and the insert share one transaction.
+    A repeated `key` returns the request that is there.
     """
     with transaction(path) as conn:
+        if key is not None:
+            row = conn.execute("SELECT id FROM items WHERE dedupe_key = ?", (key,)).fetchone()
+            if row is not None:
+                return row["id"]
         if limit is not None:
             made = conn.execute(
                 "SELECT COUNT(*) FROM items"
@@ -312,13 +321,36 @@ def create_request(
                 raise TooMany(source)
         ts = now()
         cur = conn.execute(
-            "INSERT INTO items (kind, state, title, source, body, created_at, updated_at)"
-            " VALUES ('request', 'requested', ?, ?, ?, ?, ?)",
-            (text.splitlines()[0][:40], source, text, ts, ts),
+            "INSERT INTO items (kind, state, title, source, body, dedupe_key, created_at,"
+            " updated_at) VALUES ('request', 'requested', ?, ?, ?, ?, ?, ?)",
+            (text.splitlines()[0][:40], source, text, key, ts, ts),
         )
         item_id = cur.lastrowid
         assert item_id is not None
         _event(conn, item_id, "asked", "human", text)
+        return item_id
+
+
+def record_request(
+    path: str, text: str, result: str, actions: list[dict[str, Any]], key: str
+) -> int:
+    """A request that is done already, by the talk role: kept so that it can be undone like any
+    other. A repeated `key` returns the one that is there."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT id FROM items WHERE dedupe_key = ?", (key,)).fetchone()
+        if row is not None:
+            return row["id"]
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO items (kind, state, title, source, body, dedupe_key, created_at,"
+            " updated_at) VALUES ('request', 'done', ?, 'manual', ?, ?, ?, ?)",
+            (text.splitlines()[0][:40], text, key, ts, ts),
+        )
+        item_id = cur.lastrowid
+        assert item_id is not None
+        _event(conn, item_id, "asked", "human", text)
+        _add_actions(conn, item_id, actions, "done")
+        _event(conn, item_id, "answered", "sayori", result)
         return item_id
 
 

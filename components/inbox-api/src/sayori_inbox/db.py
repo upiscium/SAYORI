@@ -139,6 +139,43 @@ CREATE TABLE IF NOT EXISTS host_states (
     text TEXT NOT NULL,
     PRIMARY KEY (host, name)
 );
+CREATE TABLE IF NOT EXISTS talk_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sdk_id TEXT,
+    model TEXT NOT NULL,
+    handover TEXT NOT NULL,
+    context INTEGER NOT NULL DEFAULT 0,
+    started_at REAL NOT NULL,
+    last_at REAL NOT NULL,
+    ended_why TEXT
+);
+CREATE TABLE IF NOT EXISTS talk_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT UNIQUE,
+    role TEXT NOT NULL CHECK (role IN ('human', 'claude')),
+    text TEXT NOT NULL,
+    state TEXT NOT NULL,
+    model TEXT,
+    turn INTEGER,  -- the first message of the turn it was read or written in
+    session_id INTEGER REFERENCES talk_sessions(id),
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS talk_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES talk_messages(id),
+    text TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    dropped_at REAL
+);
+CREATE TABLE IF NOT EXISTS claude_limits (
+    name TEXT PRIMARY KEY,
+    used REAL,
+    resets_at REAL,
+    seen_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS talk_messages_state ON talk_messages(state);
+CREATE INDEX IF NOT EXISTS talk_decisions_message ON talk_decisions(message_id);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts
