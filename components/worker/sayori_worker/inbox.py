@@ -154,6 +154,10 @@ class TalkInbox(_Client):
         """What the owner wrote and nobody answered, waiting for it for a while."""
         return self._call("POST", "/take", {"wait": wait})["turn"]
 
+    def join(self, after: int, model: str) -> list[dict[str, Any]]:
+        """What the owner wrote since the message `after`. It is part of the turn from now on."""
+        return self._call("POST", "/join", {"after": after, "model": model})["messages"]
+
     def handover(self) -> dict[str, Any]:
         return self._call("GET", "/handover")
 
@@ -164,9 +168,19 @@ class TalkInbox(_Client):
     def live(self, text: str) -> None:
         self._call("PUT", "/live", {"text": text})
 
-    def finish(self, session_id: int, sdk_id: str, model: str, context: int, text: str) -> None:
+    def finish(
+        self,
+        session_id: int,
+        sdk_id: str,
+        model: str,
+        context: int,
+        text: str,
+        read: int | None = None,
+    ) -> None:
+        """`read`: the last message Claude was given. What was added after it waits again."""
         body = {"session_id": session_id, "sdk_id": sdk_id, "model": model, "context": context}
-        self._call("POST", "/finish", body | {"text": text})
+        more = {} if read is None else {"read": read}
+        self._call("POST", "/finish", body | {"text": text} | more)
 
     def cut(self) -> None:
         self._call("POST", "/cut")

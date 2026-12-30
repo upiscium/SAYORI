@@ -12,26 +12,25 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    ClaudeSDKClient,
     RateLimitEvent,
-    ResultError,
     ResultMessage,
     StreamEvent,
     TextBlock,
     create_sdk_mcp_server,
-    query,
     tool,
 )
 
-from . import cli, session, tools, usage
+from . import cli, midturn, session, tools, usage
 from .config import Config, ConfigError
 from .inbox import Conflict, Inbox, InboxError, Refused, TalkInbox
 
@@ -168,6 +167,7 @@ class Turn:
     heard: bool = False  # anything of Claude's: from here on it is never run again
     error: str | None = None
     live: list[str] = field(default_factory=list)
+    old: bool = False  # what is in `live` stands only until the new answer begins
     told: float = 0.0
 
     @property
@@ -417,8 +417,17 @@ class Talk:
         always = [dispatch, request, task_add, task_change, task_list, decide, search, work_list]
         return always + ([] if self.config.talk_design is None else [design])
 
-    def options(self, turn: Turn, model: str, resume: str | None) -> ClaudeAgentOptions:
-        given = self.tools(turn)
+    def options(
+        self, turn: Turn, model: str, resume: str | None, mid: midturn.Midturn
+    ) -> ClaudeAgentOptions:
+        def guarded(handler: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], Any]:
+            async def run(given: dict[str, Any]) -> dict[str, Any]:
+                out = await mid.tool(lambda: handler(given))
+                return out or {"content": [{"type": "text", "text": midturn.NOT_RUN}]}
+
+            return run
+
+        given = [replace(t, handler=guarded(t.handler)) for t in self.tools(turn)]
         return ClaudeAgentOptions(
             cwd=str(self.cwd),
             resume=resume,
@@ -446,6 +455,9 @@ class Talk:
         delta = event.get("delta", {})
         if event.get("type") != "content_block_delta" or delta.get("type") != "text_delta":
             return
+        if turn.old:
+            turn.old = False
+            turn.live.clear()
         turn.live.append(delta["text"])
         if time.monotonic() - turn.told >= LIVE_SECONDS:
             turn.told = time.monotonic()
@@ -469,49 +481,85 @@ class Talk:
             await asyncio.sleep(BEAT_SECONDS)
             await self._tell("".join(turn.live))
 
+    async def _more(self, turn: Turn, model: str) -> list[dict[str, Any]]:
+        """What the owner wrote since. When it is not known, it waits for the next turn."""
+        try:
+            return await asyncio.to_thread(self.talk.join, turn.messages[-1]["id"], model)
+        except InboxError:
+            return []
+
     async def _run(
         self, turn: Turn, number: int, resume: str | None, model: str, prompt: str
     ) -> None:
-        said: list[str] = []
-        context = 0
-        result: ResultMessage | None = None
-        messages: AsyncIterator[Any] = query(
-            prompt=prompt, options=self.options(turn, model, resume)
-        )
-        try:
-            async for m in messages:
-                if isinstance(m, StreamEvent):
-                    turn.heard = True
-                    await self._show(turn, m.event)
-                elif isinstance(m, AssistantMessage):
-                    turn.heard = True
-                    turn.error = m.error or turn.error
-                    said += [b.text for b in m.content if isinstance(b, TextBlock)]
-                    used = m.usage or {}
-                    context = sum(used.get(k) or 0 for k in READ) or context
-                elif isinstance(m, RateLimitEvent):
-                    await self._tell_usage(m)
-                elif isinstance(m, ResultMessage):
-                    result = m
-        except ResultError:  # comes after the result it is about, which says what to do
-            if result is None:
-                raise
-        if result is None or result.is_error or result.subtype != "success":
-            raise Failed(turn.error or (result.subtype if result else "no result"))
+        """Until the answer is stored. What is added meanwhile makes Claude write it again."""
+        mid = midturn.Midturn(lambda: self._more(turn, model), lambda: claude.interrupt())
+        claude = ClaudeSDKClient(self.options(turn, model, resume, mid))
+
+        def more() -> bool:
+            """Not once something was started, or the tasks could not be used: the next turn has
+            its own limits, and nothing in it can be done a second time."""
+            return not (turn.started or turn.designs or turn.no_tasks)
+
+        async with claude:
+            await claude.query(prompt)
+            watch = asyncio.ensure_future(mid.watch(more))
+            try:
+                while True:
+                    result, context, said = await self._hear(turn, claude, mid)
+                    if not mid.added:
+                        break
+                    added = await mid.take()
+                    turn.messages += added
+                    turn.old, turn.told = True, 0.0
+                    text = "\n\n".join(m["text"] for m in added)
+                    again = f"（今：{stamp(self.now())}）\n{midturn.AGAIN}\n{text}"
+                    await claude.query(session.no_files(again))
+            finally:
+                watch.cancel()
+        if result.is_error or result.subtype != "success":
+            raise Failed(turn.error or result.subtype)
         text = "\n\n".join(t for t in said if t.strip()) or "（返事の文がありませんでした）"
         text += "".join(f"\n\n相談のセッション：{u}" for u in turn.links if u not in text)
-        await self._finish(number, result.session_id, model, context, text)
+        read = turn.messages[-1]["id"]
+        await self._finish(number, result.session_id, model, context, text, read=read)
 
-    async def _finish(self, *answer: Any) -> None:
+    async def _hear(
+        self, turn: Turn, claude: ClaudeSDKClient, mid: midturn.Midturn
+    ) -> tuple[ResultMessage, int, list[str]]:
+        """One answer to its end, or to where it was stopped."""
+        said: list[str] = []
+        context = 0
+        turn.error = None
+        async for m in claude.receive_response():
+            if isinstance(m, StreamEvent):
+                turn.heard = True
+                if m.event.get("type") == "message_start":
+                    mid.writes()
+                await self._show(turn, m.event)
+            elif isinstance(m, AssistantMessage):
+                turn.heard = True
+                turn.error = m.error or turn.error
+                said += [b.text for b in m.content if isinstance(b, TextBlock)]
+                used = m.usage or {}
+                context = sum(used.get(k) or 0 for k in READ) or context
+            elif isinstance(m, RateLimitEvent):
+                await self._tell_usage(m)
+            elif isinstance(m, ResultMessage):
+                return m, context, said
+        raise Failed(turn.error or "no result")
+
+    async def _finish(self, *answer: Any, **read: int) -> None:
         """The answer is only here: an inbox that restarts must not lose it."""
         for wait in FINISH_WAITS:
             try:
-                return await asyncio.to_thread(self.talk.finish, *answer)
+                return await asyncio.to_thread(self.talk.finish, *answer, **read)
             except Conflict:
                 return  # stored before, and only the word of it was lost
+            except Refused:
+                read = {}  # the inbox is of the version before, which adds nothing to a turn
             except InboxError:
                 await asyncio.sleep(wait)
-        await asyncio.to_thread(self.talk.finish, *answer)
+        await asyncio.to_thread(self.talk.finish, *answer, **read)
 
     async def answer(self, given: dict[str, Any]) -> str | None:
         """One turn. Returns why a new session was made, if one was. Raises when it was cut."""

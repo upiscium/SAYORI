@@ -15,14 +15,29 @@ test("話しかけると返事が出る。まだ読まれていない文は取�
   await page.goto("/");
   const field = page.locator("textarea#talk");
   const text = uniqueTitle("おはよう");
+  // 会話を読み込むまでは、送れない。
   await field.fill(text);
+  await expect(page.getByRole("button", { name: "送る" })).toBeEnabled();
   await field.press("Control+Enter");
   await expect(page.getByText(text, { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "話す" }).getByText("未読")).toBeVisible();
+  const talk = page.getByRole("region", { name: "話す" });
+  await expect(talk.getByText("未読")).toBeVisible();
 
-  expect((await role("POST", "/take")).turn).not.toBeNull();
+  const { turn } = await role("POST", "/take");
+  expect(turn).not.toBeNull();
   await role("PUT", "/live", { text: "書いている途中" });
   await expect(page.getByText("書いている途中", { exact: true })).toBeVisible();
+
+  // 返事の途中で送った文は、読まれると、同じ返事の文になる。
+  await expect(field).toHaveAttribute("placeholder", /途中でも/);
+  const added = uniqueTitle("やっぱり夜に");
+  await field.fill(added);
+  await field.press("Control+Enter");
+  await expect(talk.getByText("未読")).toBeVisible();
+  const joined = await role("POST", "/join", { after: turn.messages.at(-1).id, model: "sonnet" });
+  expect(joined.messages.map((m: { text: string }) => m.text)).toEqual([added]);
+  await expect(talk.getByText("未読")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "取り下げる" })).toHaveCount(0);
   const session = await role("POST", "/sessions", { model: "sonnet", handover: "", why: "first" });
   const answer = uniqueTitle("おはようございます");
   await role("POST", "/finish", { session_id: session.id, sdk_id: "e2e", model: "sonnet", context: 1, text: answer });

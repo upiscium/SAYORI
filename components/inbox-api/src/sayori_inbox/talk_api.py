@@ -31,6 +31,11 @@ class TakeIn(_In):
     wait: float = Field(default=0, ge=0, le=WAIT_MAX)
 
 
+class JoinIn(_In):
+    after: int = Field(ge=1, le=2**63 - 1)
+    model: Model
+
+
 class SessionIn(_In):
     model: Model
     handover: str = Field(max_length=100_000)
@@ -47,6 +52,7 @@ class FinishIn(_In):
     model: Model
     context: int = Field(ge=0, le=100_000_000)
     text: str = Field(min_length=1, max_length=200_000)
+    read: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
 
 class DecisionIn(_In):
@@ -137,6 +143,21 @@ def take(request: Request, body: TakeIn) -> dict[str, Any]:
         raise
     hub.live = ""  # what came late from the answer before is no part of this one
     return {"turn": turn}
+
+
+@internal.post("/join")
+def join(request: Request, body: JoinIn) -> dict[str, Any]:
+    """What came for the turn that goes on. It is asked often, and reads the database only when
+    something was written."""
+    hub = _hub(request)
+    hub.seen = _now(request)
+    if not hub.rang():
+        return {"messages": []}
+    try:
+        return {"messages": talk.join(_path(request), body.after, body.model)}
+    except BaseException:
+        hub.ring()  # still there: the next call must look again
+        raise
 
 
 @internal.get("/handover")
