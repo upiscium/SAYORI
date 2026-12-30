@@ -41,7 +41,17 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
   await expect(button).toBeDisabled();
   await expect(page.getByText("| a | b |")).toBeVisible();
   await page.getByRole("group", { name: first }).getByLabel("表").check();
-  await page.getByRole("group", { name: second }).getByLabel(/自由に書く/).fill("自分で決めた題");
+  // 選択が使われないことは、選んだ上で書いたときだけ伝える。
+  const unused = page.getByText("選んだものは使わず、書いた文だけを送ります。");
+  const free = page.getByRole("group", { name: second }).getByLabel(/自由に書く/);
+  await free.fill("自分で決めた題");
+  await expect(unused).toBeHidden();
+  await free.fill("");
+  await page.getByRole("group", { name: second }).getByLabel("A").check();
+  await expect(unused).toBeHidden();
+  await free.fill("自分で決めた題");
+  await expect(unused).toBeVisible();
+  await expect(free).toHaveAccessibleDescription("選んだものは使わず、書いた文だけを送ります。");
   await expect(button).toBeDisabled();
   await page.getByRole("group", { name: third }).getByLabel("日付").check();
   await page.getByRole("group", { name: third }).getByLabel("場所").check();
@@ -260,7 +270,10 @@ test("頼む先を選んで、画面から作業を頼める", async ({ page, re
   await withoutTalk(page);
   await page.goto(INBOX);
   const title = uniqueTitle("並びを新しい順にして");
+  const note = page.getByText("1 行目は、スマホの通知に出ます。");
+  await expect(note).toBeHidden();
   await page.getByLabel("頼む先").selectOption({ label: "作業：SAYORI" });
+  await expect(note).toBeVisible();
   await page.getByLabel("頼む", { exact: true }).fill(`${title}\n一覧だけ`);
   await page.getByRole("button", { name: "頼む", exact: true }).click();
   await expect(page.getByRole("heading", { level: 2, name: title })).toBeVisible();
@@ -330,6 +343,7 @@ test("終わった作業の続きを頼める", async ({ page, request }) => {
   await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "done", text: "直しました" });
   await page.goto(`/?item=${t}`);
   const more = uniqueTitle("ここも直して");
+  await expect(page.getByText("1 行目は、スマホの通知に出ます。")).toBeVisible();
   await page.getByLabel("続きを頼む").fill(more);
   await page.getByRole("button", { name: "続きを頼む", exact: true }).click();
   await expect(page.getByRole("heading", { name: more, level: 2 })).toBeVisible();

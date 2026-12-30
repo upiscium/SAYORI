@@ -366,7 +366,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           )}
           {item.state === "send_failed" && (
             <p className={styles.error}>
-              出せませんでした。下の記録を確かめてください。
+              出せませんでした。下の記録を確かめて、もう一度 GO を出せます。
             </p>
           )}
 

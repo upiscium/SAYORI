@@ -3,6 +3,7 @@ import {
   INBOX,
   deliverRevision,
   editElsewhere,
+  failToSend,
   fetchItem,
   login,
   openItem,
@@ -104,6 +105,25 @@ test("GO は確かめの 1 段を挟み、やめると何も起きない", async
   const item = await fetchItem(page, id);
   expect(item.state).toBe("go_given");
   expect(item.events.at(-1)).toMatchObject({ type: "go", draft_version: 1 });
+});
+
+test("出せなかったときは、もう一度 GO を出せることを伝え、出せる", async ({ page, request }) => {
+  const title = uniqueTitle("返信の下書き");
+  const { id } = await seedApproval(request, title, "本文です。");
+  await openItem(page, title);
+  const failed = page.getByText("出せませんでした。下の記録を確かめて、もう一度 GO を出せます。");
+  const go = async () => {
+    await page.getByRole("button", { name: "GO", exact: true }).click();
+    await page.getByRole("button", { name: "第 1 版で出す" }).click();
+    await expect.poll(async () => (await fetchItem(page, id)).state).toBe("go_given");
+  };
+  await expect(failed).toBeHidden();
+  await go();
+  await failToSend(request, id, "届け先に繋がりません");
+  await page.goto(`/?item=${id}`);
+  await expect(failed).toBeVisible();
+  await go();
+  await expect(failed).toBeHidden();
 });
 
 test("閉じると、理由つきで終わる", async ({ page, request }) => {
