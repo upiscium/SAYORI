@@ -15,7 +15,9 @@ test("話しかけると返事が出る。まだ読まれていない文は取�
   await page.goto("/");
   const field = page.locator("textarea#talk");
   const text = uniqueTitle("おはよう");
+  // 会話を読み込むまでは、送れない。
   await field.fill(text);
+  await expect(page.getByRole("button", { name: "送る" })).toBeEnabled();
   await field.press("Control+Enter");
   await expect(page.getByText(text, { exact: true })).toBeVisible();
   const talk = page.getByRole("region", { name: "話す" });
