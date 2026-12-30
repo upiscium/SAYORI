@@ -251,7 +251,7 @@ function FollowUp({ item, busy, act }: Props) {
         aria-describedby="follow-up-note"
       />
       <p id="follow-up-note" className={styles.meta}>
-        この作業の変更の上から始めます。
+        この作業の変更の上から始めます。1 行目は、スマホの通知に出ます。
       </p>
       <button
         type="button"
@@ -400,6 +400,8 @@ function Questions({ item, busy, act, href }: Props & InTask) {
 
   // 自由に書いた答えがあれば、それを使う。無ければ、選んだもの。
   const answerOf = (index: number) => free[index]?.trim() || (picked[index] ?? []).join(", ");
+  const dropsPicked = (index: number) =>
+    (free[index] ?? "").trim() !== "" && (picked[index] ?? []).length > 0;
   const ready = !busy && questions.every((_, index) => answerOf(index) !== "");
   const reply = () => {
     const answers = Object.fromEntries(questions.map((q, index) => [q.question, answerOf(index)]));
@@ -443,7 +445,13 @@ function Questions({ item, busy, act, href }: Props & InTask) {
               maxLength={2000}
               value={free[index] ?? ""}
               onChange={(event) => setFree((before) => ({ ...before, [index]: event.target.value }))}
+              aria-describedby={dropsPicked(index) ? `free-note-${item.id}-${index}` : undefined}
             />
+            {dropsPicked(index) && (
+              <p id={`free-note-${item.id}-${index}`} className={styles.meta}>
+                選んだものは使わず、書いた文だけを送ります。
+              </p>
+            )}
           </fieldset>
         ))}
         <div className={styles.actions}>

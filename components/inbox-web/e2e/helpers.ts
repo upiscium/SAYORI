@@ -46,6 +46,15 @@ export async function deliverRevision(
   expect(response.ok()).toBeTruthy();
 }
 
+/** GO の後、下書きを出せなかったことにする。 */
+export async function failToSend(request: APIRequestContext, id: number, detail: string) {
+  const response = await request.post(`${API_URL}/internal/items/${id}/send-failed`, {
+    headers: internal,
+    data: { detail },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
 /** 受信箱。何も付けない `/` は「話す」。 */
 export const INBOX = "/?view=inbox";
 

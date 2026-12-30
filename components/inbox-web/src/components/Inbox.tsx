@@ -411,6 +411,7 @@ export function Inbox() {
                     placeholder={
                       askTo === "" ? "例：来週火曜 15 時に歯医者" : "例：一覧を新しい順にして"
                     }
+                    aria-describedby={askTo === "" ? undefined : "ask-note"}
                   />
                   <button
                     type="button"
@@ -423,6 +424,11 @@ export function Inbox() {
                     頼む
                   </button>
                 </span>
+                {askTo !== "" && (
+                  <p id="ask-note" className={styles.meta}>
+                    1 行目は、スマホの通知に出ます。
+                  </p>
+                )}
               </SendForm>
             )}
 
