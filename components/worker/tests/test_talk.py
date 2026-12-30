@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -15,13 +16,12 @@ from claude_agent_sdk import (
     AssistantMessage,
     RateLimitEvent,
     RateLimitInfo,
-    ResultError,
     ResultMessage,
     StreamEvent,
     TextBlock,
 )
 
-from sayori_worker import cli, session, talk, usage
+from sayori_worker import cli, midturn, session, talk, usage
 from sayori_worker.config import Config, ConfigError, Project, load
 from sayori_worker.inbox import Conflict, Inbox, InboxError, Refused
 
@@ -34,6 +34,7 @@ class FakeTalk:
         self.sessions, self.session, self.shown, self.requests = [], None, [], []
         self.down, self.n, self.open = 0, 0, []
         self.kept, self.known = [], None
+        self.lost = []
 
     def say(self, text, model=None):
         self.n += 1
@@ -43,7 +44,16 @@ class FakeTalk:
         if not self.waiting:
             return None
         self.working, self.waiting = self.waiting, []
-        return {"messages": self.working, "session": self.session}
+        return {"messages": list(self.working), "session": self.session}
+
+    def join(self, after, model):
+        if not self.working:
+            raise Conflict("409")
+        if self.lost:
+            self.lost.pop()()
+        if all(m["model"] in (None, model) for m in self.waiting):
+            self.working, self.waiting = self.working + self.waiting, []
+        return [m for m in self.working if m["id"] > after]
 
     def handover(self):
         return {"recent": self.record[-6:], "open": self.open, "decisions": self.decided}
@@ -55,12 +65,15 @@ class FakeTalk:
     def live(self, text):
         self.shown.append(text)
 
-    def finish(self, number, sdk_id, model, context, text):
+    def finish(self, number, sdk_id, model, context, text, read=None):
         if self.down:
             self.down -= 1
             raise InboxError("down")
         if not self.working:
             raise Conflict("409")
+        if read is not None:
+            self.waiting = [m for m in self.working if m["id"] > read] + self.waiting
+            self.working = [m for m in self.working if m["id"] <= read]
         self._end("done", text)
         self.session = {"id": number, "sdk_id": sdk_id, "model": model, "context": context}
         self.session |= {"idle_seconds": 60}
@@ -107,21 +120,59 @@ class FakeInbox:
 
 
 class Claude:
-    """Stands in for `query`: says what the script says, and keeps what it was asked."""
+    """Stands in for `ClaudeSDKClient`: says what the script says, and keeps what it was asked."""
 
     def __init__(self):
-        self.script, self.asked, self.answers = [], [], []
+        self.script, self.asked, self.answers, self.stops = [], [], [], 0
 
-    async def __call__(self, *, prompt, options):
-        self.asked.append((prompt, options))
-        for act in self.script.pop(0) if self.script else ["はい"]:
+    def __call__(self, options):
+        return Client(self, options)
+
+
+class Client:
+    def __init__(self, claude, options):
+        self.claude, self.options, self.acts, self.stopped = claude, options, [], False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        pass
+
+    async def query(self, prompt):
+        self.claude.asked.append((prompt, self.options))
+        self.acts = self.claude.script.pop(0) if self.claude.script else ["はい"]
+        self.stopped = False
+
+    async def interrupt(self):
+        self.claude.stops += 1
+        self.stopped = True
+
+    async def receive_response(self):
+        async for m in self._says():
+            yield m
+            await asyncio.sleep(0)
+            if self.stopped and not isinstance(m, ResultMessage):
+                yield result("error_during_execution", is_error=True)
+                return
+
+    async def _says(self):
+        for act in self.acts:
             if isinstance(act, Exception):
                 raise act
+            if callable(act):
+                act()
+                continue
+            if isinstance(act, float):
+                await asyncio.sleep(act)
+                yield StreamEvent("u", "s", {"type": "ping"})
+                continue
+            yield StreamEvent("u", "s", {"type": "message_start"})
             if isinstance(act, tuple):
                 name, given = act
-                tools = {t.name: t for t in options.mcp_servers["sayori"]["tools"]}
+                tools = {t.name: t for t in self.options.mcp_servers["sayori"]["tools"]}
                 out = await tools[name].handler(given)
-                self.answers.append(out["content"][0]["text"])
+                self.claude.answers.append(out["content"][0]["text"])
                 continue
             if isinstance(act, RateLimitInfo):
                 yield RateLimitEvent(act, "u", "s")
@@ -129,7 +180,7 @@ class Claude:
             if isinstance(act, dict):  # an error of the API
                 yield AssistantMessage([TextBlock("API Error")], "m", error=act["error"])
                 yield result(is_error=True)
-                raise ResultError("API Error")  # as the SDK does after such a result
+                return
             block = {"type": "content_block_start", "content_block": {"type": "text"}}
             yield StreamEvent("u", "s", block)
             for part in (act[:2], act[2:]):
@@ -139,9 +190,9 @@ class Claude:
         yield result()
 
 
-def result(**more):
+def result(subtype="success", **more):
     base = {"duration_ms": 1, "duration_api_ms": 1, "is_error": False, "num_turns": 1}
-    return ResultMessage(subtype="success", session_id="sdk-1", **base | more)
+    return ResultMessage(subtype=subtype, session_id="sdk-1", **base | more)
 
 
 @pytest.fixture
@@ -150,7 +201,8 @@ def role(tmp_path, monkeypatch):
     config = Config("http://x", "k", "sonnet", tmp_path / "data", (), (), {"SAYORI": project})
     (config.data / "talk").mkdir(parents=True)
     claude = Claude()
-    monkeypatch.setattr(talk, "query", claude)
+    monkeypatch.setattr(talk, "ClaudeSDKClient", claude)
+    monkeypatch.setattr(midturn, "ASK_SECONDS", 0.002)
     monkeypatch.setattr(talk, "create_sdk_mcp_server", lambda _, tools: {"tools": tools})
     monkeypatch.setattr(talk, "FINISH_WAITS", (0, 0))
     monkeypatch.setattr(cli, "launch", lambda *_: True)
@@ -160,9 +212,11 @@ def role(tmp_path, monkeypatch):
     return out
 
 
-def say(role, text, *script, **more):
+def say(role, text, *script, then=None, **more):
+    """`then`: what Claude says when it is asked again in the same turn."""
     role.talk.say(text, **more)
     role.claude.script = [list(script)] if script else []
+    role.claude.script += [then] if then else []
     assert role.step() is True
     return role.claude.asked[-1]
 
@@ -362,14 +416,7 @@ def test_the_limits_without_the_windows():
 def test_it_is_heard_while_it_answers(role, monkeypatch):
     monkeypatch.setattr(talk, "BEAT_SECONDS", 0.01)
 
-    async def slow(*, prompt, options):
-        await asyncio.sleep(0.1)
-        yield AssistantMessage([TextBlock("はい")], "m")
-        yield result()
-
-    monkeypatch.setattr(talk, "query", slow)
-    role.talk.say("a")
-    role.step()
+    say(role, "a", 0.1, "はい")
     assert len(role.talk.shown) >= 3 and role.talk.record[-1]["text"] == "はい"
 
 
@@ -586,3 +633,275 @@ def test_an_inbox_that_stops_in_the_middle_of_an_answer():
         threading.Thread(target=server.handle_request).start()
         with pytest.raises(InboxError, match="IncompleteRead"):
             Inbox(f"http://127.0.0.1:{server.server_port}", "k").active_tasks()
+
+
+def adds(role, text, **more):
+    return lambda: role.talk.say(text, **more)
+
+
+def pause(seconds=0.05):
+    return seconds
+
+
+def test_what_is_added_while_it_writes_goes_into_the_same_answer(role):
+    say(
+        role,
+        "色はどうする？",
+        "青が",
+        adds(role, "緑も考えて"),
+        pause(),
+        "よいです",
+        then=["緑です"],
+    )
+    assert role.claude.stops == 1 and len(role.claude.asked) == 2
+    again = role.claude.asked[1][0]
+    assert again.startswith("（今：2026/12/30 水 09:05）\n（返事の途中で")
+    assert again.endswith("\n\n緑も考えて")
+    assert [(m["role"], m["text"], m["state"]) for m in role.talk.record] == [
+        ("human", "色はどうする？", "done"),
+        ("human", "緑も考えて", "done"),
+        ("claude", "緑です", "done"),
+    ]
+    # What was half written stays on the screen until the new answer begins.
+    assert role.talk.shown == ["青が", "緑で"]
+    assert say(role, "次")[1].resume == "sdk-1"
+
+
+def test_what_comes_while_something_is_started_is_answered_next(role, monkeypatch):
+    def launch(*_):
+        role.talk.say("やっぱり古い順で")
+        time.sleep(0.03)
+        return True
+
+    monkeypatch.setattr(cli, "launch", launch)
+    order = ("dispatch", {"project": "SAYORI", "text": "並びを直す"})
+    say(role, "並びを直して", order, "始めま", pause(), "した", then=["次の返事"])
+    assert role.claude.stops == 0 and len(role.inbox.made) == 1
+    role.step()
+    assert [m["text"] for m in role.talk.record if m["role"] == "human"] == [
+        "並びを直して",
+        "やっぱり古い順で",
+    ]
+
+
+def test_an_event_is_not_refused_for_a_task_that_failed_before_it(role, desk):
+    (desk / "away").touch()
+    dentist = ("request", {"text": "明日の15時に歯医者"})
+    add = adds(role, "明日の15時に歯医者")
+    say(
+        role, "牛乳を買うって覚えといて", ("task_add", {"title": "牛乳"}), "今は", add, pause(), "x"
+    )
+    role.claude.script = [[dentist, "渡しました"]]
+    role.step()
+    assert len(role.talk.requests) == 1
+
+
+def test_after_a_tool_that_starts_nothing_it_still_takes_more(role):
+    decide = ("decide", {"text": "青", "quote": "青で"})
+    say(role, "青で", decide, "青に", adds(role, "緑も"), pause(), "x", then=["両方です"])
+    assert role.claude.stops == 1 and role.talk.record[-1]["text"] == "両方です"
+
+
+def test_nothing_is_added_until_claude_heard_what_the_tool_said(monkeypatch):
+    """Else it would be stopped then, and told that the tool did not run."""
+    monkeypatch.setattr(midturn, "ASK_SECONDS", 0.001)
+    asked, stops = [], []
+
+    async def ask():
+        asked.append(asyncio.get_running_loop().create_future())
+        return await asked[-1]
+
+    async def stop():
+        stops.append(1)
+
+    async def go():
+        mid = midturn.Midturn(ask, stop)
+        watch = asyncio.ensure_future(mid.watch(lambda: True))
+        await asyncio.sleep(0.01)
+        assert asked == []  # before the answer begins
+        mid.writes()
+        await asyncio.sleep(0.01)
+        end = asyncio.Event()
+        tool = asyncio.ensure_future(mid.tool(end.wait))  # begins while it asks
+        await asyncio.sleep(0)
+        asked[0].set_result(["b"])
+        await asyncio.sleep(0.01)
+        end.set()
+        await tool  # it ended, and Claude has not heard of it
+        await asyncio.sleep(0.01)
+        assert (len(asked), stops, mid.added) == (1, [], [])
+        mid.writes()
+        await asyncio.sleep(0.01)
+        asked[1].set_result(["c"])
+        await asyncio.sleep(0.01)
+        assert stops == [1] and await mid.take() == ["c"]
+        watch.cancel()
+
+    asyncio.run(go())
+
+
+def test_the_next_answer_waits_until_the_stop_has_arrived(monkeypatch):
+    async def go():
+        slow = asyncio.Event()
+
+        async def ask():
+            return ["b"]
+
+        mid = midturn.Midturn(ask, slow.wait)
+        mid.writes()
+        watch = asyncio.ensure_future(mid.watch(lambda: True))
+        while not mid.added:
+            await asyncio.sleep(0)
+        take = asyncio.ensure_future(mid.take())
+        await asyncio.sleep(0.01)
+        assert not take.done()
+        slow.set()
+        assert await take == ["b"]
+        watch.cancel()
+
+    asyncio.run(go())
+
+
+def test_no_tool_starts_once_something_was_added(role, desk, monkeypatch):
+    async def late(self):  # Claude calls its tools before the stop arrives
+        pass
+
+    monkeypatch.setattr(Client, "interrupt", late)
+    order = ("dispatch", {"project": "SAYORI", "text": "並びを直す"})
+    decide = ("decide", {"text": "x", "quote": "並びを直して"})
+    first = ["直し", adds(role, "やっぱり古い順で"), pause(), order, decide, "ました"]
+    say(role, "並びを直して", *first, then=[order, "始めました"])
+    assert role.claude.answers == [midturn.NOT_RUN, midturn.NOT_RUN, "作業 41 を始めました。"]
+    assert role.talk.decided == []
+    # An answer that was told "not done" is not one to keep, though it came to its end.
+    assert role.talk.record[-1]["text"] == "始めました"
+    ((text, _, key, _),) = role.inbox.made  # and the order holds all that was said
+    assert key == "talk-1-1" and text.endswith("並びを直して\n\nやっぱり古い順で")
+
+
+def test_what_comes_as_the_answer_ends_is_answered_next(role):
+    """It was marked as read, and Claude did not get it: it waits again."""
+    say(
+        role,
+        "a",
+        "書いて",
+        pause(),
+        "答え",
+        adds(role, "もう 1 つ"),
+        lambda: role.talk.join(1, "sonnet"),
+    )
+    assert [m["text"] for m in role.talk.record] == ["a", "書いて\n\n答え"]
+    assert [m["text"] for m in role.talk.waiting] == ["もう 1 つ"]
+    role.step()
+    assert [m["text"] for m in role.talk.record[2:]] == ["もう 1 つ", "はい"]
+
+
+def test_a_lost_word_of_the_inbox_loses_no_message(role):
+    def away():  # it was added, and the answer to the call did not come
+        role.talk.working += role.talk.waiting
+        role.talk.waiting = []
+        role.talk.lost.append(away)
+        raise InboxError("down")
+
+    def lose():
+        role.talk.say("b")
+        role.talk.lost.append(away)
+
+    say(role, "a", "書いて", lose, pause(), "いる")
+    assert [m["text"] for m in role.talk.waiting] == ["b"] and role.claude.stops == 0
+    role.talk.lost.clear()
+    role.step()
+    assert [m["text"] for m in role.talk.record if m["role"] == "human"] == ["a", "b"]
+
+
+def test_an_inbox_of_the_version_before_goes_on_as_it_did(role):
+    def missing():
+        role.talk.lost.append(missing)
+        raise InboxError("404")
+
+    def old(*answer, read=None):
+        if read is not None:
+            raise Refused("422")
+        finish(*answer)
+
+    role.talk.lost.append(missing)
+    role.talk.finish, finish = old, role.talk.finish
+    say(role, "a", "書いて", adds(role, "b"), pause(), "いる")
+    assert role.talk.record[-1]["state"] == "done"
+    assert [m["text"] for m in role.talk.waiting] == ["b"]
+
+
+@pytest.mark.parametrize("why", ["model", "many", "late"])
+def test_what_it_does_not_take_on_waits_for_the_next_answer(role, monkeypatch, why):
+    if why == "many":
+        monkeypatch.setattr(midturn, "STOP_AT_MOST", 0)
+    if why == "late":
+        monkeypatch.setattr(midturn, "STOP_WITHIN", 0)
+    add = adds(role, "b", **({"model": "opus"} if why == "model" else {}))
+    say(role, "a", "書いて", add, pause(), "いる")
+    assert role.claude.stops == 0 and [m["text"] for m in role.talk.waiting] == ["b"]
+    role.step()
+    assert role.talk.record[-2]["text"] == "b"
+
+
+def test_it_is_stopped_so_many_times_at_most(role):
+    more = [["書いて", adds(role, f"{n}"), pause(), "x"] for n in range(5)]
+    role.talk.say("a")
+    role.claude.script = more
+    role.step()
+    assert role.claude.stops == midturn.STOP_AT_MOST
+    assert [m["text"] for m in role.talk.waiting] == ["3"]
+
+
+def test_an_answer_that_cannot_be_stopped_ends_in_its_own_time(role, monkeypatch, capsys):
+    async def fails(self):
+        raise RuntimeError("SECRET-MARKER")
+
+    monkeypatch.setattr(Client, "interrupt", fails)
+    say(role, "a", "書いて", adds(role, "b"), pause(), "いる", then=["b も"])
+    assert role.talk.record[-1]["text"] == "b も" and "SECRET" not in capsys.readouterr().err
+
+
+def test_a_turn_that_fails_after_something_was_added_is_not_run_again(role):
+    say(role, "a", "書いて", adds(role, "b"), pause(), "いる", then=[RuntimeError("x")])
+    assert [(m["text"], m["state"]) for m in role.talk.record[:2]] == [("a", "cut"), ("b", "cut")]
+    assert role.talk.record[-1]["text"] and role.talk.waiting == []
+
+
+def test_a_limit_at_the_second_answer_is_told(role):
+    say(role, "a", "書いて", adds(role, "b"), pause(), "いる", then=[{"error": "rate_limit"}])
+    assert "利用枠" in role.talk.record[-1]["text"] and role.talk.record[-1]["state"] == "cut"
+
+
+def test_a_tool_of_the_stopped_answer_that_comes_late_does_nothing():
+    async def go():
+        mid = midturn.Midturn(None, None)
+        ran = []
+
+        async def run():
+            return ran.append(1) or "done"
+
+        await mid.take()
+        assert await mid.tool(run) is None and ran == [] and not mid.added
+        mid.writes()
+        assert await mid.tool(run) == "done"
+
+    asyncio.run(go())
+
+
+def test_a_late_event_does_not_hide_a_tool_that_works(monkeypatch):
+    monkeypatch.setattr(midturn, "ASK_SECONDS", 0.001)
+
+    async def go():
+        mid, end = midturn.Midturn(None, None), asyncio.Event()
+        tool = asyncio.ensure_future(mid.tool(end.wait))
+        await asyncio.sleep(0)
+        mid.writes()  # heard only now, as the inbox was slow
+        watch = asyncio.ensure_future(mid.watch(lambda: True))
+        await asyncio.sleep(0.01)
+        assert not watch.done()  # it did not ask: it would have failed
+        end.set()
+        await tool
+        watch.cancel()
+
+    asyncio.run(go())

@@ -97,6 +97,85 @@ def test_one_turn_at_a_time_and_what_came_meanwhile_goes_together(client):
     assert [m["text"] for m in take(client)["messages"]] == ["二つ目", "三つ目"]
 
 
+def join(client, after, model="sonnet", expect=200):
+    r = client.post("/internal/talk/join", json={"after": after, "model": model})
+    assert r.status_code == expect, r.text
+    return r.json().get("messages")
+
+
+def test_what_comes_meanwhile_can_join_the_turn(client):
+    first = say(client, "日付は入れない")
+    take(client)
+    assert join(client, first) == []
+    second = say(client, "やっぱり、日付は小さく出す", 2)
+    third = say(client, "色は青", 3, model="sonnet")
+    assert [m["id"] for m in join(client, first)] == [second, third]
+    assert join(client, first) == []  # nothing came since
+    assert client.post(f"/api/talk/messages/{second}/withdraw").status_code == 409
+    decide(client, "日付は小さく", "日付は小さく出す")  # it is what the owner said in this turn
+    finish(client, start(client), "まとめた返事", read=third)
+    seen = read(client)["messages"]
+    assert [(m["text"], m["state"], m["turn"]) for m in seen] == [
+        ("日付は入れない", "done", first),
+        ("やっぱり、日付は小さく出す", "done", first),
+        ("色は青", "done", first),
+        ("まとめた返事", "done", first),
+    ]
+    assert [len(m["decisions"]) for m in seen] == [0, 1, 0, 0]
+    assert take(client) is None
+
+
+def test_what_joined_and_was_not_read_waits_again(client):
+    first = say(client, "一つ目")
+    take(client)
+    second = say(client, "二つ目", 2)
+    join(client, first)  # and the talk role did not hear the answer
+    third = say(client, "三つ目", 3)
+    assert [m["id"] for m in join(client, first)] == [second, third]  # so it is told again
+    s = start(client)
+    finish(client, s, read=first)
+    assert [(m["state"], m["turn"]) for m in read(client)["messages"]] == [
+        *(("done", first), ("queued", None), ("queued", None), ("done", first))
+    ]
+    assert client.post(f"/api/talk/messages/{third}/withdraw").status_code == 200
+    assert [m["id"] for m in take(client)["messages"]] == [second]
+    client.post("/internal/talk/cut")
+    assert [m["state"] for m in read(client)["messages"]] == ["done", "cut", "withdrawn", "done"]
+
+
+def test_what_was_never_part_of_the_turn_is_not_ended_with_it(client):
+    first = say(client, "一つ目")
+    take(client)
+    say(client, "二つ目", 2)
+    finish(client, start(client), read=first)
+    assert [m["text"] for m in take(client)["messages"]] == ["二つ目"]
+
+
+def test_a_message_for_another_model_waits_for_the_next_turn(client):
+    first = say(client, "一つ目")
+    take(client)
+    say(client, "二つ目", 2, model="opus")
+    assert join(client, first) == []
+    say(client, "三つ目", 3)  # and what comes after it does not overtake it
+    assert join(client, first) == []
+    finish(client, start(client), read=first)
+    assert [m["text"] for m in take(client)["messages"]] == ["二つ目", "三つ目"]
+
+
+def test_joining_after_the_turn_takes_nothing_away(client):
+    talked(client, "一つ目")
+    say(client, "二つ目", 2)
+    join(client, 1, expect=409)  # a call that came late
+    assert [m["text"] for m in take(client)["messages"]] == ["二つ目"]
+
+
+def test_joining_reads_the_database_only_when_something_came(client, monkeypatch):
+    first = say(client, "一つ目")
+    take(client)
+    monkeypatch.setattr(talk, "join", lambda *_: pytest.fail("read for nothing"))
+    assert join(client, first) == []
+
+
 def test_what_belongs_to_one_turn(client):
     first = say(client, "一つ目")
     take(client)

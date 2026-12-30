@@ -190,7 +190,7 @@ uv run python -m sayori_inbox.passphrase
 
 本人との会話の記録。設計は [`docs/talk/DESIGN.md`](../../docs/talk/DESIGN.md)。答えるのは会話役（`components/worker` の `talk`）で、この API は Claude を動かさない。会話役がいなければ、送った文は `queued` のまま残る。
 
-文の状態は、`queued`（待っている）→ `working`（返事中）→ `done`（済み）か `cut`（途中で切れた）。`cut` の文は、自動ではやり直さない。会話役が受け取るまでに 10 分を超えた文も `cut` にする（その間に、別の所から頼んでいるかもしれないため）。本人が取り下げた文は `withdrawn`。
+文の状態は、`queued`（待っている）→ `working`（返事中）→ `done`（済み）か `cut`（途中で切れた）。`cut` の文は、自動ではやり直さない。会話役が受け取るまでに 10 分を超えた文も `cut` にする（その間に、別の所から頼んでいるかもしれないため）。本人が取り下げた文は `withdrawn`。返事中に届いた文は `queued` で待ち、会話役が `join` で足せば、その回の文（`working`）になる。
 
 画面が使うもの：
 
@@ -202,8 +202,9 @@ uv run python -m sayori_inbox.passphrase
 会話役が使うもの：
 
 - `POST /internal/talk/take`：待っている文を全部、1 回分として受け取る。`wait`（8 秒まで）の間に来なければ `{"turn": null}`。待っている間、DB は読まない。受け取ろうとした時に返事中の文が残っていれば 409（先に `cut` で閉じる）。見るのは新しい文が来た時だけなので、呼び出しが失敗か時間切れになった会話役は、次の `take` の前に必ず `cut` を呼ぶ（待ちの接続が切れた後に来た文が、`working` のまま残ることがあるため）。渡すのは、いちばん新しい呼び出しだけ。
+- `POST /internal/talk/join`：返事中の回に、待っている文を足す。`after`（会話役が知っている最後の文の番号）より後の、その回の文を返す（前の応答が届かなかった分も、もう一度返る）。`model`（今の返事のモデル）と違うモデルを選んだ文が待っていれば、何も足さない（次の回になる）。DB を読むのは、文が届いた後の 1 回だけ。返事中の回が無ければ 409。
 - `GET /internal/talk/handover`、`POST /internal/talk/sessions`：新しいセッションに渡す材料と、セッションの始まりの記録。
-- `PUT /internal/talk/live`、`POST /internal/talk/finish`、`POST /internal/talk/cut`：途中の返事（メモリにだけ置く）、済み、途中で切れた。
+- `PUT /internal/talk/live`、`POST /internal/talk/finish`、`POST /internal/talk/cut`：途中の返事（メモリにだけ置く）、済み、途中で切れた。`finish` の `read` は、Claude に渡した最後の文の番号。それより後に足した文は `queued` に戻り、次の回になる。
 - `POST /internal/talk/decisions`：決めたことを残す。`quote` が、返事中の本人の文に、そのままの形で無ければ 422。
 - `GET /internal/talk/search`：会話の全文から言葉で探す（新しい 10 件）。
 - `POST /internal/talk/requests`：受信箱の「頼む」欄と同じ用件（予定・家計簿）を作る。同じ `key` は 1 件。

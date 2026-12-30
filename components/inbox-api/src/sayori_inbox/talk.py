@@ -2,8 +2,9 @@
 sessions behind it.
 
 Messages the owner wrote wait as `queued`. The talk role takes all that wait as one turn
-(`working`), and ends it with an answer (`done`) or without one (`cut`). A turn that was cut is
-never run again by itself: it may have started a worker already.
+(`working`), may add to it what is written meanwhile (`join`), and ends it with an answer (`done`)
+or without one (`cut`). A turn that was cut is never run again by itself: it may have started a
+worker already.
 """
 
 import sqlite3
@@ -61,6 +62,12 @@ class Hub:
                 return False
             self._ringing = False
             return True
+
+    def rang(self) -> bool:
+        """Whether something came, without waiting for it."""
+        with self._changed:
+            rang, self._ringing = self._ringing, False
+            return rang
 
     def here(self, now: float) -> bool:
         return now - self.seen <= HERE_SECONDS
@@ -125,6 +132,27 @@ def take(path: str, now: float) -> dict[str, Any] | None:
         }
 
 
+def join(path: str, after: int, model: str) -> list[dict[str, Any]]:
+    """Add all that waits to the turn that goes on. Returns what the turn holds after the message
+    `after`, the last one the talk role knows: also what it was told before and did not hear.
+
+    Who chose another model gets it with the next answer, so then nothing is added.
+    """
+    with transaction(path) as conn:
+        working = _working(conn)
+        if not working:
+            raise Conflict("no such turn")
+        waiting = conn.execute("SELECT model FROM talk_messages WHERE state = 'queued'").fetchall()
+        if all(m["model"] in (None, model) for m in waiting):
+            conn.execute(
+                "UPDATE talk_messages SET state = 'working', turn = ? WHERE state = 'queued'",
+                (working[0]["turn"],),
+            )
+        return [
+            {k: m[k] for k in ("id", "text", "model")} for m in _working(conn) if m["id"] > after
+        ]
+
+
 def withdraw(path: str, message_id: int) -> None:
     """The owner takes back what nobody has read yet, to ask for it elsewhere."""
     with transaction(path) as conn:
@@ -149,14 +177,30 @@ def start_session(path: str, now: float, model: str, handover: str, why: str) ->
 
 
 def finish(
-    path: str, now: float, session_id: int, sdk_id: str, model: str, context: int, text: str
+    path: str,
+    now: float,
+    session_id: int,
+    sdk_id: str,
+    model: str,
+    context: int,
+    text: str,
+    read: int | None = None,
 ) -> int:
-    """The turn is answered. Returns the id of the answer."""
+    """The turn is answered. Returns the id of the answer.
+
+    `read`: the last message Claude was given. What was added after it waits again.
+    """
     with transaction(path) as conn:
         session = _session(conn)
         working = _working(conn)
         if session is None or session["id"] != session_id or not working:
             raise Conflict("no such turn")
+        if read is not None:
+            conn.execute(
+                "UPDATE talk_messages SET state = 'queued', turn = NULL"
+                " WHERE state = 'working' AND id > ?",
+                (max(read, working[0]["id"]),),
+            )
         conn.execute(
             "UPDATE talk_messages SET state = 'done', session_id = ? WHERE state = 'working'",
             (session_id,),

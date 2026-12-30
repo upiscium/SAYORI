@@ -85,7 +85,7 @@ export function useTalk(open: boolean): TalkState {
 /** 会話役が止まっているか。読めない時も、頼む所が無くならないように、止まっているとみなす。 */
 export const isAway = ({ page, failed }: TalkState) => failed || page?.here === false;
 
-/** 本人の文と、その返事を、1 回分ずつまとめる。返事の途中で届いた文は、次の回になる。 */
+/** 本人の文と、その返事を、1 回分ずつまとめる。返事の途中で届いた文は、読まれるまで別の回。 */
 function turnsOf(messages: TalkMessage[]): TalkMessage[][] {
   const turns = new Map<number, TalkMessage[]>();
   for (const m of messages) {
@@ -248,7 +248,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
               const next = newDraft(event.target.value); // 直した文は、別の文として送る。
               onDraft(() => next);
             }}
-            placeholder="例：牛乳を買うって覚えといて"
+            placeholder={answering ? "返事の途中でも、続けて送れます" : "例：牛乳を買うって覚えといて"}
           />
           <button
             type="button"
