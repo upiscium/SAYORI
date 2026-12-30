@@ -417,8 +417,9 @@ test("作業のページで、頼んだことから結果までを 1 つのや�
   await expect(talk.getByRole("group", { name: question })).toBeInViewport();
   await talk.getByLabel("端末").check();
   await talk.getByRole("button", { name: "答える" }).click();
-  await expect(page.getByText("答えを送りました。")).toBeInViewport();
-  await expect(talk.getByText("端末", { exact: true })).toBeVisible();
+  // 知らせの文は読み上げにだけ残る。目には、その場に出た自分の答えで分かる。
+  await expect(page.getByRole("status").filter({ hasText: "答えを送りました。" })).toHaveCount(1);
+  await expect(talk.getByText("端末", { exact: true })).toBeInViewport();
   await expect(page.getByText("続きが始まるのを待っています")).toBeVisible();
   expect((await fetchItem(page, first)).worker.answer).toEqual({ answers: { [question]: "端末" } });
 
