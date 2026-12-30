@@ -18,7 +18,7 @@ test("話しかけると返事が出る。まだ読まれていない文は取�
   await field.fill(text);
   await field.press("Control+Enter");
   await expect(page.getByText(text, { exact: true })).toBeVisible();
-  await expect(page.getByText("読まれるのを待っています。")).toBeVisible();
+  await expect(page.getByRole("region", { name: "話す" }).getByText("未読")).toBeVisible();
 
   expect((await role("POST", "/take")).turn).not.toBeNull();
   await role("PUT", "/live", { text: "書いている途中" });

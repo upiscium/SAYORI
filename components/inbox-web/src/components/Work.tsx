@@ -39,11 +39,7 @@ export function Work({
         {title}
         <span>{found.length}</span>
       </h2>
-      {found.length > 0 ? (
-        <ul className={styles.list}>{found.map(row)}</ul>
-      ) : (
-        <p className={styles.sessionsNote}>ありません。</p>
-      )}
+      {found.length > 0 && <ul className={styles.list}>{found.map(row)}</ul>}
     </section>
   );
   return (

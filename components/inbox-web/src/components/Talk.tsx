@@ -185,7 +185,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
         )}
         {page !== null && all.length === 0 && (
           <p className={styles.placeholder}>
-            予定、タスク、家計簿、作業の依頼、相談を、ここに書けます。どこに頼むかは、選ばなくて大丈夫です。
+            予定、タスク、家計簿、作業、相談を、そのまま書けます。
           </p>
         )}
         {(moreOlder ?? page?.more) && (
@@ -273,6 +273,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
             </select>
           </label>
           {page && <Limits limits={page.limits} />}
+          <span className={styles.sendHint}>Ctrl+Enter で送る</span>
         </span>
       </SendForm>
     </section>
@@ -328,7 +329,7 @@ function Turn({
           {m.state === "withdrawn" && <p className={styles.meta}>取り下げました。</p>}
           {m.state === "queued" && (
             <p className={styles.meta}>
-              {away ? "会話役が戻るのを待っています。" : "読まれるのを待っています。"}
+              {away ? "会話役が戻るのを待っています。" : "未読"}
               <button
                 type="button"
                 className={styles.linkButton}

@@ -63,7 +63,7 @@ export async function login(page: Page) {
   await page.getByLabel("合言葉").fill(PASSPHRASE);
   await page.getByRole("button", { name: "ログイン" }).click();
   // ほかの試験と並んで動くので、最初の読み込みには余裕を持たせる。
-  await expect(page.getByText(/GO 待ち \d+ 件・未読 \d+ 件/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("region", { name: "話す" })).toBeVisible({ timeout: 15_000 });
   await page.goto(INBOX);
 }
 

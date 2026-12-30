@@ -12,7 +12,7 @@ import {
   newKey,
   TASK_MAX,
 } from "@/lib/api";
-import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
+import { kindLabel, originOf, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import { SendForm, SendText } from "./SendForm";
@@ -216,6 +216,15 @@ export function Inbox() {
   ).length;
   const asking = list?.needs_answer_count ?? 0;
   const mine = all.filter(needsYou);
+  // 受信箱の内訳。0 件のものは出さない。ほかの画面では、切り替えの数で足りる。
+  const counts = [
+    ["GO 待ち", list?.awaiting_go_count ?? 0] as const,
+    ["未読", list?.unread_count ?? 0] as const,
+    ["聞いています", asking] as const,
+  ]
+    .filter(([, count]) => count > 0)
+    .map(([name, count]) => `${name} ${count} 件`)
+    .join("・");
 
   // アーカイブ済みを見ている間は、受信箱の数を読んでいないので、数を出さない。
   const inboxCount = showArchived ? 0 : (list?.awaiting_go_count ?? 0) + asking;
@@ -269,7 +278,7 @@ export function Inbox() {
           <span className={styles.badge} data-state={item.state}>
             {item.kind === "notice" ? kindLabel.notice : stateLabelOf(item)}
           </span>
-          {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
+          {originOf(item)}
         </span>
       </button>
       {!choosing && showArchived && (
@@ -339,8 +348,7 @@ export function Inbox() {
               ? "読み込み中"
               : showArchived
                 ? `アーカイブ済み ${list.archived_count} 件`
-                : `GO 待ち ${list.awaiting_go_count} 件・未読 ${list.unread_count} 件` +
-                  (asking > 0 ? `・聞いています ${asking} 件` : "")}
+                : view === "inbox" && counts}
           </p>
         </header>
 
@@ -352,10 +360,10 @@ export function Inbox() {
           <div className={styles.beside}>
             {/* PC の左の列。スマホでは出さない（質問は、会話の中に出る）。 */}
             {notices}
-            <h2 className={styles.sessionsTitle}>あなたの番</h2>
-            {list !== null && mine.length === 0 && (
-              <p className={styles.sessionsNote}>待っているものはありません。</p>
-            )}
+            <h2 className={styles.sessionsTitle} data-attention={mine.length > 0}>
+              あなたの番
+              {list !== null && <span>{mine.length}</span>}
+            </h2>
             <ul className={styles.list}>{mine.map((item) => row(item, false))}</ul>
           </div>
         ) : view === "sessions" ? (
@@ -369,7 +377,7 @@ export function Inbox() {
           <>
             {!showArchived && showAsk && (
               <SendForm className={styles.ask} ready={askReady} onSend={() => void ask()}>
-                <p className={styles.meta}>会話役が止まっている間だけ、ここから頼めます。</p>
+                <p className={styles.meta}>会話役が止まっています。</p>
                 {projects.length > 0 && (
                   <>
                     <label htmlFor="ask-to" className={styles.label}>
@@ -403,7 +411,6 @@ export function Inbox() {
                     placeholder={
                       askTo === "" ? "例：来週火曜 15 時に歯医者" : "例：一覧を新しい順にして"
                     }
-                    aria-describedby={askTo === "" ? undefined : "ask-note"}
                   />
                   <button
                     type="button"
@@ -416,11 +423,6 @@ export function Inbox() {
                     頼む
                   </button>
                 </span>
-                {askTo !== "" && (
-                  <p id="ask-note" className={styles.meta}>
-                    1 行目は題になり、スマホの通知に出ます。
-                  </p>
-                )}
               </SendForm>
             )}
 
@@ -514,11 +516,7 @@ export function Inbox() {
             inboxHref={href(null, "inbox")}
             onChanged={load}
           />
-        ) : selected === null ? (
-          <p className={styles.placeholder}>{view === "sessions"
-              ? "セッションを押すと、Claude の画面が開きます。"
-              : "左の一覧から項目を選んでください。"}</p>
-        ) : (
+        ) : selected === null ? null : (
           <ItemDetail
             key={selected}
             id={selected}

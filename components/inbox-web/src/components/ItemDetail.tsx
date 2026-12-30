@@ -8,7 +8,7 @@ import {
   eventBody,
   formatTime,
   isInternalEvent,
-  sourceLabel,
+  originOf,
   stateLabelOf,
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
@@ -25,7 +25,8 @@ interface Props {
 
 const WAIT_REFRESH_MS = 10_000;
 
-type Notice = { kind: "info" | "error"; text: string } | null;
+/** quiet：結果が状態ややりとりにそのまま出る操作。目には見せず、読み上げにだけ知らせる。 */
+type Notice = { kind: "info" | "quiet" | "error"; text: string } | null;
 
 export function ItemDetail({ id, onChanged, onBack }: Props) {
   const router = useRouter();
@@ -93,12 +94,12 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
   }, [waiting, editing, item?.state, load, onChanged]);
 
   /** 操作を 1 つ実行する。版が食い違ったら読み直して知らせる。 */
-  const act = async (run: () => Promise<Item>, done: string): Promise<boolean> => {
+  const act = async (run: () => Promise<Item>, done: string, kind: "info" | "quiet" = "info"): Promise<boolean> => {
     setBusy(true);
     setNotice(null);
     try {
       setItem(await run());
-      setNotice({ kind: "info", text: done });
+      setNotice({ kind, text: done });
       onChanged();
       return true;
     } catch (error) {
@@ -119,6 +120,8 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       setBusy(false);
     }
   };
+
+  const quiet = (run: () => Promise<Item>, done: string) => act(run, done, "quiet");
 
   if (missing) {
     return (
@@ -163,7 +166,8 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           method: "POST",
           json: { base_version: version, instruction: instruction.trim() },
         }),
-      "差し戻しました。直した版が届くまで待ちます。",
+      "差し戻しました。",
+      "quiet",
     );
     if (ok) setInstruction("");
   };
@@ -204,7 +208,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
               progress: item.worker?.progress,
             })}
           </span>
-          {sourceLabel[item.source] ?? item.source}・{formatTime(item.created_at)}
+          {originOf(item)}
           {item.source_ref?.startsWith("https://") && (
             <>
               ・
@@ -260,7 +264,11 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
 
       {notice && (
         <p
-          className={`${notice.kind === "error" ? styles.error : styles.info} ${styles.notice}`}
+          className={
+            notice.kind === "quiet"
+              ? styles.hidden
+              : `${notice.kind === "error" ? styles.error : styles.info} ${styles.notice}`
+          }
           role="status"
         >
           {notice.text}
@@ -268,9 +276,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       )}
 
       {item.kind === "request" ? (
-        <RequestPanel item={item} busy={busy} act={act} />
+        <RequestPanel item={item} busy={busy} act={quiet} />
       ) : item.worker ? (
-        <WorkerPanel item={item} busy={busy} act={act} />
+        <WorkerPanel item={item} busy={busy} act={quiet} />
       ) : (
         <Prose label="本文">{item.body}</Prose>
       )}
@@ -333,7 +341,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           {item.state === "revising" && (
             <div className={styles.actions}>
               <p className={styles.waiting}>
-                差し戻し中です。直した版が届くのを待っています（1〜2 分）。
+                直した版が届くのを待っています（1〜2 分）。
               </p>
               <button
                 type="button"
@@ -353,12 +361,12 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           )}
           {item.state === "go_given" && (
             <p className={styles.waiting}>
-              GO を出しました（第 {version} 版）。Gmail の下書きに置くのを待っています（1〜2 分）。
+              第 {version} 版を Gmail の下書きに置くのを待っています（1〜2 分）。
             </p>
           )}
           {item.state === "send_failed" && (
             <p className={styles.error}>
-              出せませんでした。下の記録を確かめて、もう一度 GO を出すか、閉じてください。
+              出せませんでした。下の記録を確かめてください。
             </p>
           )}
 
@@ -373,6 +381,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                   act(
                     () => api<Item>(`/items/${id}/go`, { method: "POST", json: { base_version: version } }),
                     "GO を出しました。",
+                    "quiet",
                   )
                 }
               />
@@ -430,6 +439,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                         json: { reason: closeReason.trim() || null },
                       }),
                     "閉じました。",
+                    "quiet",
                   )
                 }
               />

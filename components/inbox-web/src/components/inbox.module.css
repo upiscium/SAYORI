@@ -528,9 +528,7 @@ div.row {
 /* 送るキーの案内。キーボードの無い端末では出さない。 */
 .sendHint {
   display: none;
-  margin: 0.25rem 0 0;
-  color: var(--text-muted);
-  font-size: 0.85rem;
+  margin-left: auto;
 }
 
 @media (hover: hover) and (pointer: fine) {

@@ -8,6 +8,8 @@ import styles from "./inbox.module.css";
  * - Ctrl+Enter（Mac は Cmd+Enter）で送る。
  * - Enter だけでは送らない（文の欄では改行）。変換を確定する Enter でも送らない。
  *
+ * 送るキーの案内は、毎日使う「話す」の欄にだけ出す。
+ *
  * 送るボタンは type="button" にする。type="submit" だと、選択肢の上の Enter でもブラウザが送る。
  */
 export function SendForm({
@@ -33,7 +35,6 @@ export function SendForm({
   return (
     <form className={className} onKeyDown={onKeyDown} onSubmit={(event) => event.preventDefault()}>
       {children}
-      <p className={styles.sendHint}>Ctrl+Enter で送れます。</p>
     </form>
   );
 }
@@ -46,6 +47,7 @@ export function SendText({ rows = 1, ...rest }: ComponentProps<"textarea">) {
       rows={rows}
       style={{ "--rows": rows } as CSSProperties}
       enterKeyHint="enter"
+      aria-keyshortcuts="Control+Enter Meta+Enter"
       {...rest}
     />
   );
