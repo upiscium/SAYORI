@@ -1,8 +1,10 @@
 """Command line:
-`python3 -m sayori_runner digest|watchdog|work|urgent|ask-watch|worker-watch|session-watch|notify`.
+`python3 -m sayori_runner
+digest|watchdog|work|urgent|ask-watch|worker-watch|session-watch|tasks|notify`.
 """
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -21,6 +23,7 @@ from . import (
     muse_work,
     session_watch,
     slack,
+    task_desk,
     urgent,
     work,
     worker_watch,
@@ -50,6 +53,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("ask-watch", help="tell about requests that still have no result")
     sub.add_parser("worker-watch", help="tell what the workers wait for and how they ended")
     sub.add_parser("session-watch", help="tell which Claude Code sessions wait for an answer")
+    p = sub.add_parser("tasks", help="one operation on the owner's tasks (JSON in, JSON out)")
+    p.add_argument("op", choices=task_desk.OPS)
     p = sub.add_parser("notify", help="send the notification for one item (manual check)")
     p.add_argument("--item", required=True, type=int, metavar="ID")
     return parser
@@ -83,12 +88,26 @@ def default_collectors(config: Config, env: Mapping[str, str]) -> Collectors:
     return collectors
 
 
+def _tasks(op: str, env: Mapping[str, str], now: datetime, given: TextIO, out: TextIO) -> int:
+    """`tasks`: needs only the Vault's settings, not the inbox."""
+    try:
+        args = json.loads(given.read() or "{}")
+    except ValueError:
+        args = None
+    if not isinstance(args, dict):
+        return EXIT_USAGE
+    answer = task_desk.call(op, args, env, now)
+    print(json.dumps(answer, ensure_ascii=False), file=out)
+    return EXIT_OK if answer["ok"] else EXIT_FAILED
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     env: Mapping[str, str] | None = None,
     now: Callable[[], datetime] = utc_now,
     collectors: Collectors | None = None,
+    stdin: TextIO | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
@@ -98,6 +117,8 @@ def main(
     err = sys.stderr if stderr is None else stderr
     args = _parser().parse_args(argv)
     env = os.environ if env is None else env
+    if args.command == "tasks":
+        return _tasks(args.op, env, now(), sys.stdin if stdin is None else stdin, out)
     try:
         config = load(env, digest=args.command == "digest")
     except ConfigError as exc:
