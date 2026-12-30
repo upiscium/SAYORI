@@ -15,6 +15,7 @@ import {
 import { formatTime, kindLabel, sourceLabel, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
+import { SendForm, SendText } from "./SendForm";
 import { hasHosts, Sessions, SessionsLine, useWaiting } from "./Sessions";
 import { type Tab, Tabs } from "./Tabs";
 import { Work, WorkAsk, yourTurn } from "./Work";
@@ -229,6 +230,8 @@ export function Inbox() {
         ]
       : []),
   ];
+  const askReady =
+    !busy && askText.trim() !== "" && askText.length <= (askTo === "" ? ASK_MAX : TASK_MAX);
   // 受信箱だけなら、切り替えも出さない。
   const showTabs = tabs.length > 1;
 
@@ -357,12 +360,10 @@ export function Inbox() {
         ) : (
           <>
             {!showArchived && (
-              <form
+              <SendForm
                 className={styles.ask}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (askText.trim() !== "" && !busy) void ask(askTo, "inbox");
-                }}
+                ready={askReady}
+                onSend={() => void ask(askTo, "inbox")}
               >
                 {projects.length > 0 && (
                   <>
@@ -388,34 +389,24 @@ export function Inbox() {
                   頼む
                 </label>
                 <span className={styles.askLine}>
-                  {askTo === "" ? (
-                    <input
-                      id="ask"
-                      className={styles.input}
-                      value={askText}
-                      maxLength={ASK_MAX}
-                      onChange={(event) => writeAsk(event.target.value)}
-                      placeholder="例：来週火曜 15 時に歯医者"
-                      enterKeyHint="send"
-                    />
-                  ) : (
-                    <textarea
-                      id="ask"
-                      className={styles.textarea}
-                      rows={4}
-                      value={askText}
-                      maxLength={TASK_MAX}
-                      onChange={(event) => writeAsk(event.target.value)}
-                      placeholder="例：一覧を新しい順にして"
-                      aria-describedby="ask-note"
-                    />
-                  )}
+                  <SendText
+                    id="ask"
+                    rows={askTo === "" ? 1 : 4}
+                    value={askText}
+                    maxLength={askTo === "" ? ASK_MAX : TASK_MAX}
+                    onChange={(event) => writeAsk(event.target.value)}
+                    placeholder={
+                      askTo === "" ? "例：来週火曜 15 時に歯医者" : "例：一覧を新しい順にして"
+                    }
+                    aria-describedby={askTo === "" ? undefined : "ask-note"}
+                  />
                   <button
-                    type="submit"
+                    type="button"
                     className={styles.button}
                     data-tone="primary"
                     data-size="small"
-                    disabled={busy || askText.trim() === "" || (askTo === "" && askText.length > ASK_MAX)}
+                    disabled={!askReady}
+                    onClick={() => void ask(askTo, "inbox")}
                   >
                     頼む
                   </button>
@@ -425,7 +416,7 @@ export function Inbox() {
                     1 行目は題になり、スマホの通知に出ます。
                   </p>
                 )}
-              </form>
+              </SendForm>
             )}
 
             <div className={styles.toolbar}>

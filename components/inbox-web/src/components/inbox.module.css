@@ -496,6 +496,27 @@ div.row {
   resize: vertical;
 }
 
+/* 書いた分だけ伸びる（できないブラウザでは、欄の中を動かして読む）。 */
+.sendText {
+  field-sizing: content;
+  min-height: calc(var(--rows) * 1.6em + 22px);
+  max-height: 40vh;
+}
+
+/* 送るキーの案内。キーボードの無い端末では出さない。 */
+.sendHint {
+  display: none;
+  margin: 0.25rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sendHint {
+    display: block;
+  }
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

@@ -5,6 +5,7 @@ import { api, type EventType, type Item } from "@/lib/api";
 import { describeEvent } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
+import { SendForm, SendText } from "./SendForm";
 import { Message, Thread } from "./Thread";
 import styles from "./inbox.module.css";
 
@@ -33,6 +34,7 @@ export function RequestPanel({ item, busy, act }: Props) {
     item.archived_at === null &&
     (item.state === "done" || item.state === "failed" || item.state === "needs_answer");
   const waiting = WAITING[item.state];
+  const ready = text.trim() !== "" && !busy;
   const talk = item.events.filter((event) => TALK.includes(event.type));
 
   const follow = async () => {
@@ -138,19 +140,16 @@ export function RequestPanel({ item, busy, act }: Props) {
       )}
 
       {canFollow && (
-        <form
+        <SendForm
           className={styles.confirmField}
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (text.trim() !== "" && !busy) void follow();
-          }}
+          ready={ready}
+          onSend={() => void follow()}
         >
           <label htmlFor="followup" className={styles.label}>
             続きを書く
           </label>
-          <input
+          <SendText
             id="followup"
-            className={styles.input}
             value={text}
             maxLength={2000}
             onChange={(event) => setText(event.target.value)}
@@ -158,16 +157,17 @@ export function RequestPanel({ item, busy, act }: Props) {
           />
           <div className={styles.actions}>
             <button
-              type="submit"
+              type="button"
               className={styles.button}
               data-tone="primary"
               data-size="small"
-              disabled={busy || text.trim() === ""}
+              disabled={!ready}
+              onClick={() => void follow()}
             >
               送る
             </button>
           </div>
-        </form>
+        </SendForm>
       )}
     </section>
   );
