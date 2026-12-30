@@ -49,6 +49,7 @@ AHEAD = "本人の「Draft PRまで」を受け取りました。検査で何も
 NOT_AHEAD = "ただし「Draft PRまで」は受け取っていません。GitHub に出す前に聞くことと、この理由を、本人に伝えてください："
 # Two orders, and one「Draft PRまで」: the program cannot tell which one it is for.
 TWO = "1 度に作業を 2 回始めたので、どちらのことか分かりません"
+TAKEN_BACK = "後から、先に聞くよう言われました"
 CUT = "\n（長いため、本人の文はここまで。続きは、受信箱の会話にある）"
 UNUSABLE = ("not_set", "unreachable", "failed")  # answers of the command for the tasks
 MAX_STEPS = 12  # of the model in one turn
@@ -243,6 +244,7 @@ class Talk:
         self.desk = desk or Desk(())
         self.cwd = config.data / "talk"  # empty: the talk reads no files
         self.now: Callable[[], datetime] = lambda: datetime.now().astimezone()
+        self.went: list[int] = []  # the workers that may go ahead, by what was said to this process
 
     def tools(self, turn: Turn) -> list[Any]:
         names = "、".join(self.config.projects)
@@ -288,6 +290,8 @@ class Talk:
             except (InboxError, ConfigError) as exc:
                 return said(f"始められたか分かりません（{exc}）。work_list で確かめてください。")
             turn.made.append(number)
+            if goes == ahead.GO:
+                self.went = [*self.went, number][-20:]
             goes = self._both(turn) or goes  # another may have started beside it
             return said(
                 f"作業 {number} を"
@@ -302,9 +306,9 @@ class Talk:
         )
         async def ask_first(given: dict[str, Any]) -> dict[str, Any]:
             number = given["number"]
-            if ahead.noted(self.config, number) != ahead.GO:
+            if ahead.noted(self.config, number) not in (ahead.GO, TAKEN_BACK):
                 return said("その作業は、もともと、出す前に本人に聞きます。")
-            ahead.note(self.config, number, "後から、先に聞くよう言われました")
+            ahead.note(self.config, number, TAKEN_BACK)
             if publish.goes(self.config, number):
                 return said("間に合いませんでした。もう GitHub に出す処理に入っています。")
             return said(f"作業 {number} は、出す前に本人に聞きます。")
@@ -460,6 +464,14 @@ class Talk:
         if found is not None and self.config.hidden is None:
             return "この使い方は、設定で止まっています"
         return found
+
+    def _take_back(self, turn: Turn) -> None:
+        """「やっぱり先に見せて」 right after an order: it does not hang on Claude to see it."""
+        if any(ahead.stops(m["text"]) for m in turn.messages):
+            for n in self.went:
+                if ahead.noted(self.config, n) == ahead.GO:
+                    ahead.note(self.config, n, TAKEN_BACK)
+            self.went = []
 
     def _both(self, turn: Turn) -> str | None:
         """With a second order, also one that was refused, the first does not go ahead either."""
@@ -619,6 +631,7 @@ class Talk:
     async def answer(self, given: dict[str, Any]) -> str | None:
         """One turn. Returns why a new session was made, if one was. Raises when it was cut."""
         turn = Turn(given["messages"])
+        self._take_back(turn)
         beat = asyncio.ensure_future(self._beat(turn))
         try:
             return await self._answer(turn, given["session"])

@@ -25,12 +25,18 @@ KEYS = re.compile(
 )
 # `password = "..."`: a text in quotes, or a value with a digit in it, as in an env file.
 NAMED = re.compile(
-    r"(?:passw(?:or)?d|passphrase|_pass|secret|token|api_?key|private_?key|credential)\w{0,20}[\"']?"
-    r"\s{0,3}[:=]\s{0,3}(?:\"[^\"{}<>$]{8,99}\"|'[^'{}<>$]{8,99}'"
-    r"|(?=[^\s\"']{0,99}\d)[^\s\"'(\[{<$`,;)]{8,}(?![(\[]))",
+    r"(?:passw(?:or)?d|passphrase|_pass|\bpass\b|pwd|secret|token|api[-_ ]?key|private[-_ ]?key"
+    r"|credential|パスワード|合言葉|暗証番号)\w{0,20}[\"'`]?"
+    r"\s{0,3}(?:=>|[:=])\s{0,3}(?:\"(?!\$)[^\"{}<>]{8,99}\"|'(?!\$)[^'{}<>]{8,99}'"
+    r"|`(?=[^`]{0,99}\d)[^\s`{}<>]{8,99}`"
+    r"|(?=[^\s\"']{0,99}\d)[^\s\"'(\[{<$`,;)]{8,}(?![(\[]))"
+    # Names that are often no secret: with a digit in the value only.
+    r"|(?:[a-z0-9][-_]key|\bauth)[\"'`]?\s{0,3}(?:=>|[:=])\s{0,3}[\"'`]?"
+    r"(?=[^\s\"'`]{0,99}\d)[^\s\"'(\[{<$`,;)]{8,}(?![(\[])"
+    r"|<(?:\w{0,20}(?:passw(?:or)?d|secret|token|key))>\s{0,3}[^<>{}\s]{6,99}\s{0,3}</",
     re.IGNORECASE | re.ASCII,
 )
-RANDOM = re.compile(r"(?<![\w+/=-])[A-Za-z0-9+/_-]{32,}={0,2}(?![\w+/-])", re.ASCII)
+RANDOM = re.compile(r"(?<![\w+/-])[A-Za-z0-9+/_-]{32,}={0,2}(?![\w+/-])", re.ASCII)
 V4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\d)", re.ASCII)
 V6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])", re.ASCII)
 MAC = re.compile(
@@ -46,6 +52,9 @@ HOME = re.compile(
 )
 MAIL = re.compile(r"[\w.+-]{1,64}@((?:[\w-]{1,63}\.){1,6}[A-Za-z]{2,24})(?![\w-])", re.ASCII)
 PHONE = re.compile(r"(?<![\w-])(?:0\d{1,4}-\d{1,4}-\d{3,4}|\+81[\d -]{9,13})(?![\w-])", re.ASCII)
+
+# What stands for one character: the `n` of `\\n` is no part of the word behind it.
+ESCAPED = re.compile(r"\\(?:[abefnrtv0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}")
 
 EXAMPLES = ("203.0.113.0/24", "198.51.100.0/24", "192.0.2.0/24", "2001:db8::/32")
 OPEN_MAIL = re.compile(
@@ -113,7 +122,8 @@ def find(texts: Iterable[tuple[str, str]], hidden: Iterable[str]) -> list[str]:
     for where, line in texts:
         plain = unicodedata.normalize("NFKC", line)
         plain = "".join(c for c in plain if unicodedata.category(c) != "Cf")
-        for kind, text in _in(plain, words):
-            out.setdefault(f"{where}：{kind}らしいもの", _part(text))
+        for seen in dict.fromkeys((plain, ESCAPED.sub(" ", plain))):
+            for kind, text in _in(seen, words):
+                out.setdefault(f"{where}：{kind}らしいもの", _part(text))
     found = [f"{what}{part}" for what, part in out.items()]
     return found[:MOST] + ([f"ほか {len(found) - MOST} か所"] if len(found) > MOST else [])

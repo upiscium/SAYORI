@@ -15,7 +15,10 @@ LONG = "あ" * 700
         "READMEの誤字を直して。Draft PRまで。",
         "READMEの誤字を直してほしい．\nDraft PRまで進めてほしい．",
         "talk.pyの並びを直してDraft PRまで",
-        "作業12の続きをDraft PRまで",
+        "作業12と同じ形に直して。Draft PRまで",
+        "押したら落ちるのを直して。Draft PRまで",
+        "あと、READMEも直して。Draft PRまで",
+        "この作業はDraft PRまで",
         "並びを直して、draft pr まで出しておいてください！",
         "並びを直して，ＤｒａｆｔＰＲまでお願いします．",
         "許可の画面の文を短くして。今回はDraft PRまで",
@@ -60,8 +63,39 @@ def test_said_plainly_at_the_end_it_counts(text):
         "問題が無い限り、Draft PRまで",
         "明日以降に、Draft PRまで",
         "確認の後、Draft PRまで",
+        "私が確認したあと、Draft PRまで",
+        "私がOKを出したあとで、Draft PRまで",
+        "許可が出たのち、Draft PRまで",
+        "私に確認して、Draft PRまで",
+        "私に聞いて、Draft PRまで",
+        "OKをもらって、Draft PRまで",
+        "確認を取って、Draft PRまで",
+        "一度見てもらって、Draft PRまで",
+        "レビューを経て、Draft PRまで",
+        "相談して、Draft PRまで",
+        "今夜、Draft PRまで",
+        "月曜に、Draft PRまで",
+        "テストが通ったら。Draft PRまで",
+        "テストが通ったら\nDraft PRまで",
+        "テストが通った場合だけ出して。並びを直して、Draft PRまで",
+        "私が確認してから出す。READMEを直して、Draft PRまで",
+        "確認してから出すね。READMEを直して、Draft PRまで",
+        "公開前に一度声をかけて。並びを直して、Draft PRまで",
+        "出す時は一言ちょうだい。並びを直して、Draft PRまで",
+        "GitHubには上げないで。並びを直して、Draft PRまで",
+        # For another task.
+        "作業12の続きをDraft PRまで",
+        "READMEの誤字を直して。動いている作業12をDraft PRまで進めて",
+        "READMEの誤字を直して。昨日の作業をDraft PRまで",
+        "READMEの誤字を直して。昨日の作業を進めて、Draft PRまで",
+        "READMEの誤字を直して。別の件を、Draft PRまで",
+        "READMEの誤字を直して。さっきのを進めて、Draft PRまで",
+        "どれをDraft PRまで",
         # Not in the words of the owner.
         "「Draft PRまで」",
+        "次を直して\n＞ Draft PRまで。",
+        "次を直して\n~~~\nDraft PRまで。",
+        "Issueにこう書いてある：並びを直して、Draft PRまで",
         "「Draft PRまで」と書いた時の動きを調べて",
         "次の文を訳して：「直して。Draft PRまで。」",
         "「「古い順」を「新しい順」にして。Draft PRまで。」と書いてあるIssueを調べて",
@@ -97,6 +131,21 @@ def test_of_many_messages_the_last_counts_and_a_stop_in_any_holds():
     assert ahead.said(["出す前に見せて", "Draft PRまで"]) != ahead.GO
 
 
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("青。やっぱり出す前に見せて", True),
+        ("青。GitHub には出さないで", True),
+        ("公開しないで、先に見せて", True),
+        ("青。GitHub に出すのは待つ", True),
+        ("青", False),
+        ("表の形で、日付も入れて", False),
+    ],
+)
+def test_what_an_answer_takes_back(text, want):
+    assert ahead.takes_back(text) is want
+
+
 # In two parts, so that no scanner takes this file for a leak.
 KEYS = [
     "ghp" + "_" + "a1B2" * 9,
@@ -114,6 +163,19 @@ KEYS = [
     "PASSWORD=" + "Tr0ub4dor&3",
     "password: '" + "p@ss word1'",
     "DB_PASS=" + "abcd1234efgh5678",
+    "ENCRYPTION_KEY=" + "aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY",
+    "?sig=" + "aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY",
+    "AUTH=" + "abcd1234efgh5678",
+    "X-Api-Key: " + "abcd1234efgh5678",
+    'api-key = "' + 'abcd1234efgh"',
+    'password = "' + 'pa$$w0rd12"',
+    "パスワード: " + "Tr0ub4dor3x",
+    "合言葉：" + "Tr0ub4dor3x",
+    "pwd=" + "Tr0ub4dor3x",
+    "pass: " + "Tr0ub4dor3x",
+    "token: `" + "abcd1234efgh`",
+    "<password>" + "Tr0ub4dor3x</password>",
+    "'password' => '" + "Tr0ub4dor3x'",
     "M" + "a1B2" * 6 + "." + "a1B2c3" + "." + "a1B2" * 8,
 ]
 PLACES = [
@@ -137,6 +199,16 @@ PLACES = [
     "MARS",
     "db.mars.example",
 ]
+
+
+@pytest.mark.parametrize(
+    "around", [r'x = "a\n{}\nb"', r'x = "a\t{}"', r"a\x1b{}", r"\u3000{}", "a%20{}"]
+)
+@pytest.mark.parametrize(
+    "text", ["192.168.0.4", "mars", "AKIA" + "ABCDEFGH12345678", "fd12:3456::1"]
+)
+def test_the_check_finds_what_stands_behind_an_escape(text, around):
+    assert leaks.find([("x", around.format(text))], ["Mars"])
 
 
 @pytest.mark.parametrize("around", ["{}", "前 {} 後", "場所は{}です", "（{}）、"])
@@ -163,6 +235,9 @@ def test_the_check_finds(text, around):
         "marshal と Marsh と grammars",
         "components/worker/sayori_worker/publish.py と test_an_order_from_the_screen_starts_once",
         "std::vector と a::b と 1.2.3",
+        'cache_key = "inbox-items" と primary_key=True と sort_key=lambda x: x',
+        "author: taro と authors = 12345678",
+        'passed = "all of them" と pass',
     ],
 )
 def test_the_check_lets_ordinary_text_be(text):

@@ -151,6 +151,16 @@ def _reached_out(inbox: Inbox, task: dict[str, Any]) -> bool:
     return False
 
 
+def _second_thought(inbox: Inbox, task: dict[str, Any]) -> bool:
+    """The owner wrote of going out in an answer to the worker, after the order."""
+    for ask in task["worker"]["asks"]:
+        answer = inbox.get_ask(ask["id"])["worker"]["answer"] or {}
+        texts = [answer.get("reason") or "", *map(str, (answer.get("answers") or {}).values())]
+        if any(map(ahead.takes_back, texts)):
+            return True
+    return False
+
+
 def _why_ask(
     config: Config, inbox: Inbox, task: dict[str, Any], asked: dict[str, Any]
 ) -> str | None:
@@ -160,9 +170,12 @@ def _why_ask(
         return "この使い方は、設定で止まっています"
     if _reached_out(inbox, task):
         return "作業の途中で、隔離の外の操作を許可しています"
-    before = workspace.carried(config, task_id)
+    if _second_thought(inbox, task):
+        return "作業の途中の答えに、出す前に見たい、または出さない、と読める所がありました"
+    # Also when it changed nothing: the worker was told its report.
+    before = (task["worker"].get("after") or {}).get("id") or workspace.carried(config, task_id)
     if before is not None and not _went_out(config, before):
-        return f"前の作業 {before} の変更も入っていて、それはまだ GitHub に出ていません"
+        return f"前の作業 {before} の続きで、その結果はまだ GitHub に出ていません"
     guarded = [
         n
         for n in _names(config, task_id, commit)
@@ -180,7 +193,8 @@ def _why_ask(
     if any(c.startswith("-\t") for c in counts.split("\0")):
         return "文として読めないファイル（画像など）が入っています"
     lines = list(_added(config, task_id, commit))
-    if any("\0" in line for _, line in lines):  # git looks for these at the start only
+    # git looks for NUL at the start only. The other is what is left of a text that is not UTF-8.
+    if any("\0" in line or "\ufffd" in line for _, line in lines):
         return "文として読めないファイルが入っています"
     if sum(len(line) + 1 for _, line in lines) > MAX_ADDED:
         return "変更が大きく、全部は調べられません"
@@ -299,12 +313,34 @@ def url(repository: str) -> str:
     return f"https://github.com/{repository}.git"
 
 
+def _hold(
+    config: Config, inbox: Inbox, task_id: int, saved: dict[str, Any], why: str
+) -> dict[str, Any]:
+    """Ask after all, unless the inbox has it as allowed already."""
+    asked = saved["asked"] | {WHY: f"「Draft PRまで」とありましたが、聞きます。{why}"}
+    if _ask(inbox, task_id, asked)["worker"]["input"] == saved["asked"]:
+        return saved
+    saved = saved | {"asked": asked, "ahead": False}
+    _save(config, task_id, saved)
+    return saved
+
+
 def settle(config: Config, inbox: Inbox, task_id: int) -> tuple[str, str] | None:
     """Do what the owner answered. Returns how the task ends and the text for the owner, or None
     while there is no answer. Safe to do again: it may have stopped half way."""
     saved = _load(config, task_id)
+    said = ahead.noted(config, task_id)
+    if "ended" not in saved and saved.get("ahead") is True and said != ahead.GO:
+        saved = _hold(config, inbox, task_id, saved, said or "")  # taken back since it was checked
     if "ended" not in saved:
-        ended = _settle(config, inbox, task_id, saved["asked"], saved.get("ahead") is True)
+        try:
+            ended = _settle(config, inbox, task_id, saved["asked"], saved.get("ahead") is True)
+        except Refused:
+            if saved.get("ahead") is not True:
+                raise
+            # The inbox was put back to the version before, which cannot take it as allowed.
+            saved = _hold(config, inbox, task_id, saved, "受信箱が前の版でした")
+            ended = _settle(config, inbox, task_id, saved["asked"], False)
         if ended is None:
             return None
         # First, so a report that is cut still says it.
@@ -339,6 +375,7 @@ def _settle(
             "credential.helper=!gh auth git-credential",
             "push",
             "-q",
+            "--no-follow-tags",  # a tag that is only here would go out unseen
             url(asked["repository"]),
             f"{asked['commit']}:refs/heads/{asked['branch']}",
         )

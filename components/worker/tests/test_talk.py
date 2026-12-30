@@ -972,7 +972,7 @@ def test_an_order_that_was_refused_counts_as_one_too(open_role, refused):
         return make(*given)
 
     open_role.inbox.create_task = once
-    say(open_role, "a も直して。12 の続きをDraft PRまで", ORDER, ORDER, "始めました")
+    say(open_role, "a も直して。12 の続きもして。Draft PRまで", ORDER, ORDER, "始めました")
     assert ahead.noted(open_role.config, 41) == talk.TWO
 
 
@@ -991,6 +991,14 @@ def test_the_owner_can_take_the_words_back(open_role):
     (open_role.config.task_dir(42) / "publish.json").write_text(json.dumps({"ahead": True}))
     say(open_role, "やっぱり先に見せて", ("ask_first", {"number": 42}), "はい")
     assert "間に合いません" in open_role.claude.answers[-1]
+
+
+def test_a_word_against_it_right_after_does_not_hang_on_claude(open_role):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "ありがとう", "はい")
+    assert ahead.noted(open_role.config, 41) == ahead.GO
+    say(open_role, "やっぱり出す前に見せて", "はい")
+    assert "後から" in ahead.noted(open_role.config, 41)
 
 
 @pytest.mark.parametrize(

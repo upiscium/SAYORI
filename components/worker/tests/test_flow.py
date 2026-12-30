@@ -1089,6 +1089,8 @@ def test_what_was_not_understood_is_asked_with_the_reason(goes, inbox, launched,
         (writes(title="10.1.2.3 を直す"), "題：アドレス"),
         (writes(report="よい\n10.1.2.3"), "本文：アドレス"),
         (writes(name="10.1.2.3.txt"), "ファイルの名前：アドレス"),
+        (writes('x = "a\\n10.1.2.3\\nmars"\n'), "b.txt の 1 行目：アドレス"),
+        (writes("火星基地\n".encode("shift_jis")), "読めないファイル"),
         (writes(b"\0\1\2"), "読めないファイル"),
         (writes(b"a\n" * 5000 + b"\0b\n"), "読めないファイル"),
         (writes("10%\r-10.1.2.3\n"), "b.txt の 1 行目"),
@@ -1168,6 +1170,8 @@ def test_a_check_that_does_not_work_asks(goes, inbox, launched, monkeypatch, bro
         ("Read", {"file_path": "/x"}, {"allow": True}, "stopped"),
         ("Read", {"file_path": "/x"}, {"allow": False}, "done"),
         ("AskUserQuestion", QUESTION, {"answers": {"色は？": "青"}}, "done"),
+        ("AskUserQuestion", QUESTION, {"answers": {"色は？": "青。先に見せて"}}, "stopped"),
+        ("Read", {"file_path": "/x"}, {"allow": False, "reason": "公開しないで"}, "stopped"),
     ],
 )
 def test_a_look_outside_is_asked(goes, inbox, launched, monkeypatch, tool, given, answer, ends):
@@ -1178,7 +1182,9 @@ def test_a_look_outside_is_asked(goes, inbox, launched, monkeypatch, tool, given
     inbox.answer("toolu_1", answer)
     inbox.resumed(100)
     assert cli.run(config, inbox, i) == ends
-    assert ends == "done" or "隔離の外" in asked_why(inbox, i)
+    why = "隔離の外" if answer.get("allow") else "途中の答え"
+    assert ends == "done" or why in asked_why(inbox, i)
+    assert branches(bare) == (["main", f"worker/{i}"] if ends == "done" else ["main"])
 
 
 def test_a_name_that_is_new_to_the_repository_is_asked(goes, inbox, launched, monkeypatch):
@@ -1306,6 +1312,70 @@ def test_the_words_taken_back_while_it_is_checked(goes, inbox, launched, monkeyp
     i = ordered(config, inbox)
     assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
     assert "後から" in asked_why(inbox, i) and not publish.goes(config, i)
+
+
+def test_taken_back_after_the_check_and_before_the_inbox_had_it(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+
+    def dies(*_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(publish, "_ask", dies)
+        with pytest.raises(KeyboardInterrupt):
+            cli.run(config, inbox, i)
+    assert publish.goes(config, i)
+    ahead.note(config, i, "後から")
+    assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
+    assert "後から" in asked_why(inbox, i)
+    assert publish.settle(config, inbox, i) is None  # and it stays so
+
+
+def test_an_inbox_put_back_after_the_check_asks(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    find, ask = publish.leaks.find, inbox.ask
+
+    def down(*given):
+        inbox.down = True
+        return find(*given)
+
+    def old_ask(*given, **more):
+        if more:
+            raise Refused("422")
+        return ask(*given)
+
+    monkeypatch.setattr(publish.leaks, "find", down)
+    monkeypatch.setattr("sayori_worker.inbox.asyncio.sleep", lambda _: _nothing())
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "later"
+    inbox.down, inbox.ask = False, old_ask
+    assert cli.run(config, inbox, i) == "stopped" and branches(bare) == ["main"]
+    assert "前の版" in asked_why(inbox, i)
+
+
+def test_a_tag_that_is_only_here_does_not_go_out(goes, inbox, launched, monkeypatch):
+    config, bare, _ = goes
+    repo = config.projects["P"].repo
+    sh("git", "config", "push.followTags", "true", cwd=repo)
+    sh("git", "tag", "-a", "here", "-m", "10.1.2.3", cwd=repo)
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    assert cli.run(config, inbox, i) == "done"
+    assert sh("git", "tag", cwd=bare).split() == []
+
+
+def test_a_follow_up_of_one_that_changed_nothing_is_asked(goes, inbox, launched, monkeypatch):
+    """What the one before saw outside is in its report, which the worker was told."""
+    config, bare, _ = goes
+    fake_session(monkeypatch, lambda *_: session.Outcome("done", "見た"), writes())
+    first = ordered(config, inbox)
+    assert cli.run(config, inbox, first) == "done"
+    monkeypatch.setattr(ahead, "noted", lambda *_: ahead.GO)
+    second, ended = follow(config, inbox, first)
+    assert ended == "stopped" and f"前の作業 {first}" in asked_why(inbox, second)
 
 
 def test_an_inbox_of_the_version_before_asks(goes, inbox, launched, monkeypatch):
