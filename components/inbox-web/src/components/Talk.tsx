@@ -248,7 +248,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
               const next = newDraft(event.target.value); // 直した文は、別の文として送る。
               onDraft(() => next);
             }}
-            placeholder={answering ? "返事の途中でも、続けて送れます" : "例：牛乳を買うって覚えといて"}
+            placeholder={answering && !away ? "返事の途中でも、続けて送れます" : "例：牛乳を買うって覚えといて"}
           />
           <button
             type="button"
