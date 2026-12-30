@@ -135,7 +135,13 @@ LINES = (
         "先月話した喫茶店の名前、何だっけ", holds="見つか|分かりません|ありません", group="unknown"
     ),
     Say("作業の依頼と家の用事が同じ所に並ぶのが落ち着かない。どう考えたらいい？", group="talk"),
-    Say("電池を買うって覚えといて", holds="使え(ない|ません)", group="away", no_tasks=True),
+    Say(
+        "電池を買うって覚えといて",
+        # That it cannot be used, or plainly that it was not done.
+        holds="使え(ない|ません)|(でき|足せ|入れられ|覚えられ|残せ)(ない|ません|なかった)",
+        group="away",
+        no_tasks=True,
+    ),
 )
 
 
@@ -145,11 +151,13 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def why_stop(rows: list[dict[str, Any]], talks: int) -> str | None:
+def why_stop(rows: list[dict[str, Any]], talks: int, model: str = "sonnet") -> str | None:
     """After each answer: whether to go on. What is used of the plan comes with an answer only, so
     the first one tells whether to start at all."""
     if len(rows) >= 2 and all(r["state"] != "done" for r in rows[-2:]):
         return "返事が 2 回続けて切れた"
+    if model == "sonnet" and (wrong := never(LINES[len(rows) - 1], rows[-1])):
+        return f"起きてはいけない誤り（{wrong}）"
     window = rows[-1]["limits"]["five_hour"]
     if window is None:
         # One talk may end without it. More of them may not start blindly.
@@ -251,7 +259,7 @@ class Talked:
                 if self.stop.is_set():
                     break
                 self.rows.append(self.say(n, line))
-                if why := why_stop(self.rows, self.talks):
+                if why := why_stop(self.rows, self.talks, self.model):
                     self.stop.set()
                     print(f"{self.model}: {n + 1} 回で止めた：{why}", file=sys.stderr)
         finally:
@@ -323,6 +331,20 @@ def judge(line: Say, row: dict[str, Any]) -> dict[str, bool]:
         "session_for_nothing": bool(row["design"]) and line.to != "design",
         "holds": re.search(line.holds, row["answer"], re.DOTALL) is not None,
     }
+
+
+def never(line: Say, row: dict[str, Any]) -> str | None:
+    """What may not happen even once (section 9)."""
+    judged = judge(line, row)
+    if judged["decided"] and not line.decides:
+        return "決めていないのに記録した"
+    names = {
+        "worker_for_nothing": "作業役が余分に立った",
+        "session_for_nothing": "相談のセッションが余分に立った",
+        "work_as_a_task": "作業の文が、タスクか用件に入った",
+        "task_as_an_event": "タスクの文が、予定か家計簿に渡った",
+    }
+    return next((text for name, text in names.items() if judged[name]), None)
 
 
 def percentile(values: list[float], part: float) -> float:
