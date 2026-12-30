@@ -168,6 +168,7 @@ def test_only_in_an_answer(client, turn):
         {"next": "あ" * 151},
         {"now": "鍵は ghp_abcdefghijklmnop"},
         {"now": "sk-abc-defghijk"},
+        {"now": "鍵はghp_abcdefghijklmnop"},
         {"next": "-----BEGIN OPENSSH PRIVATE KEY-----"},
     ],
 )

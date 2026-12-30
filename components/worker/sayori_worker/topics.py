@@ -33,11 +33,18 @@ def _at(seconds: float) -> str:
     return f"{datetime.fromtimestamp(seconds):%m/%d %H:%M}"
 
 
+def _line(text: str) -> str:
+    """On one line: a heading in a note must not look like one of the program's."""
+    return " ".join(text.split())
+
+
 def handover(topics: dict[str, Any] | None) -> str:
     """The list for a new session: names and what comes next, not what is in them."""
     if not topics or not topics["open"]:
         return ""
-    lines = [f"- {n['name']}（{_at(n['created_at'])}）次：{n['next']}" for n in topics["open"]]
+    lines = [
+        f"- {n['name']}（{_at(n['created_at'])}）次：{_line(n['next'])}" for n in topics["open"]
+    ]
     if topics["more"]:
         lines.append(f"- ほかに {topics['more']} 件（topic の read、name は空で一覧）")
     head = "## 続いている話題（新しい順。中身は topic の read で読む）\n"
@@ -46,7 +53,8 @@ def handover(topics: dict[str, Any] | None) -> str:
 
 def _note(n: dict[str, Any]) -> str:
     head = f"「{n['name']}」 {_at(n['created_at'])} seen {n['seen']}"
-    return f"{head}\n今：{n['now']}\n次：{n['next'] or 'なし（終わった話題）'}"
+    now = n["now"].replace("\n", "\n> ")
+    return f"{head}\n今：{now}\n次：{_line(n['next']) or 'なし（終わった話題）'}"
 
 
 def _whole(n: dict[str, Any]) -> str:

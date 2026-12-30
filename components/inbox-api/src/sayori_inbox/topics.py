@@ -23,7 +23,8 @@ DECISIONS = 10
 
 # The known forms only. The rules of the talk role are what keeps the others out.
 KEY = re.compile(
-    r"-----BEGIN |\b(gh[a-z]_|github_pat_|glpat-|sk-|xox[a-z]-|tskey-|AKIA|eyJ)[\w-]{10}"
+    r"-----BEGIN |\b(gh[a-z]_|github_pat_|glpat-|sk-|xox[a-z]-|tskey-|AKIA|eyJ)[\w-]{10}",
+    re.ASCII,  # else Japanese right before a key is taken for a part of the word
 )
 
 HOLDS = (
