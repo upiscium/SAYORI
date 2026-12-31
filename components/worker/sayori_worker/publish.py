@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import ahead, leaks, workspace
+from . import ahead, later, leaks, workspace
 from .config import Config, Project
 from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, stored
 from .policy import QUESTION_TOOL
@@ -34,6 +34,13 @@ GUARDED = re.compile(
     r"|(^|/)(\.env[^/]*|\.gitattributes|\.gitmodules|\.mcp\.json|CODEOWNERS|[Jj]ustfile"
     r"|Dockerfile[^/]*|action\.ya?ml|(docker-)?compose[^/]*\.ya?ml)$"
     r"|(^|/)sayori_worker/(ahead|leaks|publish|policy|hook)\.py$|(^|/)sayori_inbox/auth\.py$"
+)
+# The state of the CI of a Draft PR, and nothing beside it: no pipe, no second command, no `--jq`.
+# The repository must be named: else gh takes one from where it runs.
+CI = re.compile(
+    r"gh pr checks [0-9]{1,9}(?: --required)?(?: --json [A-Za-z,]{1,100})?"
+    r" (?:--repo|-R) ([\w.-]+/[\w.-]+)",
+    re.ASCII,
 )
 DONE = "Draft PR を出しました"
 FOOTER = "🤖 作業役（Claude）が作った変更です。"
@@ -139,14 +146,25 @@ def _people(config: Config, task_id: int, *what: str) -> set[str]:
     ) - {""}
 
 
-def _reached_out(inbox: Inbox, task: dict[str, Any]) -> bool:
+def _only_ci(command: Any, repository: str) -> bool:
+    """Whether this command does nothing but read the CI of the repository the change goes to.
+    What it prints is on GitHub already, in the same place."""
+    found = CI.fullmatch(command) if isinstance(command, str) else None
+    return found is not None and found[1].lower() == repository.lower()
+
+
+def _reached_out(inbox: Inbox, task: dict[str, Any], repository: str) -> bool:
     """The owner let the worker do something outside its sandbox: what it saw there may be in the
     text in a form no program knows."""
-    if any(c.get("command") for c in task["worker"].get("checks", [])):
-        return True
+    for check in task["worker"].get("checks", []):
+        if check.get("command") and not _only_ci(check["command"], repository):
+            return True
     for ask in task["worker"]["asks"]:
         worker = inbox.get_ask(ask["id"])["worker"]
-        if worker["tool"] != QUESTION_TOOL and (worker["answer"] or {}).get("allow") is True:
+        if worker["tool"] == QUESTION_TOOL or (worker["answer"] or {}).get("allow") is not True:
+            continue
+        runs = worker["tool"] in ("Bash", later.TOOL)
+        if not (runs and _only_ci(worker["input"].get("command"), repository)):
             return True
     return False
 
@@ -170,7 +188,7 @@ def _why_ask(
     task_id, commit = task["id"], asked["commit"]
     if config.hidden is None:
         return "この使い方は、設定で止まっています"
-    if _reached_out(inbox, task):
+    if _reached_out(inbox, task, asked["repository"]):
         return "作業の途中で、隔離の外の操作を許可しています"
     if _second_thought(inbox, task):
         return "作業の途中の答えに、出す前に見たい、または出さない、と読める所がありました"
