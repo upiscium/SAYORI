@@ -156,7 +156,10 @@ test("話題ごとに返事が分かれ、離れた返事には元の文が付�
 
   await label.click();
   const name = menu.getByLabel("新しい話題の名前");
+  const right = menu.getByRole("button", { name: "直す", exact: true });
+  await expect(right).toHaveCSS("border-top-width", "1px"); // 押せない間も、枠が見える
   await name.fill("配線");
+  await expect(right).toHaveCSS("border-bottom-width", "4px");
   await name.press("Enter");
   expect(fixes).toHaveLength(1);
   await name.press("Control+Enter");
