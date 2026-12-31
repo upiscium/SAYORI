@@ -138,8 +138,13 @@ def _keep_left(config: Config, project: Project, base: str, after: int) -> None:
     if _repo_git(project, "rev-list", "--count", ref, f"^{base}").strip() != "0":
         return
     with lock(config, after) as free:
-        if free:
-            commit(config, after, unchanged_too=True)
+        if free and commit(config, after, unchanged_too=True) is not None:
+            _left_file(config, after).touch()
+
+
+def _left_file(config: Config, task_id: int) -> Path:
+    """There when the change of this task was committed for the next one: nobody saw it yet."""
+    return config.task_dir(task_id) / "left"
 
 
 def _carry(project: Project, base: str, after: int) -> str | None:
@@ -277,7 +282,8 @@ def _refuse_nested(config: Config, task_id: int) -> None:
 def commit(config: Config, task_id: int, unchanged_too: bool = False) -> str | None:
     """Commit what changed, on this host only. Returns the short stat, or None for no change.
 
-    Only the change of the task before, as it came, is no change either, but for `unchanged_too`.
+    Only the change of the task before, as it came, is no change either, but for `unchanged_too`
+    and when that task failed before its own commit: then this is the first that shows it.
 
     The message says nothing of the request: the branch may go to a public place later.
     """
@@ -292,7 +298,8 @@ def commit(config: Config, task_id: int, unchanged_too: bool = False) -> str | N
     if not git(config, task_id, "diff", "--cached", "--name-only").strip():
         return None
     file = _carried_file(config, task_id)
-    if not unchanged_too and file.exists():
+    before = carried(config, task_id)
+    if not unchanged_too and before is not None and not _left_file(config, before).exists():
         if (
             file.read_text(encoding="utf-8").split()[1]
             == git(config, task_id, "write-tree").strip()
