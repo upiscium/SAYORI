@@ -794,8 +794,8 @@ div.row {
   margin-top: 8px;
 }
 
-/* 主な操作は、明るい塗りに黒い字（赤と橙は、異常と「あなたの番」の色なので使わない）。
-   止める・閉じる操作は枠だけにし、押した後に橙の箱で確かめる。 */
+/* 主な操作は、橙の字と枠に、厚い下の縁。「あなたの番」の札は橙の塗りなので、塗りと枠で見分ける。
+   ほかの操作と、止める・閉じる操作は、暗い枠だけで下の縁を厚くしない。 */
 .button {
   min-height: 44px;
   padding: 8px 18px;
@@ -813,9 +813,24 @@ div.row {
 }
 
 .button[data-tone="primary"] {
-  border-color: var(--text);
-  background: var(--text);
-  color: #000;
+  /* 高さは、ほかのボタンと同じ。下の縁が厚い分だけ、下の余白を減らす。 */
+  padding-bottom: 5px;
+  border-color: var(--action-text);
+  border-bottom-width: var(--action-edge);
+  background: var(--action-bg);
+  color: var(--action-text);
+}
+
+@media (hover: hover) {
+  .button[data-tone="primary"]:hover:not(:disabled) {
+    background: var(--action-hover);
+  }
+}
+
+/* 縁が薄くなった分を上の余白に足す。ボタンの高さが変わらないので、周りの物は動かない。 */
+.button[data-tone="primary"]:active:not(:disabled) {
+  padding-top: 11px;
+  border-bottom-width: 1px;
 }
 
 .button[data-size="small"] {
@@ -823,9 +838,27 @@ div.row {
   font-size: 0.9rem;
 }
 
+.button[data-size="small"][data-tone="primary"] {
+  padding-bottom: 1px;
+}
+
+.button[data-size="small"][data-tone="primary"]:active:not(:disabled) {
+  padding-top: 7px;
+}
+
 .button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* 押せない間は、下の縁を薄くして、押せる形に見せない。高さは変えない。 */
+.button[data-tone="primary"]:disabled {
+  padding-bottom: 8px;
+  border-bottom-width: 1px;
+}
+
+.button[data-size="small"][data-tone="primary"]:disabled {
+  padding-bottom: 4px;
 }
 
 .confirm {
@@ -834,8 +867,13 @@ div.row {
   flex-basis: 100%;
   gap: 8px;
   padding: 12px;
-  border: 2px solid var(--warn);
+  border: 2px solid var(--control);
   background: var(--sky);
+}
+
+/* 止める・閉じる・却下の確かめ。中に橙のボタンが無いので、箱を橙にして気づかせる。 */
+.confirm[data-tone="danger"] {
+  border-color: var(--warn);
 }
 
 .confirmField {

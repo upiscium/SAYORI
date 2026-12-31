@@ -48,6 +48,27 @@ test("書いた文は Ctrl+Enter で送る。書く欄は、切り替えの上�
   expect(posts).toEqual([expect.objectContaining({ text: "牛乳を買うって覚えといて", model: "opus" })]);
 });
 
+test("主なボタンは橙の枠で、下の縁だけ厚い。押しても高さが変わらず、周りの物を動かさない", async ({ page }) => {
+  await open(page, empty);
+  const send = page.getByRole("button", { name: "送る" });
+  const model = page.getByLabel("モデル");
+  await expect(send).toHaveCSS("border-bottom-width", "1px"); // 押せない間は、厚くしない
+  const before = [await send.boundingBox(), await model.boundingBox()];
+  await field(page).fill("牛乳を買う");
+  await expect(send).toHaveCSS("border-bottom-width", "4px");
+  await expect(send).toHaveCSS("color", "rgb(240, 135, 36)");
+  await expect(send).toHaveCSS("background-color", "rgb(11, 6, 7)");
+  expect([await send.boundingBox(), await model.boundingBox()]).toEqual(before);
+  expect(before[0]!.height).toBeGreaterThanOrEqual(44);
+  await send.hover();
+  await page.mouse.down();
+  await expect(send).toHaveCSS("border-bottom-width", "1px");
+  expect([await send.boundingBox(), await model.boundingBox()]).toEqual(before);
+  await page.mouse.move(0, 0); // 外で離せば、送らない
+  await page.mouse.up();
+  await expect(field(page)).toHaveValue("牛乳を買う");
+});
+
 test("したことが返事の下に出て、そこから取り消せる", async ({ page, request }) => {
   const text = uniqueTitle("話すから止める");
   const task = await worker(request, "POST", "/tasks", { text, project: "SAYORI" });

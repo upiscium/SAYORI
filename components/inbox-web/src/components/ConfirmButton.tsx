@@ -6,6 +6,7 @@ import styles from "./inbox.module.css";
 interface Props {
   label: string;
   confirmLabel: string;
+  /** danger は、止める・閉じる・却下など、後から戻せない操作。確定のボタンを、主なボタンの形にしない。 */
   tone: "primary" | "plain" | "danger";
   size?: "small";
   disabled?: boolean;
@@ -69,6 +70,7 @@ export function ConfirmButton({
     <span
       ref={group}
       className={styles.confirm}
+      data-tone={tone}
       role="group"
       aria-label={`${label}の確認`}
       onKeyDown={(event) => {
@@ -80,7 +82,7 @@ export function ConfirmButton({
       <button
         type="button"
         className={styles.button}
-        data-tone="primary"
+        data-tone={tone === "danger" ? "danger" : "primary"}
         data-size={size}
         disabled={disabled || confirmDisabled}
         onClick={() => {

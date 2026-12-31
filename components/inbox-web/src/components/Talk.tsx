@@ -477,7 +477,7 @@ function Did({
           <ConfirmButton
             label="取り消す"
             confirmLabel={confirm}
-            tone="plain"
+            tone="danger"
             size="small"
             disabled={busy}
             onConfirm={() =>
