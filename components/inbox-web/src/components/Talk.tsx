@@ -26,8 +26,13 @@ const IDLE_MS = 15_000;
 const MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" } as const;
 type Model = keyof typeof MODELS;
 
+/** いちばん新しい回の、先頭の文に付ける名前。 */
+const LATEST = "talk-latest";
+
 export interface TalkState {
   page: TalkPage | null;
+  /** page が「話す」のために読んだものか。ほかの画面では 1 つ分しか読まないので、会話としては出さない。 */
+  whole: boolean;
   failed: boolean;
   reload: () => Promise<void>;
 }
@@ -37,7 +42,7 @@ const isBusy = (page: TalkPage | null) =>
 
 /** 会話の今の様子。ほかの画面では、会話役がいるかを知るためだけに、1 つ分を読む。 */
 export function useTalk(open: boolean): TalkState {
-  const [page, setPage] = useState<TalkPage | null>(null);
+  const [{ page, whole }, setRead] = useState<Pick<TalkState, "page" | "whole">>({ page: null, whole: false });
   const [failed, setFailed] = useState(false);
   const asked = useRef(0);
   const shown = useRef(0);
@@ -50,7 +55,7 @@ export function useTalk(open: boolean): TalkState {
       if (mine < shown.current) return;
       shown.current = mine;
       misses.current = 0;
-      setPage(next);
+      setRead({ page: next, whole: open });
       setFailed(false);
     } catch {
       if (mine < shown.current) return;
@@ -78,7 +83,7 @@ export function useTalk(open: boolean): TalkState {
       document.removeEventListener("visibilitychange", onShow);
     };
   }, [reload, busy]);
-  return { page, failed, reload };
+  return { page, whole, failed, reload };
 }
 
 /** 会話役が止まっているか。読めない時も、頼む所が無くならないように、止まっているとみなす。 */
@@ -115,7 +120,8 @@ interface Props {
 /** 「話す」：本人が文を書く、ふだんの入口（docs/talk/DESIGN.md）。 */
 export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: Props) {
   const router = useRouter();
-  const { page, failed, reload } = talk;
+  const { failed, reload } = talk;
+  const page = talk.whole ? talk.page : null;
   const away = isAway(talk);
   const [older, setOlder] = useState<TalkMessage[]>([]);
   const [moreOlder, setMoreOlder] = useState<boolean | null>(null);
@@ -131,9 +137,15 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
   const last = messages.at(-1)?.id;
   const answering = messages.some((m) => m.state === "working");
 
-  // 開いた時と、新しい文が増えた時に、いちばん下を見せる。
+  // 開いた時は、いちばん新しい回の先頭を見せる。開いている間に文が増えたら、いちばん下を見せる。
+  const seen = useRef<string | null>(null);
   useEffect(() => {
-    if (last !== undefined) end.current?.scrollIntoView({ block: "end" });
+    const now = last === undefined ? null : `${last}:${answering}`;
+    const before = seen.current;
+    seen.current = now;
+    if (now === null || now === before) return;
+    if (before === null) document.getElementById(LATEST)?.scrollIntoView({ block: "start" });
+    else end.current?.scrollIntoView({ block: "end" });
   }, [last, answering]);
 
   const act = async (run: () => Promise<unknown>, whenFailed: string, whenPassed = whenFailed) => {
@@ -197,10 +209,11 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
           </button>
         )}
         <Thread>
-          {turns.map((turn) => (
+          {turns.map((turn, index) => (
             <Turn
               key={turn[0].turn ?? turn[0].id}
               turn={turn}
+              latest={index === turns.length - 1}
               live={page?.live ?? ""}
               away={away}
               busy={busy}
@@ -321,6 +334,7 @@ function Limits({ limits }: { limits: TalkPage["limits"] }) {
 
 function Turn({
   turn,
+  latest,
   live,
   away,
   busy,
@@ -329,6 +343,7 @@ function Turn({
   onAgain,
 }: {
   turn: TalkMessage[];
+  latest: boolean;
   live: string;
   away: boolean;
   busy: boolean;
@@ -338,6 +353,8 @@ function Turn({
 }) {
   const said = turn.filter((m) => m.role === "human");
   const answers = turn.filter((m) => m.role === "claude");
+  const head = (said[0] ?? answers[0])?.id;
+  const idOf = (m: TalkMessage) => (latest && m.id === head ? LATEST : undefined);
   const did = turn.flatMap((m) => m.did);
   const decisions = turn.flatMap((m) => m.decisions);
   const working = said.some((m) => m.state === "working");
@@ -345,7 +362,7 @@ function Turn({
   return (
     <>
       {said.map((m) => (
-        <Message key={m.id} from="あなた" at={fromSeconds(m.created_at)}>
+        <Message key={m.id} id={idOf(m)} from="あなた" at={fromSeconds(m.created_at)}>
           <p className={styles.draftText} data-gone={m.state === "withdrawn" || undefined}>
             {m.text}
           </p>
@@ -372,7 +389,7 @@ function Turn({
         </Message>
       ))}
       {answers.map((m) => (
-        <Message key={m.id} from="SAYORI" at={fromSeconds(m.created_at)}>
+        <Message key={m.id} id={idOf(m)} from="SAYORI" at={fromSeconds(m.created_at)}>
           <Prose label="返事" breaks>
             {m.text}
           </Prose>

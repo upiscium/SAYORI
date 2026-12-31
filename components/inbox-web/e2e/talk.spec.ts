@@ -48,6 +48,40 @@ test("書いた文は Ctrl+Enter で送る。書く欄は、切り替えの上�
   expect(posts).toEqual([expect.objectContaining({ text: "牛乳を買うって覚えといて", model: "opus" })]);
 });
 
+test("ほかの画面から戻っても、いちばん新しい回の先頭が見える", async ({ page }) => {
+  const lines = Array.from({ length: 60 }, (_, i) => `${i + 1} 行目`).join("\n\n");
+  const messages = Array.from({ length: 20 }, (_, i) => said(i + 1, `前の文 ${i + 1}`));
+  messages.push(said(21, "いちばん新しい文"), answered(22, 21, `返事の始まり\n\n${lines}\n\n返事の終わり`));
+  await open(page, { ...empty, messages });
+  // ほかの画面では、本物と同じく、最後の 1 つ分だけが返る。
+  await page.route(/\/api\/talk\?limit=1$/, (route) =>
+    route.fulfill({ json: { ...empty, messages: messages.slice(-1), more: true } }),
+  );
+  const first = page.getByText("いちばん新しい文", { exact: true });
+  const shows = async () => {
+    await expect(first).toBeInViewport({ ratio: 1 });
+    await expect(page.getByText("返事の始まり", { exact: true })).toBeInViewport();
+    await expect(page.getByText("前の文 1", { exact: true })).not.toBeInViewport();
+    await expect(page.getByText("返事の終わり", { exact: true })).not.toBeInViewport();
+  };
+  await shows();
+  const tabs = page.getByRole("navigation", { name: "画面" });
+  for (let i = 0; i < 2; i++) {
+    await page.getByText("返事の終わり", { exact: true }).scrollIntoViewIfNeeded();
+    await expect(first).not.toBeInViewport();
+    const small = page.waitForResponse(/\/api\/talk\?limit=1$/);
+    await tabs.getByRole("link", { name: "受信箱" }).click();
+    await small;
+    await tabs.getByRole("link", { name: "話す" }).click();
+    await shows();
+  }
+
+  // 開いている間に増えた文は、今までどおり、いちばん下に見せる。
+  messages.push(said(23, "後から増えた文"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // すぐに読み直させる
+  await expect(page.getByText("後から増えた文", { exact: true })).toBeInViewport();
+});
+
 test("主なボタンは橙の枠で、下の縁だけ厚い。押しても高さが変わらず、周りの物を動かさない", async ({ page }) => {
   await open(page, empty);
   const send = page.getByRole("button", { name: "送る" });
