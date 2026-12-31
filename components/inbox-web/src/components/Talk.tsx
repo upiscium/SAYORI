@@ -313,8 +313,8 @@ function Limits({ limits }: { limits: TalkPage["limits"] }) {
           const left = limit && Math.max(0, Math.floor((1 - limit.used) * 100));
           return (
             <span key={name} className={styles.limit} data-state={limit?.state}>
-              {index === 0 && "残り "}
-              {name} <b>{left === null ? "不明" : limit?.state === "reset" ? "リセット済み" : `${left}%`}</b>
+              {index === 0 && limit?.state !== "reset" && "残り "}
+              {name} <b>{left === null ? "不明" : limit?.state === "reset" ? "リセット" : `${left}%`}</b>
               <span className={styles.meter}>
                 <i style={{ width: `${limit?.state === "reset" ? 100 : (left ?? 0)}%` }} />
               </span>

@@ -160,13 +160,16 @@ test("利用枠の残りを出す。押すと、いつの値かも出る。分�
   await expect(page.getByText(/^週は .+ に戻る（.+ 時点）$/)).toBeVisible();
 });
 
-test("古い利用枠は、時刻を付けて残す。戻る時刻を過ぎたら「リセット済み」", async ({ page }) => {
+test("古い利用枠は、時刻を付けて残す。戻る時刻を過ぎたら「リセット」", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const five = { used: 0.23, resets_at: now + 3000, seen_at: now - 5000, state: "old" };
   const week = { used: 0.413, resets_at: now - 60, seen_at: now - 90_000, state: "reset" };
   await open(page, { ...empty, limits: { five_hour: five, seven_day: week } });
   const limits = page.getByRole("button", { name: /利用枠/ });
-  await expect(limits).toHaveAccessibleName(/5 時間\s*77%\s*.+ 時点\s*週\s*リセット済み$/);
+  await expect(limits).toHaveAccessibleName(/5 時間\s*77%\s*.+ 時点\s*週\s*リセット$/);
+  // 折り返すと、数字や「リセット」が欄の左端から始まる。
+  const indents = () => limits.locator("b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect().left - b.parentElement!.getBoundingClientRect().left));
+  for (const indent of await indents()) expect(indent).toBeGreaterThan(10);
   await limits.click();
   await expect(page.getByText(/^5 時間は .+ に戻る、週は .+ に戻った（.+ 時点）$/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
