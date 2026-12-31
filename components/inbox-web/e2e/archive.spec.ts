@@ -21,7 +21,7 @@ test("項目を開いて片付けると、受信箱から消え、「片付け�
 
   await page.getByRole("button", { name: "片付ける", exact: true }).click();
   await expect(row(page, title)).toBeHidden();
-  expect((await fetchItem(page, id)).archived_at).not.toBeNull();
+  await expect.poll(async () => (await fetchItem(page, id)).archived_at).not.toBeNull();
 
   const lists = page.getByRole("group", { name: "一覧" });
   await lists.getByRole("button", { name: /^片付けた \d+$/ }).click();
