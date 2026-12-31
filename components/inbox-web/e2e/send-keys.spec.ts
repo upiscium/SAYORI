@@ -95,7 +95,7 @@ test("確かめの 1 段は、理由の欄の Ctrl+Enter では進まない", as
   await page.getByLabel("閉じる理由").fill("済んだ");
   await page.getByLabel("閉じる理由").press("Control+Enter");
   await expect(page.getByRole("button", { name: "出さずに閉じる" })).toBeVisible();
-  await page.getByRole("button", { name: "やめる" }).click();
+  await page.getByRole("button", { name: "そのままにする" }).click();
   await page.getByRole("button", { name: "差し戻す", exact: true }).click();
   await page.getByLabel("直してほしい点").fill("短く");
   await page.getByLabel("直してほしい点").press("Control+Enter");

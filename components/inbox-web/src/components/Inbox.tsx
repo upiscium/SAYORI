@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
   api,
+  failure,
   isArchivable,
   type BulkArchiveResult,
   type ItemList,
@@ -48,7 +49,8 @@ export function Inbox() {
   const list = (showArchived ? lists.archived : lists.inbox) ?? null;
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  // done：通った操作。行が動くのを見れば分かるので、目には見せず、読み上げにだけ知らせる。
+  const [message, setMessage] = useState<{ kind: "done" | "info" | "error"; text: string } | null>(null);
   // 選んで片付ける：選んでいる間だけ、各行にチェックが出る。
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -98,14 +100,16 @@ export function Inbox() {
     router.push(href(null, archived ? "archived" : "inbox"));
   };
 
-  /** 片付けの操作を 1 つ実行し、一覧を読み直す。 */
-  const act = async (run: () => Promise<string>) => {
+  /** 操作を 1 つ実行し、一覧を読み直す。`could` は、失敗した時の知らせに使う（`failure`）。 */
+  const act = async (run: () => Promise<{ text: string; kind?: "info" }>, could: string, look = "") => {
     setBusy(true);
     setMessage(null);
     try {
-      setMessage(await run());
+      setMessage({ kind: "done", ...(await run()) });
     } catch (error) {
-      if (!handleError(error)) setMessage("操作に失敗しました。もう一度試してください。");
+      if (!handleError(error)) {
+        setMessage({ kind: "error", text: failure(error, could) + look });
+      }
     } finally {
       setBusy(false);
       await load();
@@ -116,24 +120,22 @@ export function Inbox() {
     act(async () => {
       await api(`/items/${item.id}/archive`, { method: "POST" });
       if (item.id === selected) router.push(href(null));
-      return "片付けました。";
-    });
+      return { text: "片付けました。" };
+    }, `「${item.title}」を片付けられ`);
 
   const restoreOne = (item: ItemSummary) =>
     act(async () => {
       await api(`/items/${item.id}/archive`, { method: "DELETE" });
       if (item.id === selected) router.push(href(null));
-      return "受信箱に戻しました。";
-    });
+      return { text: "受信箱に戻しました。" };
+    }, `「${item.title}」を受信箱に戻せ`);
 
   const archiveRead = () =>
     act(async () => {
       const result = await api<BulkArchiveResult>("/items/archive-read", { method: "POST" });
       if (selected !== null && result.archived.includes(selected)) router.push(href(null));
-      return result.archived.length === 0
-        ? "片付けるものはありませんでした。"
-        : `${result.archived.length} 件を片付けました。`;
-    });
+      return { text: `${result.archived.length} 件を片付けました。` };
+    }, "まとめて片付けられ");
 
   const archivePicked = () =>
     act(async () => {
@@ -146,9 +148,9 @@ export function Inbox() {
       setPicking(false);
       setPicked(new Set());
       return skipped === 0
-        ? `${result.archived.length} 件を片付けました。`
-        : `${result.archived.length} 件を片付けました。${skipped} 件は、まだ片付けられない状態です。`;
-    });
+        ? { text: `${result.archived.length} 件を片付けました。` }
+        : { kind: "info", text: `${skipped} 件は、まだ片付けられない状態です。` };
+    }, "選んだ物を片付けられ");
 
   const togglePick = (id: number) =>
     setPicked((current) => {
@@ -195,8 +197,9 @@ export function Inbox() {
       setAskTo(""); // 次の用件が、作業にならないように戻す。
       setAskKey(newKey());
       router.push(href(made.id));
-      return "受け付けました。";
-    });
+      return { text: "受け付けました。" };
+      // 用件は、送り直すと 2 つになる。
+    }, "用件を送れ", "一覧に無いか確かめてください。");
 
   // 本人が文を書くのは「話す」だけ。「頼む」欄は、会話役が止まっている間だけ出す。
   const talk = useTalk(view === "talk" && selected === null);
@@ -206,7 +209,7 @@ export function Inbox() {
   const [onlyWork, setOnlyWork] = useState(false);
   const all = list?.items ?? [];
   const items = onlyWork ? all.filter((item) => item.kind.startsWith("worker_")) : all;
-  // 「既読をすべて」は、絞り込みに関係なく全部に効くので、全部を数える。
+  // 「済んだ物を片付ける」は、絞り込みに関係なく全部に効くので、全部を数える。
   const readCount = all.filter(
     (item) =>
       item.state === "read" ||
@@ -308,8 +311,8 @@ export function Inbox() {
   const notices = (
     <>
       {message && (
-        <p className={styles.info} role="status">
-          {message}
+        <p className={message.kind === "done" ? styles.hidden : styles[message.kind]} role={message.kind === "error" ? "alert" : "status"}>
+          {message.text}
         </p>
       )}
       {failed && (
@@ -378,7 +381,12 @@ export function Inbox() {
           <>
             {!showArchived && showAsk && (
               <SendForm className={styles.ask} ready={askReady} onSend={() => void ask()}>
-                <p className={styles.meta}>会話役が止まっています。</p>
+                {/* 読めないだけの時や、書きかけの文のために欄を残している時に、止まっているとは言わない。 */}
+                {isAway(talk) && (
+                  <p className={styles.meta}>
+                    {talk.failed ? "会話の様子を読めないので、ここから頼めます。" : "会話役が止まっています。"}
+                  </p>
+                )}
                 {projects.length > 0 && (
                   <>
                     <label htmlFor="ask-to" className={styles.label}>
@@ -487,8 +495,8 @@ export function Inbox() {
                     選ぶ
                   </button>
                   <ConfirmButton
-                    label="既読を片付ける"
-                    confirmLabel={`既読の ${readCount} 件を片付ける`}
+                    label="済んだ物を片付ける"
+                    confirmLabel={`読んだ知らせと終わった件、${readCount} 件を片付ける`}
                     tone="plain"
                     size="small"
                     disabled={busy || readCount === 0}

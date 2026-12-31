@@ -7,7 +7,7 @@ import styles from "@/components/inbox.module.css";
 
 const messages: Record<number, string> = {
   401: "合言葉が違います。",
-  429: "失敗が続いたため、しばらく受け付けません。15 分ほど待ってからもう一度試してください。",
+  429: "失敗が続いたため、15 分ほど受け付けません。",
   503: "ログインの設定が済んでいません。",
 };
 
@@ -26,7 +26,7 @@ export default function Login() {
       router.replace("/");
     } catch (caught) {
       const status = caught instanceof ApiError ? caught.status : 0;
-      setError(messages[status] ?? "ログインできませんでした。もう一度試してください。");
+      setError(messages[status] ?? "ログインできませんでした。");
       setBusy(false);
     }
   };

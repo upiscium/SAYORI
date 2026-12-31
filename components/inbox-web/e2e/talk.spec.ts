@@ -48,6 +48,27 @@ test("書いた文は Ctrl+Enter で送る。書く欄は、切り替えの上�
   expect(posts).toEqual([expect.objectContaining({ text: "牛乳を買うって覚えといて", model: "opus" })]);
 });
 
+test("主なボタンは橙の枠で、下の縁だけ厚い。押しても高さが変わらず、周りの物を動かさない", async ({ page }) => {
+  await open(page, empty);
+  const send = page.getByRole("button", { name: "送る" });
+  const model = page.getByLabel("モデル");
+  await expect(send).toHaveCSS("border-bottom-width", "1px"); // 押せない間は、厚くしない
+  const before = [await send.boundingBox(), await model.boundingBox()];
+  await field(page).fill("牛乳を買う");
+  await expect(send).toHaveCSS("border-bottom-width", "4px");
+  await expect(send).toHaveCSS("color", "rgb(240, 135, 36)");
+  await expect(send).toHaveCSS("background-color", "rgb(11, 6, 7)");
+  expect([await send.boundingBox(), await model.boundingBox()]).toEqual(before);
+  expect(before[0]!.height).toBeGreaterThanOrEqual(44);
+  await send.hover();
+  await page.mouse.down();
+  await expect(send).toHaveCSS("border-bottom-width", "1px");
+  expect([await send.boundingBox(), await model.boundingBox()]).toEqual(before);
+  await page.mouse.move(0, 0); // 外で離せば、送らない
+  await page.mouse.up();
+  await expect(field(page)).toHaveValue("牛乳を買う");
+});
+
 test("したことが返事の下に出て、そこから取り消せる", async ({ page, request }) => {
   const text = uniqueTitle("話すから止める");
   const task = await worker(request, "POST", "/tasks", { text, project: "SAYORI" });
@@ -59,6 +80,41 @@ test("したことが返事の下に出て、そこから取り消せる", async
   expect((await fetchItem(page, task.id)).state).not.toBe("closed"); // 1 回目では、まだ止めない
   await list.getByRole("button", { name: "作業を止める" }).click();
   await expect.poll(async () => (await fetchItem(page, task.id)).state).toBe("closed");
+});
+
+test("「取り消す」は、文の長さに関わらず、文の次の行に出る。確認が開いても、はみ出さない", async ({ page }) => {
+  const long = "定例の予定を、来週の水曜の午後に移して、終わりの時刻も 30 分だけ遅らせて、場所も書き直す";
+  const did = [1, 2].map((id) => ({
+    id: 9000 + id, kind: "worker_task", state: "running", title: id === 1 ? "短い作業" : long, what: [], undo: `/api/worker/tasks/${9000 + id}/cancel`,
+  }));
+  const decisions = [{ id: 1, text: "夜は送らない", dropped: false }, { id: 2, text: long, dropped: false }];
+  await open(page, { ...empty, messages: [said(1, "直して", { did, decisions }), answered(2, 1, "始めました。")] });
+  const rows = page.getByRole("list", { name: "したこと" }).getByRole("listitem");
+  await expect(rows).toHaveCount(4);
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    for (const row of await rows.all()) {
+      const text = (await row.getByRole("paragraph").boundingBox())!;
+      const undo = (await row.getByRole("button", { name: "取り消す" }).boundingBox())!;
+      expect(undo.y).toBeGreaterThanOrEqual(text.y + text.height - 1);
+      expect(Math.abs(undo.x - text.x)).toBeLessThan(2);
+      expect(undo.height).toBeGreaterThanOrEqual(44);
+    }
+    const first = rows.first();
+    // 左の帯は 1 件ずつに付く。件の間は 1 行分空き、そこで帯が切れる。
+    const above = (await first.boundingBox())!;
+    const gap = (await rows.nth(1).boundingBox())!.y - (above.y + above.height);
+    expect(gap).toBeGreaterThanOrEqual(24);
+    expect(gap).toBeLessThanOrEqual(32);
+    await first.getByRole("button", { name: "取り消す" }).click();
+    const row = (await first.boundingBox())!;
+    const asking = (await first.getByRole("group").boundingBox())!;
+    expect(asking.x).toBeGreaterThanOrEqual(row.x);
+    expect(asking.x + asking.width).toBeLessThanOrEqual(row.x + row.width + 1);
+    expect(asking.y + asking.height).toBeLessThanOrEqual(row.y + row.height + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await first.getByRole("button", { name: "そのままにする" }).click();
+  }
 });
 
 test("利用枠の残りを出す。押すと、いつの値かも出る。分からなければ「不明」", async ({ page }) => {

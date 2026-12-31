@@ -610,10 +610,28 @@ div.row {
   overflow-wrap: anywhere;
 }
 
-.prose :is(h1, h2, h3, h4, h5, h6) {
+.prose :is(h3, h4, h5, h6) {
   margin: 1.2em 0 0.4em;
   font-size: 1.05rem;
   line-height: 1.5;
+}
+
+.prose :is(h3, h4) {
+  font-size: 1.15rem;
+}
+
+/* 知らせの本文（朝のまとめなど）の区画。中の件の題と、強さを変える。 */
+.detail > .prose > :is(h3, h4) {
+  margin-top: 1.6em;
+  padding-top: 0.8em;
+  border-top: 1px solid var(--line);
+  font-size: 1.25rem;
+}
+
+.detail > .prose > :is(h3, h4):first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .prose :is(p, ul, ol, blockquote, pre, table) {
@@ -776,8 +794,8 @@ div.row {
   margin-top: 8px;
 }
 
-/* 主な操作は、明るい塗りに黒い字（赤と橙は、異常と「あなたの番」の色なので使わない）。
-   止める・閉じる操作は枠だけにし、押した後に橙の箱で確かめる。 */
+/* 主な操作は、橙の字と枠に、厚い下の縁。「あなたの番」の札は橙の塗りなので、塗りと枠で見分ける。
+   ほかの操作と、止める・閉じる操作は、暗い枠だけで下の縁を厚くしない。 */
 .button {
   min-height: 44px;
   padding: 8px 18px;
@@ -795,9 +813,24 @@ div.row {
 }
 
 .button[data-tone="primary"] {
-  border-color: var(--text);
-  background: var(--text);
-  color: #000;
+  /* 高さは、ほかのボタンと同じ。下の縁が厚い分だけ、下の余白を減らす。 */
+  padding-bottom: 5px;
+  border-color: var(--action-text);
+  border-bottom-width: var(--action-edge);
+  background: var(--action-bg);
+  color: var(--action-text);
+}
+
+@media (hover: hover) {
+  .button[data-tone="primary"]:hover:not(:disabled) {
+    background: var(--action-hover);
+  }
+}
+
+/* 縁が薄くなった分を上の余白に足す。ボタンの高さが変わらないので、周りの物は動かない。 */
+.button[data-tone="primary"]:active:not(:disabled) {
+  padding-top: 11px;
+  border-bottom-width: 1px;
 }
 
 .button[data-size="small"] {
@@ -805,9 +838,27 @@ div.row {
   font-size: 0.9rem;
 }
 
+.button[data-size="small"][data-tone="primary"] {
+  padding-bottom: 1px;
+}
+
+.button[data-size="small"][data-tone="primary"]:active:not(:disabled) {
+  padding-top: 7px;
+}
+
 .button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* 押せない間は、下の縁を薄くして、押せる形に見せない。高さは変えない。 */
+.button[data-tone="primary"]:disabled {
+  padding-bottom: 8px;
+  border-bottom-width: 1px;
+}
+
+.button[data-size="small"][data-tone="primary"]:disabled {
+  padding-bottom: 4px;
 }
 
 .confirm {
@@ -816,8 +867,13 @@ div.row {
   flex-basis: 100%;
   gap: 8px;
   padding: 12px;
-  border: 2px solid var(--warn);
+  border: 2px solid var(--control);
   background: var(--sky);
+}
+
+/* 止める・閉じる・却下の確かめ。中に橙のボタンが無いので、箱を橙にして気づかせる。 */
+.confirm[data-tone="danger"] {
+  border-color: var(--warn);
 }
 
 .confirmField {
@@ -1276,9 +1332,17 @@ div.row {
   flex-basis: 100%;
 }
 
-/* したこと：返事のすぐ下に、細い線で続ける。 */
+/* したこと：返事のすぐ下に続ける。左の帯は 1 件ずつに付け、件と件の間で切る。 */
 .did {
   margin-top: -14px;
+}
+
+.did + .did {
+  margin-top: 0;
+}
+
+.did li,
+.cut {
   padding-left: 12px;
   border-left: 3px solid var(--control);
 }
@@ -1289,21 +1353,43 @@ div.row {
   list-style: none;
 }
 
+/* 上に「何を・今の状態」、下の行に「取り消す」。文の長さで、ボタンの場所を変えない。 */
 .did li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  min-height: 44px;
+  position: relative;
   font-size: 0.9rem;
 }
 
-.did li > :first-child {
-  min-width: 0;
+/* 件と件の間は、本文の 1 行分を空ける。線はその真ん中に引き、上下の帯とつなげない。 */
+.did li + li {
+  margin-top: 1.75rem;
+}
+
+.did li + li::before {
+  content: "";
+  position: absolute;
+  inset: -0.875rem 0 auto 12px;
+  border-top: 1px solid var(--line);
+}
+
+.did li > p {
+  margin: 0;
+  line-height: 1.7;
   overflow-wrap: anywhere;
 }
 
-.did li[data-gone="true"] > span:first-child,
+.didText {
+  padding-right: 4px;
+}
+
+.did li > p > .badge {
+  white-space: nowrap;
+}
+
+.didUndo {
+  display: flex;
+}
+
+.did li[data-gone="true"] .didText,
 .draftText[data-gone="true"] {
   color: var(--muted);
   text-decoration: line-through;

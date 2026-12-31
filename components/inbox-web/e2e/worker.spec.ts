@@ -36,7 +36,7 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
   });
 
   await openItem(page, first);
-  await expect(page.getByText("聞いています", { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText("答え待ち", { exact: true }).filter({ visible: true }).first()).toBeVisible();
   const button = page.getByRole("button", { name: "答える", exact: true });
   await expect(button).toBeDisabled();
   await expect(page.getByText("| a | b |")).toBeVisible();
@@ -98,7 +98,7 @@ test("操作の全文を見て、許可か却下を選べる", async ({ page, re
 
   await page.getByRole("button", { name: "許可する", exact: true }).click();
   expect((await fetchItem(page, id)).state).toBe("awaiting_go"); // 確かめの 1 段を挟む
-  await page.getByRole("button", { name: "やめる" }).click();
+  await page.getByRole("button", { name: "そのままにする" }).click();
 
   await page.getByRole("button", { name: "却下する", exact: true }).click();
   await page.getByLabel(/理由/).fill("まだ出さない");
@@ -142,7 +142,7 @@ test("答えが入った後の読み直しに失敗しても、失敗とは見�
   await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
   await expect(page.getByText("許可しました。").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
-  await expect(page.getByText("操作に失敗しました")).toBeHidden();
+  await expect(page.getByText(/を送れ(ませんでした|たか分かりません)/)).toBeHidden();
 });
 
 test("作業が失敗すると、残った質問は閉じ、片付けられる", async ({ page, request }) => {
@@ -165,7 +165,7 @@ test("操作の中身が届いていなければ、許可できない", async ({
     await route.fulfill({ response, json: item });
   });
   await page.goto(`/?item=${id}`);
-  await expect(page.getByText("操作の中身を読めません")).toBeVisible();
+  await expect(page.getByText("操作の中身を読めないので")).toBeVisible();
   await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeDisabled();
 });
 
@@ -284,7 +284,7 @@ test("頼む先を選んで、画面から作業を頼める", async ({ page, re
 
   await page.getByRole("button", { name: "作業を取り消す" }).click();
   await page.getByRole("button", { name: "始まる前に取り消す" }).click();
-  await expect(page.getByText("取り消しました。").first()).toBeVisible();
+  await expect(page.getByText("取り消した", { exact: true }).filter({ visible: true }).first()).toBeVisible();
   expect((await fetchItem(page, id)).state).toBe("closed");
 
   // 次の用件が作業にならないよう、頼む先は戻っている。
@@ -308,7 +308,7 @@ test("作業の様子が分かり、答えた後に次の質問へ移れる", as
   const other = await task(request, uniqueTitle("別の作業"));
   await ask(request, other, "Bash", { command: "b" });
   await page.goto(`/?item=${t}`);
-  await expect(badge("答えを待っている")).toBeVisible();
+  await expect(badge("答え待ち")).toBeVisible();
   await page.goto(`/?item=${first}`);
   await expect(page.getByText(text).filter({ visible: true }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: /次の質問/ })).toBeHidden();
@@ -376,9 +376,9 @@ test("「作業」で、本人の番・途中のもの・終わったものに�
   const group = (name: string) => page.getByRole("region", { name, exact: true });
   const line = (name: string, title: string) =>
     group(name).getByRole("listitem").filter({ hasText: title });
-  await expect(line("途中", running)).toContainText("答えを待っている");
+  await expect(line("途中", running)).toContainText("答え待ち");
   await expect(line("終わった", ended)).toContainText("済んだ");
-  await expect(line("あなたの番", question)).toContainText("聞いています");
+  await expect(line("あなたの番", question)).toContainText("答え待ち");
   await expect(page.getByText(notice)).toHaveCount(0);
 
   // 質問から作業へ移っても、戻る先は「作業」のまま。
@@ -399,7 +399,7 @@ test("動いている作業を、画面から止められる", async ({ page, re
   await page.goto(`/?view=work&item=${t}`);
   await page.getByRole("button", { name: "作業を取り消す" }).click();
   await page.getByRole("button", { name: "途中で止める", exact: true }).click();
-  await expect(page.getByText("取り消しました。").first()).toBeVisible();
+  await expect(page.getByText("取り消した", { exact: true }).filter({ visible: true }).first()).toBeVisible();
   expect((await fetchItem(page, t)).state).toBe("closed");
   // 「作業」には、文を書く欄を出さない。
   await page.goto("/?view=work");
@@ -427,7 +427,7 @@ test("作業のページで、頼んだことから結果までを 1 つのや�
   });
   await page.goto(`/?view=work&item=${t}`);
   const talk = page.getByRole("list", { name: "やりとり" });
-  await page.getByRole("link", { name: "答えを待っている質問へ" }).click();
+  await page.getByRole("link", { name: "答え待ちの質問へ" }).click();
   await expect(talk.getByRole("group", { name: question })).toBeInViewport();
   await talk.getByLabel("端末").check();
   await talk.getByRole("button", { name: "答える" }).click();
@@ -480,5 +480,5 @@ test("作業のページで答えた後の読み直しに失敗しても、失�
   await page.getByRole("button", { name: "この内容で 1 回だけ許可する" }).click();
   await expect(page.getByText("許可しました。").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
-  await expect(page.getByText("操作に失敗しました")).toBeHidden();
+  await expect(page.getByText(/を送れ(ませんでした|たか分かりません)/)).toBeHidden();
 });

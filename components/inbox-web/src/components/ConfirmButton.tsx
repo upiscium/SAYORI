@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import styles from "./inbox.module.css";
 
 interface Props {
   label: string;
   confirmLabel: string;
+  /** danger は、止める・閉じる・却下など、後から戻せない操作。確定のボタンを、主なボタンの形にしない。 */
   tone: "primary" | "plain" | "danger";
   size?: "small";
   disabled?: boolean;
@@ -16,7 +17,12 @@ interface Props {
   onConfirm: () => void;
 }
 
-/** 押し間違いを防ぐため、2 回目の押下で確定する。 */
+/**
+ * 押し間違いを防ぐため、2 回目の押下で確定する。
+ *
+ * 確定しない側を「やめる」と書くと、「作業を止める」「依頼をやめる」と並んだ時に、どちらが中止か分からない。
+ * キーボードで押した時は、確定しない側に移る。続けて Enter を押しても、確定しない。
+ */
 export function ConfirmButton({
   label,
   confirmLabel,
@@ -28,9 +34,27 @@ export function ConfirmButton({
   onConfirm,
 }: Props) {
   const [asking, setAsking] = useState(false);
+  const first = useRef<HTMLButtonElement>(null);
+  const group = useRef<HTMLSpanElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const kept = useRef(false);
+  useEffect(() => {
+    if (asking) {
+      // 書く欄に移っていれば、そのままにする。
+      if (!group.current?.contains(document.activeElement)) keep.current?.focus();
+    } else if (kept.current) {
+      kept.current = false;
+      first.current?.focus();
+    }
+  }, [asking]);
+  const leave = () => {
+    kept.current = true;
+    setAsking(false);
+  };
   if (!asking) {
     return (
       <button
+        ref={first}
         type="button"
         className={styles.button}
         data-tone={tone}
@@ -43,12 +67,22 @@ export function ConfirmButton({
     );
   }
   return (
-    <span className={styles.confirm} role="group" aria-label={`${label}の確認`}>
+    <span
+      ref={group}
+      className={styles.confirm}
+      data-tone={tone}
+      role="group"
+      aria-label={`${label}の確認`}
+      onKeyDown={(event) => {
+        // 変換の取り消しの Esc では、閉じない。
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) leave();
+      }}
+    >
       {extra}
       <button
         type="button"
         className={styles.button}
-        data-tone="primary"
+        data-tone={tone === "danger" ? "danger" : "primary"}
         data-size={size}
         disabled={disabled || confirmDisabled}
         onClick={() => {
@@ -59,13 +93,14 @@ export function ConfirmButton({
         {confirmLabel}
       </button>
       <button
+        ref={keep}
         type="button"
         className={styles.button}
         data-tone="plain"
         data-size={size}
-        onClick={() => setAsking(false)}
+        onClick={leave}
       >
-        やめる
+        そのままにする
       </button>
     </span>
   );

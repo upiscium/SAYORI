@@ -27,7 +27,8 @@ test("一覧に件数と項目が出て、知らせは開くと既読になる",
   // 本文の中の見出しは、項目の題（h2）より下の階層で出る。
   await expect(page.getByRole("heading", { level: 4, name: "要対応" })).toBeVisible();
   await expect(page.getByRole("region", { name: "本文" }).getByText("日程の返事")).toBeVisible();
-  await expect(page.getByRole("region", { name: "記録" }).getByText("本人：読んだ")).toBeVisible();
+  await page.getByText("記録", { exact: true }).click();
+  await expect(page.getByText("本人：読んだ")).toBeVisible();
 
   expect((await fetchItem(page, id)).state).toBe("read");
 });
@@ -42,7 +43,7 @@ test("下書きを直接直して保存すると、版が進む", async ({ page,
   await page.getByRole("button", { name: "保存する" }).click();
 
   await expect(page.getByText("下書きを保存しました。")).toBeVisible();
-  await expect(page.getByRole("heading", { name: /第 2 版・本人が直した/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /第 2 版（本人が直した）/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "下書き" }).getByText("直した文面です。")).toBeVisible();
 });
 
@@ -64,7 +65,7 @@ test("差し戻すと直し待ちになり、取り消せる。届いた版が�
 
   await deliverRevision(request, id, 1, "短い文面です。");
   // 待っている間は画面が自分で読み直すので、開いたままで新しい版が出る。
-  await expect(page.getByRole("heading", { name: /第 2 版・SAYORI が書いた/ })).toBeVisible({
+  await expect(page.getByRole("heading", { name: /第 2 版$/ })).toBeVisible({
     timeout: 20_000,
   });
 
@@ -88,13 +89,13 @@ test("下書きは、改行をそのまま見せ、記号を書式として解�
   expect(text).toBe("田中さん\n\n# 見出しではない\n1 行目\n2 行目");
 });
 
-test("GO は確かめの 1 段を挟み、やめると何も起きない", async ({ page, request }) => {
+test("GO は確かめの 1 段を挟み、そのままにすると何も起きない", async ({ page, request }) => {
   const title = uniqueTitle("GO を出す下書き");
   const { id } = await seedApproval(request, title, "この内容で送ります。");
   await openItem(page, title);
 
   await page.getByRole("button", { name: "GO", exact: true }).click();
-  await page.getByRole("button", { name: "やめる" }).click();
+  await page.getByRole("button", { name: "そのままにする" }).click();
   expect((await fetchItem(page, id)).state).toBe("awaiting_go");
 
   await page.getByRole("button", { name: "GO", exact: true }).click();
@@ -111,7 +112,7 @@ test("出せなかったときは、もう一度 GO を出せることを伝え�
   const title = uniqueTitle("返信の下書き");
   const { id } = await seedApproval(request, title, "本文です。");
   await openItem(page, title);
-  const failed = page.getByText("出せませんでした。下の記録を確かめて、もう一度 GO を出せます。");
+  const failed = page.getByText("第 1 版を出せませんでした（理由：届け先に繋がりません）。");
   const go = async () => {
     await page.getByRole("button", { name: "GO", exact: true }).click();
     await page.getByRole("button", { name: "第 1 版で出す" }).click();
@@ -176,4 +177,22 @@ test("PC では一覧と項目が並ぶ", async ({ page, request }, testInfo) =>
   await openItem(page, title);
   await expect(page.getByRole("complementary", { name: "項目の一覧" })).toBeVisible();
   await expect(page.getByRole("button", { name: "← 一覧へ" })).toBeHidden();
+});
+
+test("操作の返事が届かない時は、できなかったと言い切らず、今の状態を見せる", async ({ page, request }) => {
+  const title = uniqueTitle("返事だけが失われる下書き");
+  await seedApproval(request, title, "本文です。");
+  await openItem(page, title);
+  // 受け付けた後に、返事だけが届かなかったことにする。
+  await page.route("**/api/items/*/go", async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await page.getByRole("button", { name: "GO", exact: true }).click();
+  // 続けて Enter を押しても出さないよう、確定しない側に移っている。
+  await expect(page.getByRole("button", { name: "そのままにする" })).toBeFocused();
+  await page.getByRole("button", { name: "第 1 版で出す" }).click();
+  await expect(page.getByText("GO を出せたか分かりません。")).toBeVisible();
+  await expect(page.getByText("GO 済み・処理待ち").filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "GO", exact: true })).toBeHidden();
 });

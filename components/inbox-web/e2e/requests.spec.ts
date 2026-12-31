@@ -53,7 +53,8 @@ test("消す用件は GO 待ちで止まり、GO で進む。閉じると何も�
   const plan = [{ kind: "calendar_delete", target: "ev1", summary: "12/25（金）10:00〜11:00『定例会議』を消す", before: { event: {} } }];
   await deliverResult(request, first, "requested", "needs_go", "GO を出すと消します。", plan);
   await page.reload();
-  await expect(page.getByText("12/25（金）10:00〜11:00『定例会議』を消す（GO 待ち）")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "GO を出すと行うこと" })).toBeVisible();
+  await expect(page.getByText("12/25（金）10:00〜11:00『定例会議』を消す", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "片付ける", exact: true })).toBeHidden();
   await page.getByRole("button", { name: "GO", exact: true }).click();
   await page.getByRole("button", { name: "この内容で実行する" }).click();

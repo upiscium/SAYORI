@@ -15,7 +15,7 @@ type Answer = NonNullable<NonNullable<Item["worker"]>["answer"]>;
 interface Props {
   item: Item;
   busy: boolean;
-  act: (run: () => Promise<Item>, done: string) => Promise<boolean>;
+  act: (run: () => Promise<Item>, done: string, could: string) => Promise<boolean>;
 }
 
 /** 答えを送り、項目を読み直す。先に別の場所で答えていたら、食い違い（409）として扱う。 */
@@ -108,7 +108,7 @@ export function AskCard({ ask, onChanged }: { ask: AskSummary; onChanged: () => 
       <AskOfTask ask={ask} busy={busy} act={act} />
       {error && (
         <li className={styles.error} role="alert">
-          答えられませんでした。先に別の所で答えていないか、開いて確かめてください。
+          答えを送れたか分かりません。
         </li>
       )}
     </>
@@ -154,7 +154,7 @@ function AskOfTask({
     return (
       <Message id={`ask-${ask.id}`} from="作業役" at={ask.created_at} open={isOpen(ask)}>
         <a href={itemHref(ask.id)}>{ask.title}</a>（{stateLabel[ask.state]}）
-        {failed && <p className={styles.error}>中身を読み込めませんでした。開いて確かめてください。</p>}
+        {failed && <p className={styles.error}>中身を読み込めませんでした。</p>}
       </Message>
     );
   }
@@ -163,7 +163,7 @@ function AskOfTask({
       item={item}
       busy={busy}
       href={itemHref(ask.id)}
-      act={(run, done) =>
+      act={(run, done, could) =>
         act(async () => {
           const next = await run();
           setItem(next);
@@ -173,7 +173,7 @@ function AskOfTask({
           } catch {
             return task; // 答えは入っている。読み直しだけの失敗を、操作の失敗と見せない。
           }
-        }, done)
+        }, done, could)
       }
     />
   );
@@ -229,7 +229,7 @@ function FollowUp({ item, busy, act }: Props) {
       });
       made = id;
       return item;
-    }, "受け付けました。");
+    }, "受け付けました。", "続きを頼め");
     // 送っている間に別の項目へ移っていたら、引き戻さない。
     if (ok && here.current) router.push(itemHref(made));
   };
@@ -303,7 +303,7 @@ function Task({ item, busy, act }: Props) {
         )}
         {/* やりとりが長くても、いま要る所へすぐ行けるようにする。 */}
         {openAsk ? (
-          <a href={`#ask-${openAsk.id}`}>答えを待っている質問へ</a>
+          <a href={`#ask-${openAsk.id}`}>答え待ちの質問へ</a>
         ) : (
           result && entries.length > 0 && <a href="#result">結果へ</a>
         )}
@@ -331,7 +331,6 @@ function Task({ item, busy, act }: Props) {
       {item.state === "requested" && (
         <p className={styles.waiting}>1〜2 分で始まります。</p>
       )}
-      {item.state === "closed" && <p className={styles.waiting}>取り消しました。</p>}
       {/* 準備中・作業中・答えを待っていることは、上の状態に出ている。ここには、時刻だけを足す。 */}
       {item.state === "running" && item.worker?.progress !== "preparing" && item.worker?.active_at && (
         <p className={styles.waiting}>最後に動いたのは {formatShort(item.worker.active_at)}</p>
@@ -355,7 +354,7 @@ function Task({ item, busy, act }: Props) {
               act(async () => {
                 await api(`/worker/tasks/${item.id}/cancel`, { method: "POST" });
                 return api<Item>(`/items/${item.id}`);
-              }, "取り消しました。")
+              }, "取り消しました。", "作業を取り消せ")
             }
           />
         </div>
@@ -405,7 +404,7 @@ function Questions({ item, busy, act, href }: Props & InTask) {
   const ready = !busy && questions.every((_, index) => answerOf(index) !== "");
   const reply = () => {
     const answers = Object.fromEntries(questions.map((q, index) => [q.question, answerOf(index)]));
-    void act(() => send(item, { answers }), "答えを送りました。");
+    void act(() => send(item, { answers }), "答えを送りました。", "答えを送れ");
   };
   const choose = (index: number, label: string, many: boolean) =>
     setPicked((before) => {
@@ -498,7 +497,7 @@ function Operation({ item, busy, act, href }: Props & InTask) {
           <>
             <h3 className={styles.sectionTitle}>{heading}</h3>
             {full ?? (
-              <p className={styles.error}>操作の中身を読めません。中身が見えるまで、許可はできません。</p>
+              <p className={styles.error}>操作の中身を読めないので、許可できません。</p>
             )}
           </>
         )}
@@ -509,7 +508,7 @@ function Operation({ item, busy, act, href }: Props & InTask) {
               confirmLabel={repeats ? "この作業の確認に許可する" : "この内容で 1 回だけ許可する"}
               tone="primary"
               disabled={busy || !item.worker?.shown}
-              onConfirm={() => act(() => send(item, { allow: true }), "許可しました。")}
+              onConfirm={() => act(() => send(item, { allow: true }), "許可しました。", "許可を送れ")}
             />
             <ConfirmButton
               label="却下する"
@@ -534,6 +533,7 @@ function Operation({ item, busy, act, href }: Props & InTask) {
                 act(
                   () => send(item, { allow: false, ...(reason.trim() && { reason: reason.trim() }) }),
                   "却下しました。",
+                  "却下を送れ",
                 )
               }
             />

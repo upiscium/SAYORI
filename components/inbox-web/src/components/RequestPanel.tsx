@@ -12,7 +12,7 @@ import styles from "./inbox.module.css";
 interface Props {
   item: Item;
   busy: boolean;
-  act: (run: () => Promise<Item>, done: string) => Promise<boolean>;
+  act: (run: () => Promise<Item>, done: string, could: string) => Promise<boolean>;
 }
 
 const WAITING: Partial<Record<Item["state"], string>> = {
@@ -29,6 +29,7 @@ export function RequestPanel({ item, busy, act }: Props) {
   const [text, setText] = useState("");
   const actions = item.actions ?? [];
   const pending = actions.filter((action) => action.state === "pending");
+  const planned = actions.length > 0 && pending.length === actions.length;
   const done = actions.filter((action) => action.state === "done");
   const canFollow =
     item.archived_at === null &&
@@ -41,6 +42,7 @@ export function RequestPanel({ item, busy, act }: Props) {
     const ok = await act(
       () => api<Item>(`/items/${item.id}/followups`, { method: "POST", json: { text: text.trim() } }),
       "送りました。",
+      "続きを送れ",
     );
     if (ok) setText("");
   };
@@ -69,13 +71,14 @@ export function RequestPanel({ item, busy, act }: Props) {
 
       {actions.length > 0 && (
         <>
-          <h3 className={styles.sectionTitle}>行ったこと</h3>
+          {/* GO を待つ間は、まだ何もしていない。行ったことに見せない。 */}
+          <h3 className={styles.sectionTitle}>{planned ? "GO を出すと行うこと" : "行ったこと"}</h3>
           <ul className={styles.events}>
             {actions.map((action) => (
               <li key={action.seq} className={styles.event}>
                 <p className={styles.eventBody}>
                   {action.summary}
-                  {action.state === "pending" && "（GO 待ち）"}
+                  {action.state === "pending" && !planned && "（GO 待ち）"}
                   {action.state === "undone" && "（取り消した）"}
                   {action.state === "cancelled" && "（やめた）"}
                 </p>
@@ -100,6 +103,7 @@ export function RequestPanel({ item, busy, act }: Props) {
                     json: { base_version: Math.max(...pending.map((action) => action.seq)) },
                   }),
                 "GO を出しました。",
+                "GO を出せ",
               )
             }
           />
@@ -112,6 +116,7 @@ export function RequestPanel({ item, busy, act }: Props) {
               act(
                 () => api<Item>(`/items/${item.id}/close`, { method: "POST", json: { reason: null } }),
                 "閉じました。",
+                "閉じられ",
               )
             }
           />
@@ -130,6 +135,7 @@ export function RequestPanel({ item, busy, act }: Props) {
               act(
                 () => api<Item>(`/items/${item.id}/undo`, { method: "POST" }),
                 "取り消しを頼みました。",
+                "取り消しを頼め",
               )
             }
           />
