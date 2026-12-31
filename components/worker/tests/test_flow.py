@@ -999,6 +999,32 @@ def test_a_follow_up_takes_what_a_failed_task_left(config, inbox, launched, monk
     assert (config.worktree(second) / "b.txt").read_text() == "half\n"
 
 
+def test_what_a_failed_task_left_is_shown_though_the_next_adds_nothing(
+    config, inbox, launched, monkeypatch
+):
+    def broken(config, inbox, task):
+        (config.worktree(task["id"]) / "b.txt").write_text("whole\n")
+        return session.Outcome("failed", "commit の前に止まった")
+
+    def nothing(config, inbox, task):
+        return session.Outcome("done", "もう直っていた")
+
+    def stopped(config, inbox, task):
+        return session.Outcome("failed", "API のエラー")
+
+    fake_session(monkeypatch, broken, stopped, nothing, nothing)
+    first, _ = cli.dispatch(config, inbox, "P", "x")
+    cli.run(config, inbox, first)
+    follow(config, inbox, first)  # one that stops in between does not hide it
+    second, ended = follow(config, inbox, first)
+    text = inbox.tasks[second]["summary"]
+    assert (
+        ended == "done" and f"作業 {first} の変更も含みます" in text and "commit しました" in text
+    )
+    third, ended = follow(config, inbox, second)  # seen once: not again
+    assert ended == "done" and "commit しました" not in inbox.tasks[third]["summary"]
+
+
 def test_a_follow_up_that_changes_nothing_makes_no_commit(config, inbox, launched, monkeypatch):
     def nothing(config, inbox, task):
         return session.Outcome("done", "理由は…")
@@ -1011,6 +1037,7 @@ def test_a_follow_up_that_changes_nothing_makes_no_commit(config, inbox, launche
     config = replace(config, projects={"P": project})
     second, ended = follow(config, inbox, first)
     assert ended == "done" and "commit しました" not in inbox.tasks[second]["summary"]
+    assert inbox.tasks[second]["summary"].endswith("GitHub に出すこともしていません。")
     third, ended = follow(config, inbox, second)  # and the change is not lost for the next one
     assert ended == "done" and workspace.carried(config, third) == second
     assert (config.worktree(third) / "a.txt").read_text() == "b\n"

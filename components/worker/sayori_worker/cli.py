@@ -142,6 +142,12 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                         "（前の Draft PR があれば、merge するのはどちらか一方だけです）。"
                     )
                     out = session.Outcome(out.kind, f"{note}\n\n{out.text}")
+                if stat is None and out.kind == "done" and before:
+                    # Or a "done" reads as if the change of the task before went out with it.
+                    note = (
+                        "この作業で変えた所は無いため、commit も GitHub に出すこともしていません。"
+                    )
+                    out = session.Outcome(out.kind, f"{out.text}\n\n---\n{note}")
                 if stat is not None:
                     why = "確認が残っているため、GitHub には出しません。"
                     if kind == "done":
