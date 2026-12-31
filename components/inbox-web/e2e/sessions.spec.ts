@@ -35,7 +35,7 @@ test("返事を待っているセッションが「セッション」に出て�
   const tabs = page.getByRole("navigation", { name: "画面" });
   const sessionsTab = tabs.getByRole("link", { name: /^セッション/ });
   await expect(sessionsTab).toHaveAccessibleName(/待っているもの \d+ 件/);
-  await page.getByRole("link", { name: /^返事を待っているセッション \d+ 件/ }).click();
+  await page.getByRole("link", { name: /^返事待ちのセッション \d+/ }).click();
   await expect(page).toHaveURL(/view=sessions/);
   await expect(sessionsTab).toHaveAttribute("aria-current", "page");
 
@@ -44,10 +44,8 @@ test("返事を待っているセッションが「セッション」に出て�
   const hosts = page.getByRole("region", { name: "ホストの報告" });
   const link = yours.getByRole("link", { name: asks });
   await expect(link).toHaveAttribute("href", "https://claude.ai/code/session_01Ab");
-  await expect(link).toContainText("質問に答えるのを待っています");
-  await expect(yours.getByRole("listitem").filter({ hasText: works })).toContainText(
-    "許可を待っています",
-  );
+  await expect(link).toContainText("質問待ち");
+  await expect(yours.getByRole("listitem").filter({ hasText: works })).toContainText("許可待ち");
   await expect(hosts.getByRole("listitem").filter({ hasText: host })).toContainText("に報告");
 
   // 1 つに答え、もう 1 つは仕事を終えた。
@@ -56,7 +54,7 @@ test("返事を待っているセッションが「セッション」に出て�
     { ...second, status: "idle" },
   ]);
   await page.reload();
-  await expect(ended.getByRole("listitem").filter({ hasText: works })).toContainText("終わりました");
+  await expect(ended.getByRole("listitem").filter({ hasText: works })).toContainText("終わった");
   await expect(page.getByText(asks)).toHaveCount(0);
 
   // ホストが一覧を読めないときは、そう出て、「無い」とは言い切らない。
@@ -67,13 +65,13 @@ test("返事を待っているセッションが「セッション」に出て�
   );
   await expect(page.getByText("ありません。", { exact: true })).toHaveCount(0);
 
-  // 受信箱に戻ると、項目を開ける。アーカイブ済みからも「セッション」に移れる。
+  // 受信箱に戻ると、項目を開ける。「片付けた」からも「セッション」に移れる。
   await tabs.getByRole("link", { name: /^受信箱/ }).click();
-  await expect(page.getByRole("link", { name: /報告が途切れているホスト \d+ 台/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /報告が途切れたホスト \d+/ })).toBeVisible();
   await row(page, notice).click();
   await expect(page.getByRole("heading", { level: 2, name: notice })).toBeVisible();
   await page.goto("/?view=archived");
-  await expect(page.getByText(/^アーカイブ済み \d+ 件/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^片付けた \d+$/ })).toBeVisible();
   await sessionsTab.click();
   await expect(yours).toBeVisible();
 });

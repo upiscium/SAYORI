@@ -12,7 +12,7 @@ import {
   newKey,
   TASK_MAX,
 } from "@/lib/api";
-import { kindLabel, originOf, stateLabelOf } from "@/lib/labels";
+import { kindLabel, lookOf, originOf, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import { SendForm, SendText } from "./SendForm";
@@ -37,7 +37,7 @@ export function Inbox() {
   const router = useRouter();
   const params = useSearchParams();
   const selected = Number(params.get("item")) || null;
-  // 項目の一覧は 2 つ：受信箱（アーカイブしていないもの）と、アーカイブ済み。
+  // 項目の一覧は 2 つ：受信箱と、片付けたもの。
   const given = params.get("view");
   // 何も付いていなければ「話す」。項目だけを指すリンク（スマホの通知）は、受信箱の項目として開く。
   const view: View = VIEWS.includes(given) ? (given as View) : selected === null ? "talk" : "inbox";
@@ -116,7 +116,7 @@ export function Inbox() {
     act(async () => {
       await api(`/items/${item.id}/archive`, { method: "POST" });
       if (item.id === selected) router.push(href(null));
-      return "アーカイブしました。";
+      return "片付けました。";
     });
 
   const restoreOne = (item: ItemSummary) =>
@@ -132,7 +132,7 @@ export function Inbox() {
       if (selected !== null && result.archived.includes(selected)) router.push(href(null));
       return result.archived.length === 0
         ? "片付けるものはありませんでした。"
-        : `${result.archived.length} 件をアーカイブしました。`;
+        : `${result.archived.length} 件を片付けました。`;
     });
 
   const archivePicked = () =>
@@ -146,8 +146,8 @@ export function Inbox() {
       setPicking(false);
       setPicked(new Set());
       return skipped === 0
-        ? `${result.archived.length} 件をアーカイブしました。`
-        : `${result.archived.length} 件をアーカイブしました。${skipped} 件は、まだ片付けられない状態です。`;
+        ? `${result.archived.length} 件を片付けました。`
+        : `${result.archived.length} 件を片付けました。${skipped} 件は、まだ片付けられない状態です。`;
     });
 
   const togglePick = (id: number) =>
@@ -220,13 +220,11 @@ export function Inbox() {
   const counts = [
     ["GO 待ち", list?.awaiting_go_count ?? 0] as const,
     ["未読", list?.unread_count ?? 0] as const,
-    ["聞いています", asking] as const,
-  ]
-    .filter(([, count]) => count > 0)
-    .map(([name, count]) => `${name} ${count} 件`)
-    .join("・");
+    ["質問", asking] as const,
+  ].filter(([, count]) => count > 0);
 
-  // アーカイブ済みを見ている間は、受信箱の数を読んでいないので、数を出さない。
+  const shelved = (list ?? lists.inbox ?? lists.archived)?.archived_count;
+  // 片付けたものを見ている間は、受信箱の数を読んでいないので、数を出さない。
   const inboxCount = showArchived ? 0 : (list?.awaiting_go_count ?? 0) + asking;
   // 作業役を使っていなければ、「作業」は出さない。
   const showWork =
@@ -271,12 +269,13 @@ export function Inbox() {
         className={styles.row}
         aria-current={item.id === selected ? "true" : undefined}
         data-attention={needsYou(item) || item.state === "unread"}
+        data-look={lookOf(item)}
         onClick={() => router.push(href(item.id))}
       >
         <span className={styles.rowTitle}>{item.title}</span>
         <span className={styles.rowMeta}>
-          <span className={styles.badge} data-state={item.state}>
-            {item.kind === "notice" ? kindLabel.notice : stateLabelOf(item)}
+          <span className={styles.badge} data-look={lookOf(item)}>
+            {item.kind === "notice" && item.state !== "unread" ? kindLabel.notice : stateLabelOf(item)}
           </span>
           {originOf(item)}
         </span>
@@ -296,7 +295,7 @@ export function Inbox() {
         <button
           type="button"
           className={styles.rowAction}
-          aria-label={`アーカイブ：${item.title}`}
+          aria-label={`片付ける：${item.title}`}
           disabled={busy}
           onClick={() => archiveOne(item)}
         >
@@ -346,9 +345,12 @@ export function Inbox() {
           <p className={styles.counts} aria-live="polite">
             {list === null
               ? "読み込み中"
-              : showArchived
-                ? `アーカイブ済み ${list.archived_count} 件`
-                : view === "inbox" && counts}
+              : view === "inbox" &&
+                counts.map(([name, count]) => (
+                  <span key={name}>
+                    {name} <b>{count}</b>
+                  </span>
+                ))}
           </p>
         </header>
 
@@ -361,8 +363,7 @@ export function Inbox() {
             {/* PC の左の列。スマホでは出さない（質問は、会話の中に出る）。 */}
             {notices}
             <h2 className={styles.sessionsTitle} data-attention={mine.length > 0}>
-              あなたの番
-              {list !== null && <span>{mine.length}</span>}
+              あなたの番 {list !== null && <span>{mine.length}</span>}
             </h2>
             <ul className={styles.list}>{mine.map((item) => row(item, false))}</ul>
           </div>
@@ -433,6 +434,14 @@ export function Inbox() {
             )}
 
             <div className={styles.toolbar}>
+              <span className={styles.seg} role="group" aria-label="一覧">
+                <button type="button" aria-pressed={!showArchived} onClick={() => showArchived && switchView(false)}>
+                  受信箱
+                </button>
+                <button type="button" aria-pressed={showArchived} onClick={() => showArchived || switchView(true)}>
+                  片付けた{shelved !== undefined && <> <b>{shelved}</b></>}
+                </button>
+              </span>
               {!picking && (
                 <label className={styles.toggle}>
                   <input
@@ -443,11 +452,7 @@ export function Inbox() {
                   作業だけ
                 </label>
               )}
-              {showArchived ? (
-                <button type="button" className={styles.linkButton} onClick={() => switchView(false)}>
-                  ← 受信箱へ
-                </button>
-              ) : picking ? (
+              {showArchived ? null : picking ? (
                 <>
                   <button
                     type="button"
@@ -457,7 +462,7 @@ export function Inbox() {
                     disabled={busy || picked.size === 0}
                     onClick={archivePicked}
                   >
-                    選んだ {picked.size} 件をアーカイブ
+                    選んだ {picked.size} 件を片付ける
                   </button>
                   <button
                     type="button"
@@ -467,30 +472,28 @@ export function Inbox() {
                       setPicked(new Set());
                     }}
                   >
-                    選ぶのをやめる
+                    やめる
                   </button>
                 </>
               ) : (
                 <>
                   <button
                     type="button"
-                    className={styles.linkButton}
+                    className={styles.button}
+                    data-size="small"
                     disabled={items.length === 0}
                     onClick={() => setPicking(true)}
                   >
-                    選んで片付ける
+                    選ぶ
                   </button>
                   <ConfirmButton
-                    label="既読をすべてアーカイブ"
-                    confirmLabel={`既読の ${readCount} 件をアーカイブする`}
+                    label="既読を片付ける"
+                    confirmLabel={`既読の ${readCount} 件を片付ける`}
                     tone="plain"
                     size="small"
                     disabled={busy || readCount === 0}
                     onConfirm={archiveRead}
                   />
-                  <button type="button" className={styles.linkButton} onClick={() => switchView(true)}>
-                    アーカイブ済み{list ? `（${list.archived_count}）` : ""}
-                  </button>
                 </>
               )}
             </div>
@@ -501,7 +504,7 @@ export function Inbox() {
                 {onlyWork
                   ? "作業はありません。"
                   : showArchived
-                    ? "アーカイブした項目はありません。"
+                    ? "片付けた項目はありません。"
                     : "項目はありません。"}
               </p>
             )}

@@ -21,7 +21,7 @@ test("一覧に件数と項目が出て、知らせは開くと既読になる",
   const { id } = await seedNotice(request, title, "## 要対応\n\n- 日程の返事\n\n## 知っておくこと\n\n- CI が通った");
 
   await page.goto(INBOX);
-  await expect(page.getByText(/^(GO 待ち \d+ 件・)?未読 \d+ 件/)).toBeVisible();
+  await expect(page.getByText(/^未読 \d+$/)).toBeVisible();
   await openItem(page, title);
 
   // 本文の中の見出しは、項目の題（h2）より下の階層で出る。

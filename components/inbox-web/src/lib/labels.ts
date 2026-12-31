@@ -58,6 +58,35 @@ export function stateLabelOf(item: {
   return stateLabel[item.state];
 }
 
+/** 札の見た目。you：本人の番。run：動いている。bad：異常。wait：順番や時刻を待っている。 */
+export type Look = "you" | "run" | "bad" | "wait";
+
+const stateLook: Partial<Record<State, Look>> = {
+  awaiting_go: "you",
+  needs_answer: "you",
+  running: "run",
+  send_failed: "bad",
+  failed: "bad",
+  revising: "wait",
+  go_given: "wait",
+  requested: "wait",
+  undo_requested: "wait",
+  waiting: "wait",
+  answered: "wait",
+};
+
+/** 状態の札の見た目。未読や済んだものなど、待つことも異常も無いものは、札にせず文字だけにする。 */
+export function lookOf(item: {
+  state: State;
+  check_late?: boolean;
+  progress?: Progress | null;
+}): Look | undefined {
+  // 作業の質問に答えていない間は、作業のほうも、本人が答えるまで進まない。
+  if (item.check_late || item.progress === "answer") return "you";
+  if (item.progress === "check") return "wait";
+  return stateLook[item.state];
+}
+
 export const checkLabel: Record<WorkerCheck["state"], string> = {
   scheduled: "予約",
   resumed: "作業役に渡した",
@@ -94,7 +123,7 @@ const eventLabel: Record<EventType, string> = {
   send_failed: "出せなかった",
   comment: "メモ",
   notified: "通知を送った",
-  archived: "アーカイブした",
+  archived: "片付けた",
   unarchived: "受信箱に戻した",
   asked: "頼んだ",
   answered: "結果",

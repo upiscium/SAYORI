@@ -34,10 +34,9 @@ export function Work({
   const yours = yourTurn(items);
   const tasks = items.filter((item) => item.kind === "worker_task" && !yours.includes(item));
   const group = (title: string, found: ItemSummary[], attention = false) => (
-    <section className={styles.sessions} aria-label={title}>
+    <section aria-label={title}>
       <h2 className={styles.sessionsTitle} data-attention={attention && found.length > 0}>
-        {title}
-        <span>{found.length}</span>
+        {title} <span>{found.length}</span>
       </h2>
       {found.length > 0 && <ul className={styles.list}>{found.map(row)}</ul>}
     </section>

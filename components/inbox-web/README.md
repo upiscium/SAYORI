@@ -4,7 +4,7 @@
 
 - ブラウザはこの画面だけに繋ぐ。`/api/*` は同一オリジンのまま `inbox-api` に中継する。
 - 中継先は build のときの環境変数 `INBOX_API_URL`（既定 `http://inbox-api:8400`）で決まる。
-- 文字は端末の書体を使い、外部から書体を取得しない。
+- 文字は端末の書体を使い、外部から書体を取得しない。見た目の決まりは [`docs/screens/DESIGN.md`](../../docs/screens/DESIGN.md) 7 節。
 
 ```sh
 nix develop --command just web-lint    # 検査

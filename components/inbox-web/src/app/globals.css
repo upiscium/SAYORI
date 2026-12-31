@@ -1,26 +1,30 @@
-/* 配色は TSUMGI の管理画面に合わせた、暗い画面だけ。文字の読みやすさを優先し、飾りは見出しだけにする。
-   押せる所は橙、あなたを待っているものは黄、失敗と消す操作は薄い赤、今いる場所の線は赤。
-   赤（--here）は文字には使わない（背景との明るさの比が 4.3 で、小さい文字には足りない）。 */
+/* 自作サービス共通の見た目（TSUMGI の管理画面で決めたもの）。暗い画面だけで、色はここに書いた分だけを使う。
+   橙は見出しと「あなたの番」、緑は動いている物と量の目盛り。赤は選択中と異常の塗りだけに使い、文字の色にはしない。
+   大きな赤い板と縞は異常だけ。長い文を読む所はゴシックで行間を広く取り、後ろに星を出さない。 */
 :root {
   color-scheme: dark;
-  --bg: #04050c;
-  --surface: #12131f;
-  --text: #ece9f2;
-  --text-muted: #a09eb4;
-  --border: #2b2a3d;
-  --accent: #ff9a1f;
-  --accent-text: #0a0a10;
-  --attention: #ffe45c;
-  --attention-bg: #2e2006;
-  --danger: #ff4d5e;
-  --here: #e0203c;
-  --focus: #b6ff2a;
-  --radius: 0;
+  --red: #af0d0d; /* 上の字は白 */
+  --warn: #f08724; /* 上の字は黒 */
+  --control: #9a5a1e; /* カードとボタンの枠 */
+  --line: #3d240f; /* 区切り線 */
+  --run: #5ee39b; /* 上の字は黒 */
+  --rundim: #17402a;
+  --struct: #3a0809; /* カードの見出しの帯。上の字は白 */
+  --sky: #060405; /* 地 */
+  --panel: #0b0607; /* カードの面 */
+  --hover: #1c0a0a;
+  --track: #2a1212; /* 目盛りの空き */
+  --text: #f4e8dc;
+  --muted: #aaa198;
   --space: 16px;
   --measure: 42rem;
-  --font: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
-  --font-heading: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Noto Serif CJK JP", "MS PMincho", serif;
+  --font: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+  /* それぞれ先頭の書体は、ファイルを置くまでは端末に無いので、次の書体で出る。 */
+  --mincho: "Shippori Mincho B1", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Noto Serif CJK JP", serif;
+  --digits: "Barlow Condensed", "Arial Narrow", "Noto Sans JP", "Hiragino Sans", sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* 異常の縞 */
+  --stripes: repeating-linear-gradient(-45deg, var(--red) 0 12px, #000 12px 24px);
 }
 
 * {
@@ -28,34 +32,64 @@
 }
 
 html {
+  background: var(--sky);
   -webkit-text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
-  background: var(--bg);
+  /* 星を、中身の後ろ・地の前に置く。 */
+  isolation: isolate;
   color: var(--text);
   font-family: var(--font);
   font-size: 16px;
   line-height: 1.75;
 }
 
-h1,
-h2 {
-  font-family: var(--font-heading);
+/* 星空。大きさと間隔の違う点を重ね、同じ並びが目立たないようにする。 */
+body::before,
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
 }
 
-h1 {
-  padding-left: 10px;
-  border-left: 4px solid var(--here);
-  text-shadow: 0 0 14px rgb(224 32 60 / 55%);
+body::before {
+  background:
+    radial-gradient(1.4px 1.4px at 22% 31%, #fff 60%, transparent) 0 0 / 173px 211px,
+    radial-gradient(1px 1px at 71% 12%, #cfcfe6 60%, transparent) 0 0 / 127px 157px,
+    radial-gradient(1px 1px at 38% 78%, #9c9cc4 60%, transparent) 0 0 / 89px 113px,
+    radial-gradient(1.8px 1.8px at 83% 64%, #fff 55%, transparent) 0 0 / 311px 277px;
+}
+
+body::after {
+  background:
+    radial-gradient(2.4px 2.4px at 30% 22%, var(--text) 45%, transparent) 0 0 / 397px 353px,
+    radial-gradient(2px 2px at 68% 71%, var(--text) 45%, transparent) 0 0 / 461px 409px;
+  animation: twinkle 5s ease-in-out infinite alternate;
+}
+
+@keyframes twinkle {
+  from {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::after {
+    animation: none;
+  }
 }
 
 a {
-  color: var(--accent);
+  color: var(--text);
+  text-decoration-color: var(--control);
+  text-underline-offset: 4px;
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 3px solid var(--text);
   outline-offset: 2px;
 }

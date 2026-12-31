@@ -61,10 +61,13 @@ test("したことが返事の下に出て、そこから取り消せる", async
   await expect.poll(async () => (await fetchItem(page, task.id)).state).toBe("closed");
 });
 
-test("利用枠の残りを、いつの値かと一緒に出す。分からなければ「不明」", async ({ page }) => {
+test("利用枠の残りを出す。押すと、いつの値かも出る。分からなければ「不明」", async ({ page }) => {
   const week = { used: 0.413, resets_at: now + 90_000, seen_at: now };
   await open(page, { ...empty, limits: { five_hour: null, seven_day: week } });
-  await expect(page.getByText(/5 時間：不明・週：残り 58%（.+ に戻る）.+ 時点/)).toBeVisible();
+  const limits = page.getByRole("button", { name: /利用枠/ });
+  await expect(limits).toHaveAccessibleName(/5 時間\s*不明\s*週\s*58%/);
+  await limits.click();
+  await expect(page.getByText(/^週は .+ に戻る（.+ 時点）$/)).toBeVisible();
 });
 
 test("会話役が止まると、「受信箱」に「頼む」欄が出る。戻ると消える", async ({ page }) => {

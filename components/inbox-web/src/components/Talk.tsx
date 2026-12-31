@@ -6,12 +6,11 @@ import {
   ApiError,
   api,
   newKey,
-  type Limit,
   type TalkDid,
   type TalkMessage,
   type TalkPage,
 } from "@/lib/api";
-import { formatNear, fromSeconds, stateLabelOf } from "@/lib/labels";
+import { formatNear, fromSeconds, lookOf, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
 import { SendForm, SendText } from "./SendForm";
@@ -280,19 +279,44 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
   );
 }
 
-/** Claude の利用枠の残り。いつの値かを必ず付け、分からないものは「不明」と出す。 */
+/** Claude の利用枠の残り。押すと、いつ戻るかと、いつの値かが出る。分からないものは「不明」と出す。 */
 function Limits({ limits }: { limits: TalkPage["limits"] }) {
-  const { five_hour, seven_day } = limits;
-  const seen = [five_hour, seven_day].filter((l) => l !== null).map((l) => l.seen_at);
-  const left = (limit: Limit | null) =>
-    limit === null
-      ? "不明"
-      : `残り ${Math.max(0, Math.floor((1 - limit.used) * 100))}%（${formatNear(limit.resets_at)} に戻る）`;
+  const [open, setOpen] = useState(false);
+  const both = [
+    ["5 時間", limits.five_hour],
+    ["週", limits.seven_day],
+  ] as const;
+  const known = both.flatMap(([name, limit]) => (limit === null ? [] : [{ name, ...limit }]));
   return (
-    <span>
-      利用枠 5 時間：{left(five_hour)}・週：{left(seven_day)}
-      {seen.length > 0 && `　${formatNear(Math.min(...seen))} 時点`}
-    </span>
+    <>
+      <button
+        type="button"
+        className={styles.limits}
+        aria-expanded={open}
+        disabled={known.length === 0}
+        onClick={() => setOpen(!open)}
+      >
+        <span className={styles.hidden}>Claude の利用枠、</span>
+        {both.map(([name, limit], index) => {
+          const left = limit && Math.max(0, Math.floor((1 - limit.used) * 100));
+          return (
+            <span key={name} className={styles.limit}>
+              {index === 0 && "残り "}
+              {name} <b>{left === null ? "不明" : `${left}%`}</b>
+              <span className={styles.meter}>
+                <i style={{ width: `${left ?? 0}%` }} />
+              </span>
+            </span>
+          );
+        })}
+      </button>
+      {open && known.length > 0 && (
+        <span className={styles.limitsNote}>
+          {known.map(({ name, resets_at }) => `${name}は ${formatNear(resets_at)} に戻る`).join("、")}
+          （{formatNear(Math.min(...known.map((l) => l.seen_at)))} 時点）
+        </span>
+      )}
+    </>
   );
 }
 
@@ -439,7 +463,7 @@ function Did({
       <span>
         <a href={href}>{did.what.join("、") || did.title}</a>
       </span>
-      <span className={styles.badge} data-state={did.state}>
+      <span className={styles.badge} data-look={lookOf(did)}>
         {did.kind === "worker_task" && did.state === "closed"
           ? "取り消した"
           : stateLabelOf({ ...did, source: "sayori" })}
