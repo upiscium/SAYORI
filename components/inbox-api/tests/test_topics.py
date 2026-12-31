@@ -52,7 +52,7 @@ def names(client):
 
 
 def test_a_note_goes_on_from_the_one_before(client, turn, clock):
-    assert told(client) == {"open": [], "more": 0}
+    assert told(client) == {"open": [], "more": 0, "names": []}
     with turn("釣りの記録を付ける道具を作りたい") as t:
         first = t.write("釣りの記録", "作ると決めた", "本人が項目を決める")
         assert (first["written"], first["new"], first["others"]) == (True, True, [])

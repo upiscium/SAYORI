@@ -53,6 +53,13 @@ def test_a_new_session_is_told_the_names_and_what_comes_next(role, monkeypatch):
     assert "項目を決めた" not in told  # that is read when it is needed
 
 
+def test_a_new_session_is_told_all_the_other_names():
+    given = {"open": [NOTE], "more": 1, "names": ["旅行", "釣りの記録", "雑\n## 談"]}
+    told = topics.handover(given)
+    assert told.endswith("\n- ほかの話題（名前だけ）：旅行、雑 ## 談") and told.count("釣り") == 1
+    assert "旅行" in topics.handover({"open": [], "more": 0, "names": ["旅行"]})
+
+
 def test_an_inbox_of_the_version_before_has_no_topics():
     assert talk.handover({"recent": [], "open": [], "decisions": []}) == ""
     assert topics.handover({"open": [], "more": 0}) == ""
@@ -76,18 +83,10 @@ def test_the_list(role):  # noqa: F811
     assert asked == [()] and "- 釣りの記録 " in text and "- 旅行（終わった） " in text
 
 
-@pytest.mark.parametrize(
-    ("more", "below"),
-    [
-        ({}, "はい"),
-        ({"changed": True}, "はい\n\n（話題：釣りの記録）"),
-        ({"new": True, "changed": True, "others": []}, "はい\n\n（新しい話題：釣りの記録）"),
-    ],
-)
-def test_the_owner_sees_when_the_topic_changed(role, more, below):  # noqa: F811
-    asked, (text,), answer = use(role, WROTE | more, WRITE | {"seen": 7})
+def test_what_was_written_is_not_told_in_the_answer(role):  # noqa: F811
+    asked, (text,), answer = use(role, WROTE | {"changed": True}, WRITE | {"seen": 7})
     assert asked == [("釣りの記録", "a", "b", 7)]
-    assert "書きました（seen 8）" in text and answer == below
+    assert "書きました（seen 8）" in text and answer == "はい"
 
 
 def test_a_new_topic_shows_the_others_that_may_be_the_same(role):  # noqa: F811
@@ -114,7 +113,7 @@ def test_what_was_taken_back_in_the_same_turn_is_not_shown(role, monkeypatch):  
 @pytest.mark.parametrize(
     ("error", "says"),
     [
-        (Missing("404"), "話題はありません"),
+        (Missing("404"), "覚え書きはありません"),
         (Refused("422"), "書いていません"),
         (InboxError("down"), "分かりません"),
     ],
@@ -138,7 +137,7 @@ def test_a_note_can_be_written_anew_when_something_was_added(role):  # noqa: F81
         then=[("topic", WRITE | {"now": "場所と魚", "seen": 8}), "場所と魚ですね"],
     )
     assert [a[1:] for a in notes.asked] == [("a", "b", 7), ("場所と魚", "b", 8)]
-    assert role.talk.record[-1]["text"] == "場所と魚ですね\n\n（話題：釣りの記録）"
+    assert role.talk.record[-1]["text"] == "場所と魚ですね"
 
 
 def test_a_note_cannot_look_like_what_the_owner_decided():

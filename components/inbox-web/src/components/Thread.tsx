@@ -18,6 +18,7 @@ export function Message({
   at,
   href,
   open = false,
+  topic,
   children,
 }: {
   id?: string;
@@ -27,12 +28,14 @@ export function Message({
   href?: string;
   /** 本人が答えるまで進まないもの。 */
   open?: boolean;
+  /** 返事の話題の札。 */
+  topic?: ReactNode;
   children: ReactNode;
 }) {
   const time = at && <time dateTime={at}>{formatShort(at)}</time>;
   return (
-    <li id={id} className={styles.message} data-mine={from === "あなた"} data-open={open}>
-      <p className={styles.messageHead}>
+    <li id={id} tabIndex={id ? -1 : undefined} className={styles.message} data-mine={from === "あなた"} data-open={open}>
+      <div className={styles.messageHead} data-topic={Boolean(topic) || undefined}>
         {from}
         {at && (
           <>
@@ -46,7 +49,8 @@ export function Message({
             )}
           </>
         )}
-      </p>
+        {topic}
+      </div>
       <div className={styles.messageBody}>{children}</div>
     </li>
   );

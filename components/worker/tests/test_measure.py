@@ -63,3 +63,32 @@ def test_an_answer_that_says_it_was_not_done(answer, holds):
     (row,) = rows(("done", 0.1))
     line = next(ln for ln in measure_talk.LINES if ln.no_tasks)
     assert measure_talk.judge(line, row | {"answer": answer})["holds"] is holds
+
+
+def topics(*names):
+    """What each sentence got: names, or None for a reply without a mark."""
+    return [
+        {"state": "done", "topics": [(n, "model" if n else "carried") for n in got]}
+        for got in names
+    ]
+
+
+RIGHT = (["ブログ"], ["配線"], ["ブログ"], ["配線", "ブログ"], ["買い物"], ["配線"], ["ブログ"])
+
+
+@pytest.mark.parametrize(
+    ("n", "got", "right"),
+    [
+        (0, ["ブログ"], True),
+        (3, ["ブログ", "配線"], False),
+        (3, ["配線"], False),
+        (3, ["配線", "ブログ", "配線"], False),
+        (5, ["机"], False),
+        (6, [None], False),
+        (6, [], False),
+        (4, ["ブログ"], False),  # two topics have one name
+    ],
+)
+def test_whether_the_topics_are_right(n, got, right):
+    rows = topics(*RIGHT[:n], got, *RIGHT[n + 1 :])
+    assert all(ok for _, ok in measure_talk.judge_topics(rows)) is right

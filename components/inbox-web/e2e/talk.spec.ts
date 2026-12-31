@@ -116,6 +116,54 @@ test("したことが返事の下に出て、そこから取り消せる", async
   await expect.poll(async () => (await fetchItem(page, task.id)).state).toBe("closed");
 });
 
+test("話題ごとに返事が分かれ、離れた返事には元の文が付く。話題は押して直せる", async ({ page }) => {
+  const reply = (id: number, topic: string, answers: number[], text: string, more = {}) => ({
+    ...answered(id, 1, text), topic, answers, new: false, ...more,
+  });
+  const decided = { decisions: [{ id: 5, text: "目次を付ける", dropped: false }] };
+  const messages = [
+    said(1, "ブログに目次を付けて", decided),
+    said(2, "机の配線は？", { turn: 1 }),
+    reply(3, "ブログ", [1], "付けます", { new: true }),
+    reply(4, "ブログ", [2], "裏までです"),
+  ];
+  await open(page, { ...empty, messages });
+  await page.route("**/api/talk/topics", (route) => route.fulfill({ json: ["ブログ", "机の配線"] }));
+  const fixes: unknown[] = [];
+  await page.route("**/api/talk/messages/4/topic", (route) => {
+    fixes.push(route.request().postDataJSON());
+    messages[3] = { ...messages[3], topic: "机の配線" } as (typeof messages)[number];
+    return route.fulfill({ json: { topic: "机の配線" } });
+  });
+  const items = page.getByRole("list", { name: "やりとり" }).locator("> li");
+  await expect(items).toHaveCount(5);
+  await expect(items.nth(2).getByRole("button", { name: "元の文：ブログに目次を付けて" })).toBeVisible();
+  await expect(items.nth(2).getByText("新しい話題")).toBeVisible();
+  await expect(items.nth(3).getByText("決めたこと：目次を付ける")).toBeVisible();
+  await expect(items.nth(4).getByRole("button", { name: "元の文：机の配線は？" })).toBeVisible();
+
+  const label = items.nth(4).getByRole("button", { name: /^話題：/ });
+  expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await label.click();
+  const menu = page.getByRole("dialog", { name: "話題を直す" });
+  await expect(menu.getByLabel("新しい話題の名前")).not.toBeFocused(); // スマホのキーボードを出さない
+  await expect(menu.getByRole("button", { name: "ブログ", exact: true })).toHaveCount(0); // 今の話題は出さない
+  await menu.getByRole("button", { name: "机の配線", exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(label).toBeFocused();
+  await expect(label).toHaveAccessibleName(/^話題：机の配線/);
+  expect(fixes).toEqual([{ name: "机の配線" }]);
+
+  await label.click();
+  const name = menu.getByLabel("新しい話題の名前");
+  await name.fill("配線");
+  await name.press("Enter");
+  expect(fixes).toHaveLength(1);
+  await name.press("Control+Enter");
+  await expect(menu).toHaveCount(0);
+  expect(fixes[1]).toEqual({ name: "配線" });
+});
+
 test("「取り消す」は、文の長さに関わらず、文の次の行に出る。確認が開いても、はみ出さない", async ({ page }) => {
   const long = "定例の予定を、来週の水曜の午後に移して、終わりの時刻も 30 分だけ遅らせて、場所も書き直す";
   const did = [1, 2].map((id) => ({

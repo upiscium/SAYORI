@@ -33,4 +33,5 @@ select = ["E", "F", "I", "B", "UP"]
 "sayori_worker/talk.py" = ["E501"]  # 会話役に渡す文
 "sayori_worker/midturn.py" = ["E501"]  # 会話役に渡す文
 "sayori_worker/topics.py" = ["E501"]  # 会話役に渡す文
+"sayori_worker/replies.py" = ["E501"]  # 会話役に渡す文
 "measure_talk.py" = ["E501"]  # 話しかける文と、結果の表

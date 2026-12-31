@@ -12,6 +12,7 @@ import threading
 from contextlib import closing
 from typing import Any
 
+from . import filed
 from .db import transaction
 from .queries import _connect
 from .service import Conflict, Invalid, NotFound
@@ -21,7 +22,7 @@ HERE_SECONDS = 60  # the talk role is heard every few seconds, also while it ans
 # What waited this long is not done by itself: the owner may have asked for it elsewhere since.
 STALE_SECONDS = 10 * 60
 MAX_STARTS = 10  # what one turn can start (the talk role keeps to it)
-RECENT = 6  # messages a new session gets word for word
+RECENT = 10  # messages a new session gets word for word
 DECISIONS = 20
 OPEN_ITEMS = 30
 FOUND = 10
@@ -129,6 +130,7 @@ def take(path: str, now: float) -> dict[str, Any] | None:
             if session is None
             else {k: session[k] for k in ("id", "sdk_id", "model", "context")}
             | {"idle_seconds": max(0.0, now - session["last_at"])},
+            "fixed": filed.fixed(conn, rows[0]["id"]),
         }
 
 
@@ -183,10 +185,10 @@ def finish(
     sdk_id: str,
     model: str,
     context: int,
-    text: str,
+    replies: list[dict[str, Any]],
     read: int | None = None,
 ) -> int:
-    """The turn is answered. Returns the id of the answer.
+    """The turn is answered, with one reply for each topic. Returns the id of the last one.
 
     `read`: the last message Claude was given. What was added after it waits again.
     """
@@ -205,16 +207,21 @@ def finish(
             "UPDATE talk_messages SET state = 'done', session_id = ? WHERE state = 'working'",
             (session_id,),
         )
-        cur = conn.execute(
-            "INSERT INTO talk_messages (role, text, state, model, turn, session_id, created_at)"
-            " VALUES ('claude', ?, 'done', ?, ?, ?, ?)",
-            (text, model, working[0]["turn"], session_id, now),
-        )
+        ids = {m["id"] for m in working}
+        for reply in replies:
+            cur = conn.execute(
+                "INSERT INTO talk_messages (role, text, state, model, turn, session_id, created_at)"
+                " VALUES ('claude', ?, 'done', ?, ?, ?, ?)",
+                (reply["text"], model, working[0]["turn"], session_id, now),
+            )
+            assert cur.lastrowid is not None
+            if "topic" in reply:  # else the talk role is of the version before
+                answers = [i for i in reply["answers"] if i in ids]
+                filed.keep(conn, now, cur.lastrowid, reply["topic"], answers, reply["did"])
         conn.execute(
             "UPDATE talk_sessions SET sdk_id = ?, model = ?, context = ?, last_at = ? WHERE id = ?",
             (sdk_id, model, context, now, session_id),
         )
-        assert cur.lastrowid is not None
         return cur.lastrowid
 
 
@@ -229,6 +236,7 @@ def cut(path: str, now: float, text: str = "") -> int:
         conn.execute("UPDATE talk_messages SET state = 'cut' WHERE state = 'working'")
         if working:
             conn.execute("UPDATE talk_sessions SET ended_why = 'cut' WHERE ended_why IS NULL")
+            filed.untold(conn, working[0]["turn"])
             if text:
                 conn.execute(
                     "INSERT INTO talk_messages (role, text, state, turn, created_at)"
@@ -282,16 +290,16 @@ def _undo(conn: sqlite3.Connection, item: sqlite3.Row, done: bool) -> str | None
     return None
 
 
-def _did(conn: sqlite3.Connection, message_id: int) -> list[dict[str, Any]]:
-    """What the turn that began with this message started. The key of each item says so."""
+def _did(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
+    """What the turn started, by number. The key of each item says so."""
     numbers = range(1, MAX_STARTS + 1)
-    keys = [f"{kind}:talk-{message_id}-{n}" for n in numbers for kind in ("worker", "talk")]
+    keys = [f"{kind}:talk-{turn}-{n}" for n in numbers for kind in ("worker", "talk")]
     rows = conn.execute(
-        "SELECT id, kind, state, title, archived_at FROM items"
+        "SELECT id, kind, state, title, archived_at, dedupe_key FROM items"
         f" WHERE dedupe_key IN ({_marks(tuple(keys))}) ORDER BY id",  # noqa: S608
         keys,
     ).fetchall()
-    out = []
+    out = {}
     for item in rows:
         actions = conn.execute(
             "SELECT summary, state FROM request_actions WHERE item_id = ? ORDER BY seq",
@@ -300,8 +308,29 @@ def _did(conn: sqlite3.Connection, message_id: int) -> list[dict[str, Any]]:
         done = any(a["state"] == "done" for a in actions)
         what = [a["summary"] for a in actions]
         seen = {k: item[k] for k in ("id", "kind", "state", "title")}
-        out.append(seen | {"what": what, "undo": _undo(conn, item, done)})
+        number = int(item["dedupe_key"].rpartition("-")[2])
+        out[number] = seen | {"what": what, "undo": _undo(conn, item, done)}
     return out
+
+
+def _place(conn: sqlite3.Connection, messages: list[dict[str, Any]]) -> None:
+    """Put the topic to each reply, and what was started below the reply that tells of it. What no
+    reply tells of stands with the first message of the turn."""
+    turns = {m["turn"] for m in messages if m["turn"] is not None}
+    for turn in turns:
+        replies = conn.execute(
+            "SELECT id FROM talk_messages WHERE turn = ? AND role = 'claude'", (turn,)
+        ).fetchall()
+        known = filed.of(conn, [r["id"] for r in replies])
+        did = _did(conn, turn)
+        told = {n for one in known.values() for n in one["did"]}
+        for m in messages:
+            if m["id"] == turn:
+                m["did"] = [one for n, one in did.items() if n not in told]
+            elif m["id"] in known:
+                mine = known[m["id"]]
+                m |= {k: mine[k] for k in ("topic", "new", "answers")}
+                m["did"] = [one for n, one in did.items() if n in mine["did"]]
 
 
 def page(path: str, limit: int, before: int | None = None) -> dict[str, Any]:
@@ -314,9 +343,10 @@ def page(path: str, limit: int, before: int | None = None) -> dict[str, Any]:
             (before, before, limit + 1),
         ).fetchall()
         messages = [
-            dict(r) | {"decisions": [], "did": _did(conn, r["id"]) if r["turn"] == r["id"] else []}
+            dict(r) | {"decisions": [], "did": [], "topic": None, "new": False, "answers": []}
             for r in reversed(rows[:limit])
         ]
+        _place(conn, messages)
         if messages:
             by_id = {m["id"]: m for m in messages}
             for d in conn.execute(
@@ -356,10 +386,11 @@ def handover(path: str) -> dict[str, Any]:
     """What a new session is told, as it is stored. The talk role words it."""
     with closing(_connect(path)) as conn:
         recent = conn.execute(
-            "SELECT role, text, state FROM talk_messages WHERE state IN ('done', 'cut')"
+            "SELECT id, role, text, state FROM talk_messages WHERE state IN ('done', 'cut')"
             " ORDER BY id DESC LIMIT ?",
             (RECENT,),
         ).fetchall()
+        topic = filed.of(conn, [r["id"] for r in recent])
         # Titles only: what is in them is asked for when it is needed.
         states = (*OPEN_ASK_STATES, "requested", *ACTIVE_TASK_STATES)
         items = conn.execute(
@@ -369,7 +400,9 @@ def handover(path: str) -> dict[str, Any]:
             (*states, OPEN_ITEMS),
         ).fetchall()
         return {
-            "recent": [dict(r) for r in reversed(recent)],
+            "recent": [
+                dict(r) | {"topic": topic.get(r["id"], {}).get("topic")} for r in reversed(recent)
+            ],
             "open": [dict(r) for r in items],
             "decisions": decisions(path),
         }

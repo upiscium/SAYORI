@@ -40,8 +40,25 @@ test("話しかけると返事が出る。まだ読まれていない文は取�
   await expect(page.getByRole("button", { name: "取り下げる" })).toHaveCount(0);
   const session = await role("POST", "/sessions", { model: "sonnet", handover: "", why: "first" });
   const answer = uniqueTitle("おはようございます");
-  await role("POST", "/finish", { session_id: session.id, sdk_id: "e2e", model: "sonnet", context: 1, text: answer });
+  const topic = uniqueTitle("あいさつ");
+  const reply = { text: answer, topic, answers: [turn.messages.at(-1).id], did: [] };
+  await role("POST", "/finish", { session_id: session.id, sdk_id: "e2e", model: "sonnet", context: 1, replies: [reply] });
   await expect(page.getByText(answer, { exact: true })).toBeVisible();
+
+  // 話題を直すと、札だけが変わり、次の文と一緒に会話役に伝わる。
+  await page.getByRole("button", { name: `話題：${topic}` }).click();
+  const right = uniqueTitle("朝の話");
+  await page.getByLabel("新しい話題の名前").fill(right);
+  await page.getByRole("button", { name: "直す", exact: true }).click();
+  await expect(page.getByRole("button", { name: `話題：${right}` })).toBeVisible();
+  const next = uniqueTitle("次の話");
+  await field.fill(next);
+  await field.press("Control+Enter");
+  await expect(talk.getByText("未読")).toBeVisible();
+  expect((await role("POST", "/take")).turn.fixed).toEqual([
+    expect.objectContaining({ was: topic, now: right }),
+  ]);
+  await role("POST", "/cut");
 
   await field.fill(uniqueTitle("やっぱりいい"));
   await field.press("Control+Enter");

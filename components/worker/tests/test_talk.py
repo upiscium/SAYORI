@@ -39,12 +39,13 @@ class FakeTalk:
     def say(self, text, model=None):
         self.n += 1
         self.waiting.append({"id": self.n, "text": text, "model": model})
+        self.fixed = []
 
     def take(self, wait):
         if not self.waiting:
             return None
         self.working, self.waiting = self.waiting, []
-        return {"messages": list(self.working), "session": self.session}
+        return {"messages": list(self.working), "session": self.session, "fixed": self.fixed}
 
     def join(self, after, model):
         if not self.working:
@@ -65,28 +66,29 @@ class FakeTalk:
     def live(self, text):
         self.shown.append(text)
 
-    def finish(self, number, sdk_id, model, context, text, read=None):
+    def finish(self, number, sdk_id, model, context, answer, read):
         if self.down:
             self.down -= 1
             raise InboxError("down")
         if not self.working:
             raise Conflict("409")
-        if read is not None:
-            self.waiting = [m for m in self.working if m["id"] > read] + self.waiting
-            self.working = [m for m in self.working if m["id"] <= read]
-        self._end("done", text)
+        self.waiting = [m for m in self.working if m["id"] > read] + self.waiting
+        self.working = [m for m in self.working if m["id"] <= read]
+        self._end("done", answer)
         self.session = {"id": number, "sdk_id": sdk_id, "model": model, "context": context}
         self.session |= {"idle_seconds": 60}
 
     def cut(self):
         if self.working:
-            self._end("cut", self.shown[-1] if self.shown else "")
+            self._end("cut", [{"text": self.shown[-1] if self.shown else ""}])
             self.session = None
 
-    def _end(self, state, text):
+    def _end(self, state, answer):
         for m in self.working:
             self.record.append({"role": "human", "text": m["text"], "state": state})
-        self.record.append({"role": "claude", "text": text, "state": state})
+        self.answer = answer
+        for reply in answer:
+            self.record.append({"role": "claude", "text": reply["text"], "state": state})
         self.working = []
 
     def decide(self, text, quote):
@@ -223,7 +225,7 @@ def say(role, text, *script, then=None, **more):
 
 def test_the_first_turn_and_the_next(role):
     prompt, options = say(role, "おはよう", "おはようございます")
-    assert prompt == "（今：2026/12/30 水 09:05）\nおはよう"
+    assert prompt == "（今：2026/12/30 水 09:05）\n〔文1〕\nおはよう"
     assert (options.model, options.resume) == ("sonnet", None)
     assert role.talk.record[-1]["text"] == "おはようございます"
     assert role.talk.shown[0] == "おは"
@@ -656,7 +658,7 @@ def test_what_is_added_while_it_writes_goes_into_the_same_answer(role):
     assert role.claude.stops == 1 and len(role.claude.asked) == 2
     again = role.claude.asked[1][0]
     assert again.startswith("（今：2026/12/30 水 09:05）\n（返事の途中で")
-    assert again.endswith("\n\n緑も考えて")
+    assert again.endswith("\n\n〔文2〕\n緑も考えて")
     assert [(m["role"], m["text"], m["state"]) for m in role.talk.record] == [
         ("human", "色はどうする？", "done"),
         ("human", "緑も考えて", "done"),

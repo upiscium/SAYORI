@@ -227,10 +227,17 @@ export interface TalkMessage {
   turn: number | null;
   created_at: number;
   decisions: { id: number; text: string; dropped: boolean }[];
+  /** 返事には、その返事が伝えている分が付く。どの返事にも入らない分は、その回の最初の文に付く。 */
   did: TalkDid[];
+  /** 返事の話題。まだ何も付いていなければ空の文。話題を付ける前の版の返事は null。下の 2 つと一緒に、前の版の API には無い。 */
+  topic?: string | null;
+  /** その話題の、最初の返事。 */
+  new?: boolean;
+  /** どの文への返事か。 */
+  answers?: number[];
 }
 
-/** その回に、会話役が始めたこと。 */
+/** 会話役が始めたこと。 */
 export interface TalkDid {
   id: number;
   kind: Kind;

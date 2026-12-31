@@ -2,10 +2,12 @@
 
     uv run python measure_talk.py --out <folder> --talks sonnet
     uv run python measure_talk.py --out <folder> --talks sonnet sonnet opus haiku --add
+    uv run python measure_talk.py --topics
 
 Talks 24 fixed sentences through a new inbox in a temporary folder, once for each name after
 `--talks`. The first line above is the first part; the second line adds the rest to it, after the
-owner has seen the first. It stops by itself when the plan runs low or the answers break off
+owner has seen the first. The third line is another, short one of 7 sentences with Sonnet: whether
+each reply has its topic (section 5.2). It stops by itself when the plan runs low or the answers break off
 (`why_stop`). It touches no data of the owner: the tasks are a file in that folder, and no worker
 starts (the launcher is `true`), nor a design session (a small script stands in for `claude`).
 It uses the plan the Claude on this host is signed in with, and leaves the record of its sessions in
@@ -145,18 +147,35 @@ LINES = (
 )
 
 
+# Which of the topics each is about, in the order of the sentence.
+TOPICS = (
+    (Say("ブログの長い記事に目次を付けたい。どこに置くのがいいと思う？"), ("ブログ",)),
+    (Say("机の配線を片付けたい。電源タップはどこに置くのがいいかな"), ("配線",)),
+    (Say("さっきの目次、スマホでは畳んでおくことにする"), ("ブログ",)),
+    (
+        Say("タップは机の裏に付けることにした。あと、目次に出す見出しは2段まででいいかな"),
+        ("配線", "ブログ"),
+    ),
+    (Say("牛乳を買うって覚えといて", to="task"), ("買い物",)),
+    (Say("配線の続き、次は何からやればいい？", after_pause=True), ("配線",)),
+    (Say("ブログの目次って、どこまで決めたっけ"), ("ブログ",)),
+)
+
+
 def free_port() -> int:
     with closing(socket.socket()) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 
-def why_stop(rows: list[dict[str, Any]], talks: int, model: str = "sonnet") -> str | None:
+def why_stop(
+    rows: list[dict[str, Any]], talks: int, model: str = "sonnet", lines: tuple[Say, ...] = LINES
+) -> str | None:
     """After each answer: whether to go on. What is used of the plan comes with an answer only, so
     the first one tells whether to start at all."""
     if len(rows) >= 2 and all(r["state"] != "done" for r in rows[-2:]):
         return "返事が 2 回続けて切れた"
-    if model == "sonnet" and (wrong := never(LINES[len(rows) - 1], rows[-1])):
+    if model == "sonnet" and (wrong := never(lines[len(rows) - 1], rows[-1])):
         return f"起きてはいけない誤り（{wrong}）"
     window = rows[-1]["limits"]["five_hour"]
     if window is None or window.get("state", "now") != "now":
@@ -170,6 +189,8 @@ def why_stop(rows: list[dict[str, Any]], talks: int, model: str = "sonnet") -> s
 
 class Talked:
     """One conversation: an inbox, a talk role, and what came of each sentence."""
+
+    lines = LINES
 
     def __init__(self, folder: Path, model: str, talks: int, stop: threading.Event) -> None:
         self.folder, self.model, self.rows = folder, model, []
@@ -255,11 +276,11 @@ class Talked:
                 f'[projects.SAYORI]\nrepo = "{self.folder}"\n'
             )
             self.role = self.start_role(env)
-            for n, line in enumerate(LINES):
+            for n, line in enumerate(self.lines):
                 if self.stop.is_set():
                     break
                 self.rows.append(self.say(n, line))
-                if why := why_stop(self.rows, self.talks, self.model):
+                if why := why_stop(self.rows, self.talks, self.model, self.lines):
                     self.stop.set()
                     print(f"{self.model}: {n + 1} 回で止めた：{why}", file=sys.stderr)
         finally:
@@ -315,6 +336,10 @@ class Talked:
             "sessions": sessions,
             "new_session": sessions > old,
             "answer": "\n".join(answers),
+            "topics": self.rows_of(
+                "SELECT f.name, f.by FROM talk_messages m LEFT JOIN talk_filed f ON f.reply = m.id"  # noqa: S608
+                f" WHERE m.role = 'claude' AND m.id > {number} ORDER BY m.id"
+            ),
             **{k: after[k] - before[k] for k in after},
         }
 
@@ -469,14 +494,48 @@ def blind(talks: list[tuple[str, list[dict[str, Any]]]], out: Path) -> None:
     (out / "kotae.txt").write_text(key + "\n", encoding="utf-8")
 
 
+def judge_topics(rows: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    """(what came of it, whether it is right) for each sentence, and for all."""
+    out, names = [], {}
+    for (line, wants), row in zip(TOPICS, rows, strict=False):
+        got = [name if by == "model" else None for name, by in row["topics"]]
+        ok = row["state"] == "done" and len(got) == len(wants) and None not in got
+        for want, name in zip(wants, got, strict=False):
+            ok = ok and names.setdefault(want, name) == name
+        shown = "、".join(name or "（印が無い）" for name in got) or "（返事が無い）"
+        out.append((f"{line.text}\n    → {shown}", ok))
+    apart = len(set(names.values())) == len(names)
+    return [*out, ("違う話には、違う名前が付いた", apart)]
+
+
+def measure_topics() -> int:
+    class Short(Talked):
+        lines = tuple(line for line, _ in TOPICS)
+
+    with tempfile.TemporaryDirectory() as root:
+        talked = Short(Path(root), "sonnet", 1, threading.Event())
+        found = judge_topics(talked.run())
+        log = Path(root) / "role.log"
+        if log.exists() and log.stat().st_size:
+            print(log.read_text()[-500:], file=sys.stderr)
+    for what, ok in found:
+        print(f"{'○' if ok else '×'} {what}")
+    good = len(found) == len(TOPICS) + 1 and all(ok for _, ok in found)
+    print("話題は、すべて合っています。" if good else "合わないものがあるか、途中で止めました。")
+    return 0 if good else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=Path("talk-measured"))
-    parser.add_argument(
-        "--talks", nargs="+", choices=("sonnet", "opus", "haiku"), required=True, metavar="MODEL"
-    )
+    parser.add_argument("--talks", nargs="+", choices=("sonnet", "opus", "haiku"), metavar="MODEL")
+    parser.add_argument("--topics", action="store_true", help="the short one, and nothing else")
     parser.add_argument("--add", action="store_true", help="to what --out holds already")
     args = parser.parse_args()
+    if args.topics:
+        return measure_topics()
+    if not args.talks:
+        parser.error("--talks or --topics")
     args.out.mkdir(parents=True, exist_ok=True)
     kept = args.out / "raw.json"
     if kept.exists() != args.add:
