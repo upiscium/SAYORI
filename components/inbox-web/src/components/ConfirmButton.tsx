@@ -48,7 +48,7 @@ export function ConfirmButton({
       <button
         type="button"
         className={styles.button}
-        data-tone={tone}
+        data-tone="primary"
         data-size={size}
         disabled={disabled || confirmDisabled}
         onClick={() => {

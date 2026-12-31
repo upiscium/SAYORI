@@ -8,6 +8,7 @@ import {
   eventBody,
   formatTime,
   isInternalEvent,
+  lookOf,
   originOf,
   stateLabelOf,
 } from "@/lib/labels";
@@ -195,18 +196,15 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     </ol>
   );
 
+  const now = { ...item, check_late: item.worker?.check_late, progress: item.worker?.progress };
   return (
     <article className={styles.detail}>
       <BackButton onBack={onBack} />
       <header className={styles.detailHeader}>
         <h2 className={styles.title}>{item.title}</h2>
         <p className={styles.meta}>
-          <span className={styles.badge} data-state={item.state}>
-            {stateLabelOf({
-              ...item,
-              check_late: item.worker?.check_late,
-              progress: item.worker?.progress,
-            })}
+          <span className={styles.badge} data-look={lookOf(now)}>
+            {stateLabelOf(now)}
           </span>
           {originOf(item)}
           {item.source_ref?.startsWith("https://") && (
@@ -223,7 +221,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       <div className={styles.actions}>
         {item.archived_at !== null ? (
           <>
-            <span className={styles.waiting}>アーカイブ済み</span>
+            <span className={styles.waiting}>片付けた項目</span>
             <button
               type="button"
               className={styles.button}
@@ -251,12 +249,12 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
               onClick={async () => {
                 const ok = await act(
                   () => api<Item>(`/items/${id}/archive`, { method: "POST" }),
-                  "アーカイブしました。",
+                  "片付けました。",
                 );
                 if (ok) onBack();
               }}
             >
-              アーカイブ
+              片付ける
             </button>
           )
         )}

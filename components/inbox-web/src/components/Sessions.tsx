@@ -3,30 +3,37 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, type HostReport, type HostSession, type WaitingSessions } from "@/lib/api";
-import { formatTime } from "@/lib/labels";
+import { formatShort, type Look } from "@/lib/labels";
 import styles from "./inbox.module.css";
 
 const REFRESH_MS = 30_000;
 
 const stateText: Record<HostSession["state"], string> = {
-  question: "質問に答えるのを待っています",
-  permission: "許可を待っています",
-  reply: "返事を待っています",
-  finished: "終わりました",
-  failed: "失敗して止まりました",
+  question: "質問待ち",
+  permission: "許可待ち",
+  reply: "返事待ち",
+  finished: "終わった",
+  failed: "失敗して止まった",
+};
+
+const stateLook: Partial<Record<HostSession["state"], Look>> = {
+  question: "you",
+  permission: "you",
+  reply: "you",
+  failed: "bad",
 };
 
 function reportText(host: HostReport): string {
   if (host.trouble === "new") return "まだ報告がありません";
   if (host.trouble === "silent") {
-    return `${formatTime(host.reported_at ?? "")} から報告がありません`;
+    return `${formatShort(host.reported_at ?? "")} から報告がありません`;
   }
   if (host.trouble === "unreadable") {
     return host.list_at === null
       ? "セッションの一覧を読めません"
-      : `${formatTime(host.list_at)} から、セッションの一覧を読めていません`;
+      : `${formatShort(host.list_at)} から、セッションの一覧を読めていません`;
   }
-  return `${formatTime(host.reported_at ?? "")} に報告`;
+  return `${formatShort(host.reported_at ?? "")} に報告`;
 }
 
 export interface Waiting {
@@ -68,16 +75,23 @@ export function SessionsLine({ waiting, href }: { waiting: Waiting; href: string
   const { seen, failed } = waiting;
   const count = seen?.waiting.length ?? 0;
   const troubled = seen?.hosts.filter((host) => host.trouble !== null).length ?? 0;
-  const parts = [
-    count > 0 && `返事を待っているセッション ${count} 件`,
-    // 読めなかったのを、待ちが無いのと取り違えない。
-    failed && "セッションの様子を読み込めませんでした",
-    troubled > 0 && `報告が途切れているホスト ${troubled} 台`,
-  ].filter(Boolean);
-  if (parts.length === 0) return null;
+  if (count === 0 && troubled === 0 && !failed) return null;
   return (
     <Link className={styles.sessionsLine} href={href}>
-      <span>{parts.join("・")}</span>
+      <span>
+        {count > 0 && (
+          <span>
+            返事待ちのセッション <b>{count}</b>
+          </span>
+        )}
+        {/* 読めなかったのを、待ちが無いのと取り違えない。 */}
+        {failed && <span>セッションの様子を読み込めませんでした</span>}
+        {troubled > 0 && (
+          <span>
+            報告が途切れたホスト <b>{troubled}</b>
+          </span>
+        )}
+      </span>
       <span className={styles.sessionsOpen}>見る</span>
     </Link>
   );
@@ -102,10 +116,10 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
       <>
         <span className={styles.rowTitle}>{session.name}</span>
         <span className={styles.rowMeta}>
-          <span className={styles.badge} data-session={session.state}>
+          <span className={styles.badge} data-look={stateLook[session.state]}>
             {stateText[session.state]}
           </span>
-          {session.host}・{session.folder}・{formatTime(session.since)}
+          {session.host}・{session.folder}・{formatShort(session.since)}
           {stale.has(session.host) && "・最後に分かった様子"}
           {session.url !== null && <span className={styles.sessionsOpen}>開く ↗</span>}
         </span>
@@ -114,9 +128,17 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
     return (
       <li key={`${session.host}/${session.id}`} className={styles.rowLine}>
         {session.url === null ? (
-          <div className={styles.row}>{text}</div>
+          <div className={styles.row} data-look={stateLook[session.state]}>
+            {text}
+          </div>
         ) : (
-          <a className={styles.row} href={session.url} target="_blank" rel="noreferrer">
+          <a
+            className={styles.row}
+            data-look={stateLook[session.state]}
+            href={session.url}
+            target="_blank"
+            rel="noreferrer"
+          >
             {text}
           </a>
         )}
@@ -125,10 +147,9 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
   };
 
   const group = (title: string, sessions: HostSession[], attention = false) => (
-    <section className={styles.sessions} aria-label={title}>
+    <section aria-label={title}>
       <h2 className={styles.sessionsTitle} data-attention={attention && sessions.length > 0}>
-        {title}
-        <span>{sessions.length}</span>
+        {title} <span>{sessions.length}</span>
       </h2>
       {sessions.length > 0 ? (
         <ul className={styles.list}>{sessions.map(row)}</ul>
@@ -150,15 +171,17 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
       )}
       {group("あなたの番", seen.waiting, true)}
       {group("終わった（24 時間まで）", seen.ended)}
-      <section className={styles.sessions} aria-label="ホストの報告">
-        <h2 className={styles.sessionsTitle}>ホストの報告</h2>
-        <ul className={styles.list}>
+      <section aria-label="ホストの報告">
+        <h2 className={styles.sessionsTitle}>
+          ホスト <span>{seen.hosts.length}</span>
+        </h2>
+        <ul className={styles.hosts}>
           {seen.hosts.map((host) => (
-            <li key={host.host} className={styles.hostLine}>
-              <span className={styles.rowTitle}>{host.host}</span>
-              <span className={styles.rowMeta} data-trouble={host.trouble !== null}>
-                {reportText(host)}
-              </span>
+            <li key={host.host} className={styles.host} data-bad={host.trouble !== null && host.trouble !== "new"}>
+              <h3>
+                <span>{host.host}</span>
+              </h3>
+              <p>{reportText(host)}</p>
             </li>
           ))}
         </ul>

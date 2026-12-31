@@ -76,7 +76,7 @@ test("作業役の質問に、選択と自由記述で答えられる", async ({
     "href",
     new RegExp(`item=${id}$`),
   );
-  await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "片付ける", exact: true })).toBeVisible();
 });
 
 test("操作の全文を見て、許可か却下を選べる", async ({ page, request }) => {
@@ -152,7 +152,7 @@ test("作業が失敗すると、残った質問は閉じ、片付けられる",
   await page.goto(`/?item=${id}`);
   await expect(page.getByText("作業が終わったため、閉じました。")).toBeVisible();
   await expect(page.getByRole("button", { name: "許可する", exact: true })).toBeHidden();
-  await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "片付ける", exact: true })).toBeVisible();
 });
 
 test("操作の中身が届いていなければ、許可できない", async ({ page, request }) => {
@@ -389,7 +389,7 @@ test("「作業」で、本人の番・途中のもの・終わったものに�
 
   // 終わった作業は、ここからも片付けられる。
   await page.goto("/?view=work");
-  await page.getByRole("button", { name: `アーカイブ：${ended}` }).click();
+  await page.getByRole("button", { name: `片付ける：${ended}` }).click();
   await expect(line("終わった", ended)).toHaveCount(0);
 });
 

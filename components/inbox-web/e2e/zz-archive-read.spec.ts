@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { INBOX, fetchItem, login, openItem, seedNotice, uniqueTitle } from "./helpers";
 
-// 「既読をすべてアーカイブ」は、ほかの試験が作った項目も片付けてしまう。
+// 「既読を片付ける」は、ほかの試験が作った項目も片付けてしまう。
 // そのため、この試験だけは、ほかの試験がすべて終わった後に動かす（playwright.config.ts）。
 test("既読はまとめて片付き、未読は残る", async ({ page, request }) => {
   await login(page);
@@ -13,9 +13,9 @@ test("既読はまとめて片付き、未読は残る", async ({ page, request 
   await expect(page.getByRole("region", { name: "記録" }).getByText("本人：読んだ")).toBeVisible();
   await page.goto(INBOX);
 
-  await page.getByRole("button", { name: "既読をすべてアーカイブ" }).click();
-  await page.getByRole("button", { name: /既読の \d+ 件をアーカイブする/ }).click();
-  await expect(page.getByText(/\d+ 件をアーカイブしました。/)).toBeVisible();
+  await page.getByRole("button", { name: "既読を片付ける" }).click();
+  await page.getByRole("button", { name: /既読の \d+ 件を片付ける/ }).click();
+  await expect(page.getByText(/\d+ 件を片付けました。/)).toBeVisible();
 
   expect((await fetchItem(page, readItem.id)).archived_at).not.toBeNull();
   const still = await fetchItem(page, unreadItem.id);

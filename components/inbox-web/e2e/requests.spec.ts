@@ -45,7 +45,7 @@ test("頼んだ用件に結果が返り、続きを書け、取り消せる", as
   await expect(page.getByText("『歯医者』を変えた（取り消した）")).toBeVisible();
   await expect(page.getByRole("button", { name: "取り消す", exact: true })).toBeHidden();
   // 終わった用件は、片付けられる。
-  await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "片付ける", exact: true })).toBeVisible();
 });
 
 test("消す用件は GO 待ちで止まり、GO で進む。閉じると何もしない", async ({ page, request }) => {
@@ -54,7 +54,7 @@ test("消す用件は GO 待ちで止まり、GO で進む。閉じると何も�
   await deliverResult(request, first, "requested", "needs_go", "GO を出すと消します。", plan);
   await page.reload();
   await expect(page.getByText("12/25（金）10:00〜11:00『定例会議』を消す（GO 待ち）")).toBeVisible();
-  await expect(page.getByRole("button", { name: "アーカイブ", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "片付ける", exact: true })).toBeHidden();
   await page.getByRole("button", { name: "GO", exact: true }).click();
   await page.getByRole("button", { name: "この内容で実行する" }).click();
   await expect(page.getByText("実行を待っています")).toBeVisible();

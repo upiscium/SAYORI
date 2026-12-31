@@ -142,7 +142,7 @@ systemctl list-timers 'sayori-*'
    ```
 
 3. ほかのホストから送るときは、TLS の前段の SAYORI 用のホスト名で、`/hosts/report` だけを足して転送する（下の「澪 と繋ぐ」の 2 と同じ）。
-4. SAYORI を起動し直すと、受信箱の上に「返事を待っているセッション」が出る。「まだ報告がありません」のままなら、そのホストで `systemctl status sayori-report` を見る。
+4. SAYORI を起動し直すと、受信箱の上に「返事待ちのセッション」と数が出る。「まだ報告がありません」のままなら、そのホストで `systemctl status sayori-report` を見る。
 
 受け口の場所を公開の設定に書きたくないときは、`url` の代わりに `urlFile = "/etc/sayori/report-url";` を使い、そのファイルに場所を 1 行で書く。
 
