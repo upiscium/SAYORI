@@ -178,6 +178,20 @@ CREATE TABLE IF NOT EXISTS talk_topics (
     created_at REAL NOT NULL,
     dropped_at REAL
 );
+CREATE TABLE IF NOT EXISTS talk_replies (
+    reply INTEGER PRIMARY KEY REFERENCES talk_messages(id),
+    answers TEXT NOT NULL,  -- JSON: the messages it is for
+    did TEXT NOT NULL  -- JSON: what the turn started that it tells of, by number
+);
+CREATE TABLE IF NOT EXISTS talk_filed (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- one for each naming: the newest of a reply holds
+    reply INTEGER NOT NULL REFERENCES talk_replies(reply),
+    key TEXT NOT NULL,  -- as in talk_topics
+    name TEXT NOT NULL,
+    by TEXT NOT NULL CHECK (by IN ('model', 'carried', 'owner')),
+    told INTEGER,  -- by the owner: the turn it was told to Claude in
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS claude_limits (
     name TEXT PRIMARY KEY,
     used REAL,
@@ -185,8 +199,11 @@ CREATE TABLE IF NOT EXISTS claude_limits (
     seen_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS talk_messages_state ON talk_messages(state);
+CREATE INDEX IF NOT EXISTS talk_messages_turn ON talk_messages(turn);
 CREATE INDEX IF NOT EXISTS talk_decisions_message ON talk_decisions(message_id);
 CREATE INDEX IF NOT EXISTS talk_topics_key ON talk_topics(key, id);
+CREATE INDEX IF NOT EXISTS talk_filed_reply ON talk_filed(reply, id);
+CREATE INDEX IF NOT EXISTS talk_filed_key ON talk_filed(key, id);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts

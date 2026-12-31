@@ -17,6 +17,7 @@ from .service import Conflict, Invalid, NotFound
 
 OPEN = 10  # topics a new session is told of
 LISTED = 50
+NAMES = 200  # of all the topics, for a new session: enough for all, and not without end
 TURNS = 3  # whose words come with a topic
 SAID_CHARS = 300
 DECISIONS = 10
@@ -32,6 +33,12 @@ HOLDS = (
     " talk_topics n WHERE n.key = t.key AND n.dropped_at IS NULL AND n.id > t.id)"
 )
 
+# The topic each reply is of now (`filed.py`).
+FILED = (
+    "SELECT * FROM talk_filed f WHERE NOT EXISTS"
+    " (SELECT 1 FROM talk_filed n WHERE n.reply = f.reply AND n.id > f.id)"
+)
+
 
 def _key(name: str) -> str:
     """Names that look the same are one topic."""
@@ -43,6 +50,35 @@ def _newest(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
         "SELECT * FROM talk_topics WHERE key = ? AND dropped_at IS NULL ORDER BY id DESC LIMIT 1",
         (_key(name),),
     ).fetchone()
+
+
+def called(conn: sqlite3.Connection, name: str) -> str:
+    """A topic keeps the name it began with."""
+    row = (
+        _newest(conn, name)
+        or conn.execute(
+            f"SELECT name FROM ({FILED}) WHERE key = ? ORDER BY id LIMIT 1",  # noqa: S608
+            (_key(name),),
+        ).fetchone()
+    )
+    return name if row is None else row["name"]
+
+
+def _names(conn: sqlite3.Connection) -> list[str]:
+    """All the topics that have a note or a reply, the one used last first."""
+    rows = conn.execute(
+        "SELECT name, max(created_at) FROM"
+        f" (SELECT key, name, created_at FROM ({HOLDS}) UNION ALL"  # noqa: S608
+        f" SELECT key, name, created_at FROM ({FILED}))"
+        " GROUP BY key ORDER BY max(created_at) DESC, key LIMIT ?",
+        (NAMES,),
+    )
+    return [r["name"] for r in rows]
+
+
+def names(path: str) -> list[str]:
+    with closing(_connect(path)) as conn:
+        return _names(conn)
 
 
 def _note(row: sqlite3.Row) -> dict[str, Any]:
@@ -76,8 +112,7 @@ def write(
         last = conn.execute(
             "SELECT key FROM talk_topics WHERE dropped_at IS NULL ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        # A topic keeps the name it began with.
-        name = name if old is None else old["name"]
+        name = called(conn, name)
         out: dict[str, Any] = {"written": True, "name": name, "new": old is None}
         if old is None:
             out["others"] = [r["name"] for r in _open(conn, LISTED)]
@@ -112,11 +147,12 @@ def _open(conn: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
 
 
 def handover(path: str) -> dict[str, Any]:
-    """The topics that go on, newest first, and how many more there are."""
+    """The topics that go on, newest first, how many more there are, and the names of all."""
     with closing(_connect(path)) as conn:
         (n,) = conn.execute(f"SELECT count(*) FROM ({HOLDS} AND next != '')").fetchone()  # noqa: S608
         rows = _open(conn, OPEN)
-        return {"open": [_note(r) for r in rows], "more": n - len(rows)}
+        more = n - len(rows)
+        return {"open": [_note(r) for r in rows], "more": more, "names": _names(conn)}
 
 
 def listed(path: str) -> list[dict[str, Any]]:

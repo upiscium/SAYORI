@@ -1186,6 +1186,135 @@ div.row {
   font-size: 14px;
 }
 
+/* 話題の札。押せる高さは 44px のまま、行の高さは広げない。 */
+.messageHead[data-topic] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+
+.topic {
+  min-height: 44px;
+  margin: -10px 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--control);
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.topic::after {
+  content: " ▾";
+  color: var(--muted);
+}
+
+.topic[data-none] {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* 離れた返事に添える、元の文の 1 行。本人の文と同じ面にし、「したこと」の帯と見分ける。 */
+.quote {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 4px;
+  padding: 8px 12px;
+  border: 0;
+  background: var(--hover);
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.menu {
+  width: min(24rem, calc(100% - 24px));
+  max-height: 80dvh;
+  padding: 0;
+  border: 1px solid var(--control);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.menu::backdrop {
+  background: rgb(0 0 0 / 65%);
+}
+
+.menu h2 {
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--struct);
+  color: #fff;
+  font-size: 15px;
+}
+
+.menu h2:focus,
+.message:focus {
+  outline: none;
+}
+
+.menu ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.menu .placeholder {
+  margin: 0;
+  padding: 12px 16px;
+}
+
+/* 小窓は、やりとりの li の中にある。「li button」と書くと、「直す」にも当たる。 */
+.menu > ul button,
+.menuClose {
+  display: block;
+  width: 100%;
+  min-height: 50px;
+  padding: 10px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.menu > ul button:hover {
+  background: var(--hover);
+}
+
+.menu .menuClose {
+  position: sticky;
+  bottom: 0;
+  border: 0;
+  border-top: 1px solid var(--control);
+  background: var(--panel);
+  text-align: center;
+}
+
+.menuNew {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
 .message[data-mine="true"] .messageHead {
   text-align: right;
 }

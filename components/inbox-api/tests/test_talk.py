@@ -251,14 +251,14 @@ def test_a_decision_needs_the_words_of_this_turn(client):
 
 
 def test_what_a_new_session_is_told(client):
-    for n in range(5):
+    for n in range(7):
         talked(client, f"話 {n}", f"答え {n}", n + 1)
     task = {"text": "表示を直す\n細かい中身", "project": "P"}
     t = client.post("/internal/worker/tasks", json=task).json()["id"]
     say(client, "まだ答えていない文", 9)
     told = client.get("/internal/talk/handover").json()
     assert [m["text"] for m in told["recent"]] == [
-        *("話 2", "答え 2", "話 3", "答え 3", "話 4", "答え 4")
+        text for n in range(2, 7) for text in (f"話 {n}", f"答え {n}")
     ]
     assert told["open"] == [
         {"id": t, "kind": "worker_task", "state": "running", "title": "表示を直す"}

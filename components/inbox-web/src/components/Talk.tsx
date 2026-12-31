@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -15,6 +15,7 @@ import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
 import { SendForm, SendText } from "./SendForm";
 import { Message, Thread } from "./Thread";
+import { Topic } from "./Topic";
 import { AskCard } from "./WorkerPanel";
 import styles from "./inbox.module.css";
 
@@ -26,8 +27,7 @@ const IDLE_MS = 15_000;
 const MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" } as const;
 type Model = keyof typeof MODELS;
 
-/** いちばん新しい回の、先頭の文に付ける名前。 */
-const LATEST = "talk-latest";
+const idOf = (id: number) => `talk-${id}`;
 
 export interface TalkState {
   page: TalkPage | null;
@@ -136,6 +136,8 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
   const turns = turnsOf(all);
   const last = messages.at(-1)?.id;
   const answering = messages.some((m) => m.state === "working");
+  /** いちばん新しい回の、先頭の文。 */
+  const head = turns.at(-1)?.[0].id;
 
   // 開いた時は、いちばん新しい回の先頭を見せる。開いている間に文が増えたら、いちばん下を見せる。
   const seen = useRef<string | null>(null);
@@ -144,9 +146,9 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
     const before = seen.current;
     seen.current = now;
     if (now === null || now === before) return;
-    if (before === null) document.getElementById(LATEST)?.scrollIntoView({ block: "start" });
+    if (before === null) document.getElementById(idOf(head ?? 0))?.scrollIntoView({ block: "start" });
     else end.current?.scrollIntoView({ block: "end" });
-  }, [last, answering]);
+  }, [last, answering, head]);
 
   const act = async (run: () => Promise<unknown>, whenFailed: string, whenPassed = whenFailed) => {
     setBusy(true);
@@ -187,6 +189,14 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
       setMoreOlder(next.more);
     }, "前のやりとりを読み込めませんでした。");
 
+  const fix = async (id: number, name: string) => {
+    await act(async () => {
+      const { topic } = await api<{ topic: string }>(`/talk/messages/${id}/topic`, { method: "POST", json: { name } });
+      // 前のやりとりは読み直さないので、ここで替える。
+      setOlder((now) => now.map((m) => (m.id === id ? { ...m, topic, new: false } : m)));
+    }, "話題を直せませんでした。");
+  };
+
   const model = chosen ?? page?.model ?? "sonnet";
   return (
     <section className={styles.talk} aria-label="話す">
@@ -209,16 +219,16 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
           </button>
         )}
         <Thread>
-          {turns.map((turn, index) => (
+          {turns.map((turn) => (
             <Turn
               key={turn[0].turn ?? turn[0].id}
               turn={turn}
-              latest={index === turns.length - 1}
               live={page?.live ?? ""}
               away={away}
               busy={busy}
               itemHref={itemHref}
               act={act}
+              onFix={fix}
               onAgain={(again) => void post(again, newKey())}
             />
           ))}
@@ -337,35 +347,38 @@ function Limits({ limits }: { limits: TalkPage["limits"] }) {
 
 function Turn({
   turn,
-  latest,
   live,
   away,
   busy,
   itemHref,
   act,
+  onFix,
   onAgain,
 }: {
   turn: TalkMessage[];
-  latest: boolean;
   live: string;
   away: boolean;
   busy: boolean;
   itemHref: (id: number) => string;
-  act: (run: () => Promise<unknown>, failed: string, passed?: string) => Promise<boolean>;
+  act: Act;
+  onFix: (id: number, name: string) => Promise<void>;
   onAgain: (text: string) => void;
 }) {
   const said = turn.filter((m) => m.role === "human");
   const answers = turn.filter((m) => m.role === "claude");
-  const head = (said[0] ?? answers[0])?.id;
-  const idOf = (m: TalkMessage) => (latest && m.id === head ? LATEST : undefined);
-  const did = turn.flatMap((m) => m.did);
-  const decisions = turn.flatMap((m) => m.decisions);
+  /** その文に最初に答えた返事。決めたことは、その下に出す。 */
+  const replyTo = (id: number) => answers.find((m) => m.answers?.includes(id));
+  const decidedIn = (reply?: TalkMessage) =>
+    said.filter((m) => replyTo(m.id) === reply).flatMap((m) => m.decisions);
+  const list = (did: TalkDid[], decisions: TalkMessage["decisions"]) => (
+    <DidList did={did} decisions={decisions} itemHref={itemHref} busy={busy} act={act} />
+  );
   const working = said.some((m) => m.state === "working");
   const cut = said.some((m) => m.state === "cut");
   return (
     <>
       {said.map((m) => (
-        <Message key={m.id} id={idOf(m)} from="あなた" at={fromSeconds(m.created_at)}>
+        <Message key={m.id} id={idOf(m.id)} from="あなた" at={fromSeconds(m.created_at)}>
           <p className={styles.draftText} data-gone={m.state === "withdrawn" || undefined}>
             {m.text}
           </p>
@@ -391,12 +404,30 @@ function Turn({
           )}
         </Message>
       ))}
-      {answers.map((m) => (
-        <Message key={m.id} id={idOf(m)} from="SAYORI" at={fromSeconds(m.created_at)}>
-          <Prose label="返事" breaks>
-            {m.text}
-          </Prose>
-        </Message>
+      {answers.map((m, index) => (
+        <Fragment key={m.id}>
+          <Message
+            id={idOf(m.id)}
+            from="SAYORI"
+            at={fromSeconds(m.created_at)}
+            topic={
+              m.topic != null && (
+                <Topic
+                  name={m.topic}
+                  fresh={m.new ?? false}
+                  busy={busy}
+                  onFix={(name) => onFix(m.id, name)}
+                />
+              )
+            }
+          >
+            <Quote of={quoted(said, answers, index)} />
+            <Prose label="返事" breaks>
+              {m.text}
+            </Prose>
+          </Message>
+          {list(m.did, decidedIn(m))}
+        </Fragment>
       ))}
       {working && (
         <Message from="SAYORI">
@@ -410,46 +441,12 @@ function Turn({
           </p>
         </Message>
       )}
-      {(did.length > 0 || decisions.length > 0) && (
-        <li className={styles.did}>
-          <ul aria-label="したこと">
-            {did.map((one) => (
-              <Did key={one.id} did={one} href={itemHref(one.id)} busy={busy} act={act} />
-            ))}
-            {decisions.map((d) => (
-              <li key={`d${d.id}`} data-gone={d.dropped || undefined}>
-                <p>
-                  <span className={styles.didText}>決めたこと：{d.text}</span>{" "}
-                  {d.dropped && <span className={styles.badge}>取り消した</span>}
-                </p>
-                {!d.dropped && (
-                  <div className={styles.didUndo}>
-                    <button
-                      type="button"
-                      className={styles.linkButton}
-                      aria-label={`取り消す：${d.text}`}
-                      disabled={busy}
-                      onClick={() =>
-                        void act(
-                          () => api(`/talk/decisions/${d.id}/drop`, { method: "POST" }),
-                          "取り消せませんでした。",
-                        )
-                      }
-                    >
-                      取り消す
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </li>
-      )}
+      {list(said.flatMap((m) => m.did), decidedIn())}
       {cut && (
         <li className={`${styles.did} ${styles.cut}`}>
           <p className={styles.error}>
             途中で切れました。自動ではやり直しません。
-            {did.length > 0 && "上の「したこと」は、もう始まっています。"}
+            {turn.some((m) => m.did.length > 0) && "上の「したこと」は、もう始まっています。"}
           </p>
           <ConfirmButton
             label="もう一度送る"
@@ -465,6 +462,85 @@ function Turn({
   );
 }
 
+type Act = (run: () => Promise<unknown>, failed: string, passed?: string) => Promise<boolean>;
+
+/** どの文への返事か分かるように、返事に添える元の文。すぐ上に見えていれば、添えない。 */
+function quoted(said: TalkMessage[], answers: TalkMessage[], index: number): TalkMessage | undefined {
+  const mine = answers[index].answers ?? [];
+  const above = index === 0 ? [said.at(-1)?.id] : (answers[index - 1].answers ?? []);
+  if (said.length < 2 || mine.some((id) => above.includes(id))) return undefined;
+  return said.find((m) => m.id === mine.at(-1));
+}
+
+function Quote({ of }: { of?: TalkMessage }) {
+  if (!of) return null;
+  return (
+    <button
+      type="button"
+      className={styles.quote}
+      onClick={() => {
+        const target = document.getElementById(idOf(of.id));
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "center" });
+      }}
+    >
+      <span className={styles.hidden}>元の文：</span>
+      {of.text}
+    </button>
+  );
+}
+
+function DidList({
+  did,
+  decisions,
+  itemHref,
+  busy,
+  act,
+}: {
+  did: TalkDid[];
+  decisions: TalkMessage["decisions"];
+  itemHref: (id: number) => string;
+  busy: boolean;
+  act: Act;
+}) {
+  if (did.length === 0 && decisions.length === 0) return null;
+  return (
+    <li className={styles.did}>
+      <ul aria-label="したこと">
+        {did.map((one) => (
+          <Did key={one.id} did={one} href={itemHref(one.id)} busy={busy} act={act} />
+        ))}
+        {decisions.map((d) => (
+          <li key={`d${d.id}`} data-gone={d.dropped || undefined}>
+            <p>
+              <span className={styles.didText}>決めたこと：{d.text}</span>{" "}
+              {d.dropped && <span className={styles.badge}>取り消した</span>}
+            </p>
+            {!d.dropped && (
+              <div className={styles.didUndo}>
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  aria-label={`取り消す：${d.text}`}
+                  disabled={busy}
+                  onClick={() =>
+                    void act(
+                      () => api(`/talk/decisions/${d.id}/drop`, { method: "POST" }),
+                      "取り消せませんでした。",
+                    )
+                  }
+                >
+                  取り消す
+                </button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
+}
+
 /** プログラムが記録した「したこと」の 1 つ。返事の文に何と書いてあっても、これが本当のこと。 */
 function Did({
   did,
@@ -475,7 +551,7 @@ function Did({
   did: TalkDid;
   href: string;
   busy: boolean;
-  act: (run: () => Promise<unknown>, failed: string, passed?: string) => Promise<boolean>;
+  act: Act;
 }) {
   const waits = did.state === "needs_answer" || did.state === "awaiting_go";
   const { undo } = did;

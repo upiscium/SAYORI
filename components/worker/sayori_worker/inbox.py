@@ -185,13 +185,14 @@ class TalkInbox(_Client):
         sdk_id: str,
         model: str,
         context: int,
-        text: str,
-        read: int | None = None,
+        answer: list[dict[str, Any]] | str,
+        read: int,
     ) -> None:
-        """`read`: the last message Claude was given. What was added after it waits again."""
+        """`answer`: its replies, or one text for an inbox of the version before. `read`: the last
+        message Claude was given. What was added after it waits again."""
         body = {"session_id": session_id, "sdk_id": sdk_id, "model": model, "context": context}
-        more = {} if read is None else {"read": read}
-        self._call("POST", "/finish", body | {"text": text} | more)
+        what = {"text": answer} if isinstance(answer, str) else {"replies": answer}
+        self._call("POST", "/finish", body | what | {"read": read})
 
     def cut(self) -> None:
         self._call("POST", "/cut")

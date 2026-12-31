@@ -180,8 +180,11 @@ def go_on(api: Api, ids: dict[str, Any]) -> None:
     turn = api.post("/internal/talk/take")["turn"]
     if turn is not None:  # all that was said is one turn, which the first of the calls has
         talk = {"model": "sonnet", "handover": "", "why": "first"}
-        answer = {"session_id": api.post("/internal/talk/sessions", talk)["id"], "text": "はい"}
-        answer |= {"sdk_id": "abc", "model": "sonnet", "context": 1}
+        answer = {
+            "session_id": api.post("/internal/talk/sessions", talk)["id"],
+        }
+        reply = {"text": "はい", "topic": "控え", "answers": [ids["said"]], "did": []}
+        answer |= {"sdk_id": "abc", "model": "sonnet", "context": 1, "replies": [reply]}
         api.post("/internal/talk/finish", answer)
     need(said(api, ids["said"])["state"] == "done", "what was said has no answer")
 

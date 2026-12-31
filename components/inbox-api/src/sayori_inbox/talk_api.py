@@ -1,11 +1,18 @@
 """HTTP routes of the talk with the owner (docs/talk/DESIGN.md)."""
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
-from . import limits, service, talk, topics
+from . import filed, limits, service, talk, topics
 from .api import ActionIn, RequestIn, _path
 
 # Shorter than the time a container has to stop (10 seconds).
@@ -46,13 +53,36 @@ class LiveIn(_In):
     text: str = Field(max_length=200_000)
 
 
+# 〔 and 〕 are what the talk role finds a topic by in what Claude writes.
+TopicName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=40, pattern=r"^[^\r\n]*$"),
+    AfterValidator(lambda name: name.replace("〔", "（").replace("〕", "）")),
+]
+
+
+class ReplyIn(_In):
+    text: str = Field(min_length=1, max_length=200_000)
+    topic: TopicName | None  # None: the talk role did not say
+    answers: list[int] = Field(max_length=100)
+    did: list[Annotated[int, Field(ge=1, le=talk.MAX_STARTS)]] = Field(max_length=talk.MAX_STARTS)
+
+
 class FinishIn(_In):
     session_id: int = Field(ge=1, le=2**63 - 1)
     sdk_id: str = Field(pattern=r"^[A-Za-z0-9-]{1,100}$")
     model: Model
     context: int = Field(ge=0, le=100_000_000)
-    text: str = Field(min_length=1, max_length=200_000)
+    # One of the two. `text` is what a talk role of the version before says.
+    text: str | None = Field(default=None, min_length=1, max_length=200_000)
+    replies: list[ReplyIn] = Field(default=[], max_length=50)
     read: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if (self.text is None) == (not self.replies):
+            raise ValueError("text or replies")
+        return self
 
 
 class DecisionIn(_In):
@@ -67,12 +97,6 @@ class KeyedRequestIn(RequestIn):
 class DoneIn(KeyedRequestIn):
     result: str = Field(min_length=1, max_length=4000)
     actions: list[ActionIn] = Field(min_length=1, max_length=10)
-
-
-TopicName = Annotated[
-    str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=40, pattern=r"^[^\r\n]*$"),
-]
 
 
 class TopicIn(_In):
@@ -133,6 +157,20 @@ def post(request: Request, body: MessageIn, response: Response) -> dict[str, Any
 def withdraw(request: Request, message_id: int) -> dict[str, Any]:
     talk.withdraw(_path(request), message_id)
     return {"id": message_id}
+
+
+@browser.get("/topics")
+def topic_names(request: Request) -> list[str]:
+    return topics.names(_path(request))
+
+
+@browser.post("/messages/{message_id}/topic")
+def fix_topic(request: Request, message_id: int, body: TopicNameIn) -> dict[str, Any]:
+    """The reply is of another topic: the owner says of which."""
+    try:
+        return {"topic": filed.fix(_path(request), _now(request), message_id, body.name)}
+    except service.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @browser.get("/decisions")
@@ -198,7 +236,10 @@ def write_live(request: Request, body: LiveIn) -> dict[str, Any]:
 
 @internal.post("/finish")
 def finish(request: Request, body: FinishIn) -> dict[str, Any]:
-    answer = talk.finish(_path(request), _now(request), **body.model_dump())
+    given = body.model_dump()
+    if (text := given.pop("text")) is not None:
+        given["replies"] = [{"text": text}]
+    answer = talk.finish(_path(request), _now(request), **given)
     _over(request)
     return {"id": answer}
 
