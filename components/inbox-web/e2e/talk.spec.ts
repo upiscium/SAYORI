@@ -137,10 +137,10 @@ test("話題ごとに返事が分かれ、離れた返事には元の文が付�
   });
   const items = page.getByRole("list", { name: "やりとり" }).locator("> li");
   await expect(items).toHaveCount(5);
-  await expect(items.nth(2).getByRole("button", { name: "元の文：ブログに目次を付けて" })).toBeVisible();
+  await expect(items.nth(2).getByRole("button", { name: /^元の文：\s*ブログに目次を付けて$/ })).toBeVisible();
   await expect(items.nth(2).getByText("新しい話題")).toBeVisible();
   await expect(items.nth(3).getByText("決めたこと：目次を付ける")).toBeVisible();
-  await expect(items.nth(4).getByRole("button", { name: "元の文：机の配線は？" })).toBeVisible();
+  await expect(items.nth(4).getByRole("button", { name: /^元の文：\s*机の配線は？$/ })).toBeVisible();
 
   const label = items.nth(4).getByRole("button", { name: /^話題：/ });
   expect((await label.boundingBox())!.height).toBeGreaterThanOrEqual(44);
