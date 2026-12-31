@@ -80,7 +80,7 @@ test("様子を読めないときは、待ちが無いのと区別して出す",
   await page.route("**/api/hosts/waiting", (route) => route.fulfill({ status: 500, body: "{}" }));
   await login(page);
   await page.getByRole("link", { name: /^セッションの様子を読み込めませんでした/ }).click();
-  await expect(page.getByRole("status")).toHaveText("セッションの様子を読み込めませんでした。");
+  await expect(page.getByRole("status")).toHaveText("セッションの様子を読み込めませんでした。自動で読み直します。");
 });
 
 test("知らせるホストも作業役も無ければ、切り替えは「話す」と「受信箱」だけ", async ({ page }) => {

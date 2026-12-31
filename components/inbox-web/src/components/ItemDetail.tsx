@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, isArchivable, type Item } from "@/lib/api";
+import { ApiError, api, failure, isArchivable, type Item } from "@/lib/api";
 import {
   describeEvent,
   eventBody,
@@ -26,8 +26,8 @@ interface Props {
 
 const WAIT_REFRESH_MS = 10_000;
 
-/** quiet：結果が状態ややりとりにそのまま出る操作。目には見せず、読み上げにだけ知らせる。 */
-type Notice = { kind: "info" | "quiet" | "error"; text: string } | null;
+/** done：通った操作。結果は状態や下書きにそのまま出るので、目には見せず、読み上げにだけ知らせる。 */
+type Notice = { kind: "done" | "error"; text: string } | null;
 
 export function ItemDetail({ id, onChanged, onBack }: Props) {
   const router = useRouter();
@@ -94,35 +94,42 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     return () => clearInterval(timer);
   }, [waiting, editing, item?.state, load, onChanged]);
 
-  /** 操作を 1 つ実行する。版が食い違ったら読み直して知らせる。 */
-  const act = async (run: () => Promise<Item>, done: string, kind: "info" | "quiet" = "info"): Promise<boolean> => {
+  /** 操作を 1 つ実行する。通らなければ読み直して知らせる。`could` は、その知らせに使う（`failure`）。 */
+  const act = async (
+    run: () => Promise<Item>,
+    done: string,
+    could: string,
+  ): Promise<boolean> => {
     setBusy(true);
     setNotice(null);
     try {
       setItem(await run());
-      setNotice({ kind, text: done });
+      setNotice({ kind: "done", text: done });
       onChanged();
       return true;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        await load();
-        onChanged();
+      const passed = error instanceof ApiError && error.status === 409;
+      // 届いた後に返事だけが失われたのかもしれないので、今の状態に読み直す。下書きを直している間は読み直さない
+      // （版が黙って進むと、別の所で直した文を、気づかずに上書きできてしまう）。
+      const seen = editing && !passed ? null : await load();
+      onChanged();
+      if (passed) {
         setNotice({
           kind: "error",
           text: item?.worker
             ? "先に答えが入っているか、作業が終わっています。今の答えは使いません。"
-            : "別の版が届いているか、状態が変わっています。読み直したので、内容を確かめてからもう一度操作してください。",
+            : `${could}ませんでした。別の版が届いているか、状態が変わっています。`,
         });
       } else {
-        handleError(error, "操作に失敗しました。もう一度試してください。");
+        // 今の状態も読めない時だけ、見て分からないので、することを書く。
+        const lost = seen === null && !editing;
+        handleError(error, failure(error, could) + (lost ? "開き直して確かめてください。" : ""));
       }
       return false;
     } finally {
       setBusy(false);
     }
   };
-
-  const quiet = (run: () => Promise<Item>, done: string) => act(run, done, "quiet");
 
   if (missing) {
     return (
@@ -139,6 +146,16 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         {notice ? (
           <p className={styles.error} role="alert">
             {notice.text}
+            <button
+              type="button"
+              className={styles.linkButton}
+              onClick={() => {
+                setNotice(null);
+                void load();
+              }}
+            >
+              もう一度試す
+            </button>
           </p>
         ) : (
           <p className={styles.placeholder}>読み込み中</p>
@@ -148,6 +165,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
   }
 
   const version = item.draft_version ?? 0;
+  const why = item.events.findLast((event) => event.type === "send_failed")?.body;
   const canAct = item.state === "awaiting_go";
   const canGo = item.state === "awaiting_go" || item.state === "send_failed";
   const canClose = canGo || item.state === "revising";
@@ -156,6 +174,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     const ok = await act(
       () => api<Item>(`/items/${id}/draft`, { method: "PUT", json: { base_version: version, body: draftText } }),
       "下書きを保存しました。",
+      "下書きを保存でき",
     );
     if (ok) setEditing(false);
   };
@@ -168,12 +187,14 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           json: { base_version: version, instruction: instruction.trim() },
         }),
       "差し戻しました。",
-      "quiet",
+      "差し戻せ",
     );
     if (ok) setInstruction("");
   };
 
   // 頼んだ用件と作業は、やりとりの形で上に見せる。記録は、時刻と操作だけをたたんで残す。
+  // 本人の言葉も失敗の理由も無い記録（できた・通知した・読んだ）は、判断に使わないので、同じくたたむ。
+  const plain = !item.events.some((event) => !isInternalEvent(event) && eventBody(event));
   const talked = item.kind === "request" || item.worker !== undefined;
   const record = (
     <ol className={styles.events}>
@@ -232,6 +253,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                 act(
                   () => api<Item>(`/items/${id}/archive`, { method: "DELETE" }),
                   "受信箱に戻しました。",
+                  "受信箱に戻せ",
                 )
               }
             >
@@ -250,6 +272,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                 const ok = await act(
                   () => api<Item>(`/items/${id}/archive`, { method: "POST" }),
                   "片付けました。",
+                  "片付けられ",
                 );
                 if (ok) onBack();
               }}
@@ -263,9 +286,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       {notice && (
         <p
           className={
-            notice.kind === "quiet"
-              ? styles.hidden
-              : `${notice.kind === "error" ? styles.error : styles.info} ${styles.notice}`
+            notice.kind === "done" ? styles.hidden : `${styles.error} ${styles.notice}`
           }
           role="status"
         >
@@ -274,9 +295,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       )}
 
       {item.kind === "request" ? (
-        <RequestPanel item={item} busy={busy} act={quiet} />
+        <RequestPanel item={item} busy={busy} act={act} />
       ) : item.worker ? (
-        <WorkerPanel item={item} busy={busy} act={quiet} />
+        <WorkerPanel item={item} busy={busy} act={act} />
       ) : (
         <Prose label="本文">{item.body}</Prose>
       )}
@@ -284,7 +305,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       {item.kind === "approval" && item.draft && (
         <section className={styles.draft} aria-label="下書き">
           <h3 className={styles.sectionTitle}>
-            下書き（第 {item.draft.version} 版・{item.draft.author === "human" ? "本人が直した" : "SAYORI が書いた"}）
+            下書き・第 {item.draft.version} 版{item.draft.author === "human" && "（本人が直した）"}
           </h3>
           {editing ? (
             <>
@@ -306,7 +327,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                   保存する
                 </button>
                 <button type="button" className={styles.button} data-tone="plain" onClick={() => setEditing(false)}>
-                  やめる
+                  保存せずに戻る
                 </button>
               </div>
             </>
@@ -350,6 +371,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                   act(
                     () => api<Item>(`/items/${id}/returns/current`, { method: "DELETE" }),
                     "差し戻しを取り消しました。",
+                    "差し戻しを取り消せ",
                   )
                 }
               >
@@ -364,7 +386,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
           )}
           {item.state === "send_failed" && (
             <p className={styles.error}>
-              出せませんでした。下の記録を確かめて、もう一度 GO を出せます。
+              第 {version} 版を出せませんでした{why && `（理由：${why}）`}。
             </p>
           )}
 
@@ -379,7 +401,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                   act(
                     () => api<Item>(`/items/${id}/go`, { method: "POST", json: { base_version: version } }),
                     "GO を出しました。",
-                    "quiet",
+                    "GO を出せ",
                   )
                 }
               />
@@ -437,7 +459,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
                         json: { reason: closeReason.trim() || null },
                       }),
                     "閉じました。",
-                    "quiet",
+                    "閉じられ",
                   )
                 }
               />
@@ -446,7 +468,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
         </section>
       )}
 
-      {talked ? (
+      {talked || plain ? (
         <details className={styles.record}>
           <summary>記録</summary>
           {record}

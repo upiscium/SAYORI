@@ -610,10 +610,28 @@ div.row {
   overflow-wrap: anywhere;
 }
 
-.prose :is(h1, h2, h3, h4, h5, h6) {
+.prose :is(h3, h4, h5, h6) {
   margin: 1.2em 0 0.4em;
   font-size: 1.05rem;
   line-height: 1.5;
+}
+
+.prose :is(h3, h4) {
+  font-size: 1.15rem;
+}
+
+/* 知らせの本文（朝のまとめなど）の区画。中の件の題と、強さを変える。 */
+.detail > .prose > :is(h3, h4) {
+  margin-top: 1.6em;
+  padding-top: 0.8em;
+  border-top: 1px solid var(--line);
+  font-size: 1.25rem;
+}
+
+.detail > .prose > :is(h3, h4):first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .prose :is(p, ul, ol, blockquote, pre, table) {
@@ -1276,9 +1294,17 @@ div.row {
   flex-basis: 100%;
 }
 
-/* したこと：返事のすぐ下に、細い線で続ける。 */
+/* したこと：返事のすぐ下に続ける。左の帯は 1 件ずつに付け、件と件の間で切る。 */
 .did {
   margin-top: -14px;
+}
+
+.did + .did {
+  margin-top: 0;
+}
+
+.did li,
+.cut {
   padding-left: 12px;
   border-left: 3px solid var(--control);
 }
@@ -1289,21 +1315,43 @@ div.row {
   list-style: none;
 }
 
+/* 上に「何を・今の状態」、下の行に「取り消す」。文の長さで、ボタンの場所を変えない。 */
 .did li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  min-height: 44px;
+  position: relative;
   font-size: 0.9rem;
 }
 
-.did li > :first-child {
-  min-width: 0;
+/* 件と件の間は、本文の 1 行分を空ける。線はその真ん中に引き、上下の帯とつなげない。 */
+.did li + li {
+  margin-top: 1.75rem;
+}
+
+.did li + li::before {
+  content: "";
+  position: absolute;
+  inset: -0.875rem 0 auto 12px;
+  border-top: 1px solid var(--line);
+}
+
+.did li > p {
+  margin: 0;
+  line-height: 1.7;
   overflow-wrap: anywhere;
 }
 
-.did li[data-gone="true"] > span:first-child,
+.didText {
+  padding-right: 4px;
+}
+
+.did li > p > .badge {
+  white-space: nowrap;
+}
+
+.didUndo {
+  display: flex;
+}
+
+.did li[data-gone="true"] .didText,
 .draftText[data-gone="true"] {
   color: var(--muted);
   text-decoration: line-through;

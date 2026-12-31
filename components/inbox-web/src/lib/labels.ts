@@ -20,19 +20,19 @@ export const stateLabel: Record<State, string> = {
   requested: "受け付けた",
   done: "済んだ",
   failed: "できなかった",
-  needs_answer: "聞いています",
+  needs_answer: "答え待ち",
   undo_requested: "取り消し中",
   undone: "取り消した",
   running: "作業中",
-  waiting: "待っている",
+  waiting: "続き待ち",
   answered: "答えた",
   resumed: "作業役に渡した",
 };
 
 const progressLabel: Record<Progress, string> = {
   preparing: "準備中",
-  answer: "答えを待っている",
-  check: "確認の時刻を待っている",
+  answer: "答え待ち",
+  check: "確認の時刻待ち",
 };
 
 /** 状態の表示。澪 が入れた項目は、出したのが 澪 なので言い方を変える。 */
@@ -51,6 +51,9 @@ export function stateLabelOf(item: {
   }
   if (item.source === "muse" && item.state === "sent") {
     return "澪 が出した（報告）";
+  }
+  if (item.kind === "worker_task" && item.state === "closed") {
+    return "取り消した";
   }
   if (item.kind === "request" && item.state === "go_given") {
     return "GO 済み・実行待ち";

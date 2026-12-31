@@ -159,7 +159,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
           method: "POST",
           json: { text: body, key: withKey, ...(chosen && { model: chosen }) },
         }),
-      "送れたか分かりません。もう一度送ってください（同じ文は、2 つになりません）。",
+      "送れたか分かりません。もう一度送っても、2 つにはなりません。",
     );
   const ready = !busy && !away && page !== null && draft.text.trim() !== "";
   const send = async () => {
@@ -179,9 +179,8 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
   return (
     <section className={styles.talk} aria-label="話す">
       <div className={styles.talkBody}>
-        {page === null && (
-          <p className={styles.placeholder}>{failed ? "会話を読み込めませんでした。" : "読み込み中"}</p>
-        )}
+        {/* 読めないことは、下の欄の上に出る。 */}
+        {page === null && !failed && <p className={styles.placeholder}>読み込み中</p>}
         {page !== null && all.length === 0 && (
           <p className={styles.placeholder}>
             予定、タスク、家計簿、作業、相談を、そのまま書けます。
@@ -232,7 +231,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
         )}
         {away && (
           <p className={styles.error} role="status">
-            {failed ? "会話の様子を読めません。" : "会話役が止まっています。"}今は、<a href={inboxHref}>受信箱の「頼む」</a>から頼めます。
+            {failed ? "会話を読み込めません。自動で読み直します。" : "会話役が止まっています。"}<a href={inboxHref}>受信箱の「頼む」</a>から頼めます。
           </p>
         )}
         <label htmlFor="talk" className={styles.hidden}>
@@ -399,24 +398,27 @@ function Turn({
             ))}
             {decisions.map((d) => (
               <li key={`d${d.id}`} data-gone={d.dropped || undefined}>
-                <span>決めたこと：{d.text}</span>
-                {d.dropped ? (
-                  <span className={styles.badge}>取り消した</span>
-                ) : (
-                  <button
-                    type="button"
-                    className={styles.linkButton}
-                    aria-label={`取り消す：${d.text}`}
-                    disabled={busy}
-                    onClick={() =>
-                      void act(
-                        () => api(`/talk/decisions/${d.id}/drop`, { method: "POST" }),
-                        "取り消せませんでした。もう一度試してください。",
-                      )
-                    }
-                  >
-                    取り消す
-                  </button>
+                <p>
+                  <span className={styles.didText}>決めたこと：{d.text}</span>{" "}
+                  {d.dropped && <span className={styles.badge}>取り消した</span>}
+                </p>
+                {!d.dropped && (
+                  <div className={styles.didUndo}>
+                    <button
+                      type="button"
+                      className={styles.linkButton}
+                      aria-label={`取り消す：${d.text}`}
+                      disabled={busy}
+                      onClick={() =>
+                        void act(
+                          () => api(`/talk/decisions/${d.id}/drop`, { method: "POST" }),
+                          "取り消せませんでした。",
+                        )
+                      }
+                    >
+                      取り消す
+                    </button>
+                  </div>
                 )}
               </li>
             ))}
@@ -424,7 +426,7 @@ function Turn({
         </li>
       )}
       {cut && (
-        <li className={styles.did}>
+        <li className={`${styles.did} ${styles.cut}`}>
           <p className={styles.error}>
             途中で切れました。自動ではやり直しません。
             {did.length > 0 && "上の「したこと」は、もう始まっています。"}
@@ -460,30 +462,33 @@ function Did({
   const confirm = did.kind === "worker_task" ? "作業を止める" : waits ? "依頼をやめる" : "元に戻す";
   return (
     <li>
-      <span>
-        <a href={href}>{did.what.join("、") || did.title}</a>
-      </span>
-      <span className={styles.badge} data-look={lookOf(did)}>
-        {did.kind === "worker_task" && did.state === "closed"
-          ? "取り消した"
-          : stateLabelOf({ ...did, source: "sayori" })}
-      </span>
-      {waits && <a href={href}>開いて答える</a>}
+      <p>
+        <a className={styles.didText} href={href}>
+          {did.what.join("、") || did.title}
+        </a>{" "}
+        <span className={styles.badge} data-look={lookOf(did)}>
+          {did.kind === "worker_task" && did.state === "closed"
+            ? "取り消した"
+            : stateLabelOf({ ...did, source: "sayori" })}
+        </span>
+      </p>
       {undo && (
-        <ConfirmButton
-          label="取り消す"
-          confirmLabel={confirm}
-          tone="plain"
-          size="small"
-          disabled={busy}
-          onConfirm={() =>
-            void act(
-              () => api(undo.replace(/^\/api/, ""), { method: "POST" }),
-              "取り消せませんでした。もう一度試してください。",
-              "もう取り消せない状態です。開いて確かめてください。",
-            )
-          }
-        />
+        <div className={styles.didUndo}>
+          <ConfirmButton
+            label="取り消す"
+            confirmLabel={confirm}
+            tone="plain"
+            size="small"
+            disabled={busy}
+            onConfirm={() =>
+              void act(
+                () => api(undo.replace(/^\/api/, ""), { method: "POST" }),
+                "取り消せませんでした。",
+                "もう取り消せない状態です。",
+              )
+            }
+          />
+        </div>
       )}
     </li>
   );

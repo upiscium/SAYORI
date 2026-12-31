@@ -102,7 +102,7 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
   if (seen === null) {
     return (
       <p className={styles.empty} role="status">
-        {failed ? "セッションの様子を読み込めませんでした。" : "読み込み中"}
+        {failed ? "セッションの様子を読み込めませんでした。自動で読み直します。" : "読み込み中"}
       </p>
     );
   }
@@ -154,10 +154,10 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
       {sessions.length > 0 ? (
         <ul className={styles.list}>{sessions.map(row)}</ul>
       ) : (
-        <p className={styles.sessionsNote}>
-          {/* 分からないホストがあるときは、「無い」と言い切らない。 */}
-          {stale.size > 0 || failed ? "分かっている中には、ありません。" : "ありません。"}
-        </p>
+        // 分からないホストがあるときは、「無い」と言い切らない。
+        (stale.size > 0 || failed) && (
+          <p className={styles.sessionsNote}>分かっている中には、ありません。</p>
+        )
       )}
     </section>
   );
@@ -166,7 +166,7 @@ export function Sessions({ waiting: { seen, failed } }: { waiting: Waiting }) {
     <>
       {failed && (
         <p className={styles.sessionsNote} role="status" data-trouble>
-          最新の様子を読み込めませんでした。下は、前に読めたときのものです。
+          最新の様子を読み込めませんでした。下は、前に読めた時のものです。
         </p>
       )}
       {group("あなたの番", seen.waiting, true)}

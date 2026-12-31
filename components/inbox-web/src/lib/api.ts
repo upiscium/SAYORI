@@ -183,6 +183,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 失敗した操作の知らせ。`could` は「片付けられ」のように、「ませんでした」と「たか分かりません」の両方が続く形。
+ * 断られた時だけ「できなかった」と言い切る。返事が届かない時は、入っているかもしれない。
+ * 押すボタンが残っていて「もう一度」が見て分かるので、それは書かない。
+ */
+export function failure(error: unknown, could: string) {
+  const refused = error instanceof ApiError && error.status < 500;
+  return `${could}${refused ? "ませんでした" : "たか分かりません"}。`;
+}
+
 export async function api<T>(path: string, init?: { method?: string; json?: unknown }): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method: init?.method ?? "GET",
