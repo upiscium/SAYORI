@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from sayori_worker import ahead, cli, publish, session, workspace
+from sayori_worker import ahead, cli, later, publish, session, workspace
 from sayori_worker.config import Config, Project
 from sayori_worker.inbox import Conflict, InboxError, NeedsGo, Refused
 
@@ -1218,6 +1218,77 @@ def test_a_look_outside_is_asked(goes, inbox, launched, monkeypatch, tool, given
     why = "隔離の外" if answer.get("allow") else "途中の答え"
     assert ends == "done" or why in asked_why(inbox, i)
     assert branches(bare) == (["main", f"worker/{i}"] if ends == "done" else ["main"])
+
+
+CI = "gh pr checks 12"
+
+
+def test_what_only_looks_at_the_ci():
+    for command, want in [
+        (f"{CI} --repo o/r", True),
+        (f"{CI} --required --json name,state --repo O/R", True),
+        (f"{CI} -R o/r", True),
+        (CI, False),  # of which repository, hangs on where it runs
+        (f"{CI} --repo https://github.com/o/r", False),
+        (f"{CI} --repo o/other", False),
+        (f"{CI} --repo o/r2", False),
+        (f"{CI} --repo o/r --repo o/other", False),
+        (f"{CI} --repo o/r; cat x", False),
+        (f"{CI} --repo o/r\ncat x", False),
+        (f"{CI} --repo o/r\n", False),
+        (f"{CI} --repo o/r && cat x", False),
+        (f"{CI} --repo o/r | cat", False),
+        (f"{CI} --repo o/r > x", False),
+        (f"{CI} --repo o/r $(cat x)", False),
+        (f"{CI} --repo `cat x`/p", False),
+        (f"{CI} --json name --jq env.HOME", False),
+        (f"{CI} --json name$X", False),
+        (f"GH_REPO=o/other {CI}", False),
+        (f"cat x; {CI}", False),
+        (f" {CI}", False),
+        ("gh pr checks １２", False),
+        ("gh pr checks main", False),
+        ("gh pr checks https://github.com/o/other/pull/1", False),
+        ("gh pr view 12 --repo o/r", False),
+        ("gh pr checks", False),
+        ("gh api repos/o/r", False),
+        (None, False),
+        (["gh", "pr", "checks"], False),
+    ]:
+        assert publish._only_ci(command, "o/r") is want, command
+
+
+@pytest.mark.parametrize("how", ["Bash", later.TOOL, "check"])
+@pytest.mark.parametrize(
+    ("command", "ends"),
+    [(f"{CI} --repo o/r", "done"), (f"{CI} --repo o/r; cat x", "stopped")],
+)
+def test_only_a_look_at_the_ci_is_no_reason_to_ask(
+    goes, inbox, launched, monkeypatch, how, command, ends
+):
+    config, bare, _ = goes
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    if how == "check":
+        inbox.tasks[i]["worker"]["checks"] = [{"command": command, "state": "done"}]
+    else:
+        inbox.ask(i, "toolu_1", how, {"command": command} | OUT)
+        inbox.answer("toolu_1", {"allow": True})
+        inbox.resumed(100)
+    assert cli.run(config, inbox, i) == ends
+    assert ends == "done" or "隔離の外" in asked_why(inbox, i)
+    assert branches(bare) == (["main", f"worker/{i}"] if ends == "done" else ["main"])
+
+
+@pytest.mark.parametrize("tool", ["Read", "mcp__x__y"])
+def test_the_command_of_another_tool_does_not_count(goes, inbox, launched, monkeypatch, tool):
+    config, bare, _ = goes
+    fake_session(monkeypatch, writes())
+    i = ordered(config, inbox)
+    inbox.ask(i, "toolu_1", tool, {"command": f"{CI} --repo o/r"})
+    inbox.answer("toolu_1", {"allow": True})
+    inbox.resumed(100)
+    assert cli.run(config, inbox, i) == "stopped"
 
 
 def test_a_name_that_is_new_to_the_repository_is_asked(goes, inbox, launched, monkeypatch):
