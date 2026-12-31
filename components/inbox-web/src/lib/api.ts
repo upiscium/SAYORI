@@ -242,11 +242,12 @@ export interface TalkDid {
   undo: string | null;
 }
 
-/** Claude の利用枠の 1 つ。`used` は使った割合（1 で全部）。 */
+/** Claude の利用枠の 1 つ。`used` は使った割合（1 で全部）。`reset` は、戻った後の値がまだ無い。 */
 export interface Limit {
   used: number;
   resets_at: number;
   seen_at: number;
+  state: "now" | "old" | "reset";
 }
 
 export interface TalkPage {

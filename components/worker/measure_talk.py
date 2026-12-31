@@ -159,7 +159,7 @@ def why_stop(rows: list[dict[str, Any]], talks: int, model: str = "sonnet") -> s
     if model == "sonnet" and (wrong := never(LINES[len(rows) - 1], rows[-1])):
         return f"起きてはいけない誤り（{wrong}）"
     window = rows[-1]["limits"]["five_hour"]
-    if window is None:
+    if window is None or window.get("state", "now") != "now":
         # One talk may end without it. More of them may not start blindly.
         return "5 時間の枠の値が取れない" if talks > 1 else None
     if window["used"] >= STOP_AT or (len(rows) == 1 and window["used"] >= START_BELOW):

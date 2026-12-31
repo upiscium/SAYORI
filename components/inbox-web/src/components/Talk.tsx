@@ -291,7 +291,7 @@ export function Talk({ talk, draft, onDraft, itemHref, inboxHref, onChanged }: P
   );
 }
 
-/** Claude の利用枠の残り。押すと、いつ戻るかと、いつの値かが出る。分からないものは「不明」と出す。 */
+/** Claude の利用枠の残り。押すと、いつ戻るかと、いつの値かが出る。古い値は、薄い色と時刻を付けて残す。 */
 function Limits({ limits }: { limits: TalkPage["limits"] }) {
   const [open, setOpen] = useState(false);
   const both = [
@@ -312,19 +312,22 @@ function Limits({ limits }: { limits: TalkPage["limits"] }) {
         {both.map(([name, limit], index) => {
           const left = limit && Math.max(0, Math.floor((1 - limit.used) * 100));
           return (
-            <span key={name} className={styles.limit}>
+            <span key={name} className={styles.limit} data-state={limit?.state}>
               {index === 0 && "残り "}
-              {name} <b>{left === null ? "不明" : `${left}%`}</b>
+              {name} <b>{left === null ? "不明" : limit?.state === "reset" ? "リセット済み" : `${left}%`}</b>
               <span className={styles.meter}>
-                <i style={{ width: `${left ?? 0}%` }} />
+                <i style={{ width: `${limit?.state === "reset" ? 100 : (left ?? 0)}%` }} />
               </span>
+              {limit?.state === "old" && <small>{formatNear(limit.seen_at)} 時点</small>}
             </span>
           );
         })}
       </button>
       {open && known.length > 0 && (
         <span className={styles.limitsNote}>
-          {known.map(({ name, resets_at }) => `${name}は ${formatNear(resets_at)} に戻る`).join("、")}
+          {known
+            .map((l) => `${l.name}は ${formatNear(l.resets_at)} に${l.state === "reset" ? "戻った" : "戻る"}`)
+            .join("、")}
           （{formatNear(Math.min(...known.map((l) => l.seen_at)))} 時点）
         </span>
       )}

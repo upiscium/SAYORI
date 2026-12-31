@@ -1327,6 +1327,26 @@ div.row {
   background: repeating-linear-gradient(90deg, var(--run) 0 7px, var(--sky) 7px 10px);
 }
 
+.limit small {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+
+.limit[data-state="old"] b,
+.limit[data-state="reset"] b {
+  color: var(--muted);
+}
+
+.limit[data-state="reset"] b {
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.limit[data-state="old"] .meter,
+.limit[data-state="reset"] .meter {
+  opacity: 0.45;
+}
+
 .limitsNote {
   order: 1;
   flex-basis: 100%;
