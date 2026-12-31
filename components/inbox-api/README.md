@@ -194,7 +194,7 @@ uv run python -m sayori_inbox.passphrase
 
 画面が使うもの：
 
-- `GET /api/talk`：文の一覧（古い順、`limit` は 50 件が既定で 200 件まで、`before` でそれより前）。文ごとに、どの回の文か（`turn`。その回の最初の文の番号）、その回に決めたこと（`decisions`）と、始めたこと（`did`）が付く。`did` の `undo` は、取り消すときに POST する先（取り消せなければ null）。`live` は書いている途中の返事、`here` は会話役が 60 秒以内に来たか（受信箱を起動した直後の 60 秒は true）、`model` は今のセッションのモデル。`asks` は、作業役の、まだ答えていない質問と許可。`limits` は、Claude の利用枠（`five_hour`・`seven_day`）の使った割合・戻る時刻・いつの値か。分からない、古い（5 時間の枠は 1 時間、週の枠は 24 時間）、戻る時刻を過ぎた枠は null。
+- `GET /api/talk`：文の一覧（古い順、`limit` は 50 件が既定で 200 件まで、`before` でそれより前）。文ごとに、どの回の文か（`turn`。その回の最初の文の番号）、その回に決めたこと（`decisions`）と、始めたこと（`did`）が付く。`did` の `undo` は、取り消すときに POST する先（取り消せなければ null）。`live` は書いている途中の返事、`here` は会話役が 60 秒以内に来たか（受信箱を起動した直後の 60 秒は true）、`model` は今のセッションのモデル。`asks` は、作業役の、まだ答えていない質問と許可。`limits` は、Claude の利用枠（`five_hour`・`seven_day`）の使った割合・戻る時刻・いつの値か。`state` は、`now`（今の値）、`old`（5 時間の枠は 1 時間、週の枠は 24 時間より古いか、直近の知らせに無かった）、`reset`（戻る時刻を過ぎた。その後の値はまだ無い）。一度も届いていない枠は null。
 - `POST /api/talk/messages`：文を送る（`text` 20000 字まで、`key`、本人が選んだ時だけ `model`）。同じ `key` は 1 件（2 回目は 200）。
 - `POST /api/talk/messages/{message_id}/withdraw`：まだ誰も受け取っていない文を取り下げる（受け取った後は 409）。
 - `GET /api/talk/decisions`、`POST /api/talk/decisions/{decision_id}/drop`：決めたことの新しい 20 件と、取り消し。取り消しても記録には残り、次のセッションには渡らない。
@@ -212,4 +212,4 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/talk/topic/back`：その話題に最後に書いた回の分を取り消し（その回に 2 度書いていれば両方）、前の版に戻す。記録には残る。
 - `POST /internal/talk/requests`：受信箱の「頼む」欄と同じ用件（予定・家計簿）を作る。同じ `key` は 1 件。
 - `POST /internal/talk/done`：会話役が自分で済ませたタスクの操作を、済んだ用件として残す（ほかの用件と同じに取り消せる）。同じ `key` は 1 件。
-- `PUT /internal/talk/limits`：Claude の返事に付いてきた、利用枠の値。1 回分をまるごと入れ替える（無い枠は、分からないになる）。
+- `PUT /internal/talk/limits`：Claude の返事に付いてきた、利用枠の値。無い枠は、前の値を残し、`old` にする。

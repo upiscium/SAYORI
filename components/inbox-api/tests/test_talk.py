@@ -338,7 +338,8 @@ def test_what_came_late_is_no_part_of_the_next_answer(client):
 
 def test_what_is_left_of_the_plan(client, clock):
     def known():
-        return {k: v and v["used"] for k, v in read(client)["limits"].items()}
+        limits = read(client)["limits"].items()
+        return {k: v and (v["used"], v["state"]) for k, v in limits}
 
     def put(**windows):
         assert client.put("/internal/talk/limits", json=windows).status_code == 200
@@ -347,18 +348,37 @@ def test_what_is_left_of_the_plan(client, clock):
     day = {"used": 0.41, "resets_at": clock.now + 400_000}
     five = {"used": 0.23, "resets_at": clock.now + 3000}
     put(five_hour=five, seven_day=day)
-    assert known() == {"five_hour": 0.23, "seven_day": 0.41}
-    assert read(client)["limits"]["five_hour"]["seen_at"] == clock.now
+    said = clock.now
+    assert known() == {"five_hour": (0.23, "now"), "seven_day": (0.41, "now")}
     clock.advance(3000)  # it started again, and nobody has said how much is used since
-    assert known() == {"five_hour": None, "seven_day": 0.41}
+    assert known() == {"five_hour": (0.23, "reset"), "seven_day": (0.41, "now")}
+    assert read(client)["limits"]["five_hour"]["seen_at"] == said
     put(five_hour=five | {"resets_at": clock.now + 18_000}, seven_day=day)
     clock.advance(3601)
-    assert known() == {"five_hour": None, "seven_day": 0.41}
-    put(five_hour=five | {"resets_at": clock.now + 9000}, seven_day=day)
-    put(seven_day=day)  # Claude does not always name the first
-    assert known() == {"five_hour": None, "seven_day": 0.41}
-    clock.advance(24 * 3600 + 1)
-    assert known() == {"five_hour": None, "seven_day": None}
+    assert known() == {"five_hour": (0.23, "old"), "seven_day": (0.41, "now")}
+    clock.advance(24 * 3600)
+    assert known() == {"five_hour": (0.23, "reset"), "seven_day": (0.41, "old")}
+
+
+def test_a_limit_that_the_last_answer_did_not_name_is_old(client, clock):
+    def states():
+        return {k: v and v["state"] for k, v in read(client)["limits"].items()}
+
+    day = {"used": 0.41, "resets_at": clock.now + 400_000}
+    five = {"used": 0.23, "resets_at": clock.now + 9000}
+    client.put("/internal/talk/limits", json={"seven_day": day})
+    assert states() == {"five_hour": None, "seven_day": "now"}
+    client.put("/internal/talk/limits", json={"five_hour": five, "seven_day": day})
+    said = clock.now
+    clock.advance(10)
+    client.put("/internal/talk/limits", json={"seven_day": day})
+    assert states() == {"five_hour": "old", "seven_day": "now"}
+    assert read(client)["limits"]["five_hour"]["seen_at"] == said
+    clock.advance(10)
+    client.put("/internal/talk/limits", json={})
+    assert states() == {"five_hour": "old", "seven_day": "old"}
+    client.put("/internal/talk/limits", json={"five_hour": five, "seven_day": day})
+    assert states() == {"five_hour": "now", "seven_day": "now"}
 
 
 def test_waiting_ends_when_a_message_comes(client):

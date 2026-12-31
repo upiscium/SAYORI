@@ -1301,8 +1301,9 @@ div.row {
   /* 幅は中身に合わせる。等分だと、360px の画面で 1 つ目の数字だけが折り返す。 */
   flex: 1 1 auto;
   max-width: 150px;
-  display: flex;
-  flex-wrap: wrap;
+  /* 時刻は下の行なので、上の行の幅に足さない（足すと、隣の数字が折り返す）。 */
+  display: grid;
+  grid-template-columns: auto auto;
   justify-content: space-between;
   align-items: baseline;
   gap: 0 6px;
@@ -1310,12 +1311,13 @@ div.row {
 }
 
 .limit b {
+  justify-self: end;
   color: var(--text);
   font: 700 19px/1.1 var(--digits);
 }
 
 .meter {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   height: 10px;
   overflow: hidden;
   background: repeating-linear-gradient(90deg, var(--track) 0 7px, transparent 7px 10px);
@@ -1325,6 +1327,26 @@ div.row {
   display: block;
   height: 100%;
   background: repeating-linear-gradient(90deg, var(--run) 0 7px, var(--sky) 7px 10px);
+}
+
+.limit small {
+  grid-column: 1 / -1;
+  font-size: 12px;
+}
+
+.limit[data-state="old"] b,
+.limit[data-state="reset"] b {
+  color: var(--muted);
+}
+
+.limit[data-state="reset"] b {
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.limit[data-state="old"] .meter,
+.limit[data-state="reset"] .meter {
+  opacity: 0.45;
 }
 
 .limitsNote {
