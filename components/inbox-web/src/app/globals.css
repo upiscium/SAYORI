@@ -51,28 +51,24 @@ body {
   line-height: 1.75;
 }
 
-/* 星空。大きさと間隔の違う点を重ね、同じ並びが目立たないようにする。 */
-body::before,
-body::after {
-  content: "";
+/* 本物の夜空。public/sky.js が body の先頭に置く（東京の 21 時に南を向いた空。日付で変わる）。body に背景を付けると隠れる。 */
+.sky {
   position: fixed;
   inset: 0;
   z-index: -1;
+  overflow: hidden;
   pointer-events: none;
 }
 
-body::before {
-  background:
-    radial-gradient(1.4px 1.4px at 22% 31%, #fff 60%, transparent) 0 0 / 173px 211px,
-    radial-gradient(1px 1px at 71% 12%, #cfcfe6 60%, transparent) 0 0 / 127px 157px,
-    radial-gradient(1px 1px at 38% 78%, #9c9cc4 60%, transparent) 0 0 / 89px 113px,
-    radial-gradient(1.8px 1.8px at 83% 64%, #fff 55%, transparent) 0 0 / 311px 277px;
+.sky canvas {
+  display: block;
 }
 
-body::after {
-  background:
-    radial-gradient(2.4px 2.4px at 30% 22%, var(--text) 45%, transparent) 0 0 / 397px 353px,
-    radial-gradient(2px 2px at 68% 71%, var(--text) 45%, transparent) 0 0 / 461px 409px;
+/* 明るい星だけが、ゆっくり点滅する。 */
+.sky i {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, currentColor 45%, transparent);
   animation: twinkle 5s ease-in-out infinite alternate;
 }
 
@@ -83,7 +79,7 @@ body::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body::after {
+  .sky i {
     animation: none;
   }
 }
