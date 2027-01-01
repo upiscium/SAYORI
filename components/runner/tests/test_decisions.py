@@ -3,7 +3,7 @@
 import tempfile
 import time
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -74,10 +74,13 @@ class DecisionsTestCase(DigestCommandTestCase):
         self.prompts: list[str] = []
         self.closed: set[str] = set()  # `owner/repo#number`
         self.looked: list[str] = []
+        self.merged: list[Entry] | Exception = []
+        self.since_asked: list[date] = []
         patches = (
             mock.patch.object(claude_cli, "run", side_effect=self.claude),
             mock.patch.object(github, "body", side_effect=self.pr_body),
             mock.patch.object(github, "finished", side_effect=self.pr_finished),
+            mock.patch.object(github, "merged", side_effect=self.pr_merged),
         )
         for patch in patches:
             patch.start()
@@ -89,6 +92,14 @@ class DecisionsTestCase(DigestCommandTestCase):
     def pr_finished(self, repo: str, number: str, gh: str = "gh") -> bool:
         self.looked.append(f"{repo}#{number}")
         return f"{repo}#{number}" in self.closed
+
+    def pr_merged(
+        self, owner: str, since: date, until: date, gh: str = "gh"
+    ) -> tuple[list[Entry], bool]:
+        self.since_asked.append(since)
+        if isinstance(self.merged, Exception):
+            raise self.merged
+        return self.merged, False
 
     def claude(self, prompt: str, **options: Any) -> mock.Mock:
         self.prompts.append(prompt)
@@ -387,7 +398,7 @@ class GatherTest(DecisionsTestCase):
         asked = tuple(decisions.Question(f"p{n} #{n} か") for n in range(20_000))
         many = Matter("a", 3, "p", "t", refs=refs, questions=asked)
         for work in (
-            lambda: decisions._no_address("a" * 300_000),
+            lambda: decisions.no_address("a" * 300_000),
             lambda: decisions._REF.findall("a" * 300_000),
             lambda: decisions._one_a_session([one, one]),
             lambda: decisions._tidy([many], "gh"),
@@ -581,7 +592,8 @@ class TidyTest(DecisionsTestCase):
         for mark in ("a", "（", " ", "。", "*", "推奨"):
             section = f"## 未決事項\n- [ ] A{mark * 50_000}B\n"
             for question in decisions._questions(section) or ():
-                decisions._asking(question)
+                decisions.asking(question)
+                decisions.advice(question)
                 decisions._NAMED.findall(question.text)
                 decisions._ONLY_MERGE.fullmatch(question.text)
         self.assertLess(time.monotonic() - begun, 5)

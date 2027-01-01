@@ -14,6 +14,7 @@ from typing import TextIO
 from . import (
     ask_work,
     backup_watch,
+    cards,
     commands,
     decisions,
     github,
@@ -131,7 +132,9 @@ def main(
             collectors = default_collectors(config, env)
         # In the evening it would only repeat the morning, at twice the cost.
         decide = decisions.from_env(env, ctx.inbox) if args.slot == "morning" else None
-        return commands.digest(run_for(args.slot, started), ctx, collectors, started, decide)
+        make_cards = cards.from_env(env, ctx.inbox, config.github_owner) if decide else None
+        run = run_for(args.slot, started)
+        return commands.digest(run, ctx, collectors, started, decide, make_cards)
     if args.command == "watchdog":
         code = commands.watchdog(run_for(args.slot, now()), ctx)
         return max(code, backup_watch.watch(ctx, env, now()))

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TextIO
 
-from . import decisions, render, state
+from . import cards, decisions, render, state
 from .collect import Collectors, Result, TwoStep, failed
 from .config import Config
 from .inbox import InboxClient, InboxError, InboxUnreachable
@@ -46,17 +46,39 @@ def _decide(
     return block
 
 
+def _cards(
+    make: cards.Make,
+    results: dict[str, Result],
+    block: decisions.Block,
+    run: Run,
+    drafts: dict[str, int],
+    ctx: Context,
+) -> list[str]:
+    """What the screen shows as cards. The digest is made without it: whatever goes wrong here
+    is said in the log, and the text is shown."""
+    try:
+        records = make(results, block, run, drafts)
+    except Exception as exc:
+        # Only the exception's type: its message may carry what was being read.
+        print(f"digest: cards failed ({type(exc).__name__})", file=ctx.err)
+        return []
+    print(f"digest: cards ok ({len(records)} records)", file=ctx.out)
+    return records
+
+
 def digest(
     run: Run,
     ctx: Context,
     collectors: Collectors,
     started: datetime,
     decide: decisions.Decide | None = None,
+    make_cards: cards.Make | None = None,
 ) -> int:
     """Collect, make the single items (not notified), then the digest item, and notify.
 
     `started` is when this run began collecting: a source that succeeds is collected up to it.
     `decide` makes 今日決めること (docs/briefing/DESIGN.md); None leaves the digest as it was.
+    `make_cards` gives the same as cards, beside the text (section 4.1 there).
     """
     try:
         latest = ctx.inbox.latest(DIGEST_PREFIX)
@@ -99,18 +121,25 @@ def digest(
     recorded = True
     try:
         made = 0
+        drafts: dict[str, int] = {}  # the items that wait for GO, by what they are about
         for source, result in good.items():
             for entry in result.action:
                 fields = {"source": source, "source_ref": render.safe_url(entry.url)}
                 title, text = render.entry_title(entry), render.item_body(entry)
                 if entry.draft:
-                    _, created = ctx.inbox.create_approval(
+                    single, created = ctx.inbox.create_approval(
                         title, text, entry.draft, entry.dedupe_key, **fields
                     )
+                    drafts[entry.dedupe_key] = single["id"]
                 else:
                     _, created = ctx.inbox.create_notice(title, text, entry.dedupe_key, **fields)
                 made += created
         print(f"digest: created {made} items", file=ctx.out)
+        # Read before the item is made: what takes long or is cut off here leaves no item that
+        # nobody was told of.
+        records = (
+            _cards(make_cards, results, block, run, drafts, ctx) if make_cards and block else []
+        )
         item, created = ctx.inbox.create_notice(run.digest_title, body, run.digest_key)
         _report_item("digest", item["id"], created, ctx)
         if created:
@@ -121,6 +150,12 @@ def digest(
                 # The item stays. The next run collects again from the record before this one.
                 print(f"digest: could not record state ({exc})", file=ctx.err)
                 recorded = False
+            try:
+                for record in records:
+                    ctx.inbox.add_comment(item["id"], record)
+            except InboxError as exc:
+                # The screen takes the records only when all are there, and shows the text.
+                print(f"digest: could not add the cards ({exc})", file=ctx.err)
         notify_item(item, ctx.config, ctx.inbox, ctx.ntfy, ctx.out)
     except InboxError as exc:
         print(f"digest: inbox failed ({exc})", file=ctx.err)
