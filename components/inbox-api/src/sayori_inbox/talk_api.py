@@ -61,11 +61,23 @@ TopicName = Annotated[
 ]
 
 
+Did = Annotated[
+    list[Annotated[int, Field(ge=1, le=talk.MAX_STARTS)]], Field(max_length=talk.MAX_STARTS)
+]
+
+
 class ReplyIn(_In):
+    n: int | None = Field(default=None, ge=1, le=1000)  # which one of the turn
     text: str = Field(min_length=1, max_length=200_000)
     topic: TopicName | None  # None: the talk role did not say
     answers: list[int] = Field(max_length=100)
-    did: list[Annotated[int, Field(ge=1, le=talk.MAX_STARTS)]] = Field(max_length=talk.MAX_STARTS)
+    did: Did
+
+
+class RepliesIn(_In):
+    turn: int = Field(ge=1, le=2**63 - 1)  # its first message
+    model: Model
+    replies: list[ReplyIn] = Field(min_length=1, max_length=50)
 
 
 class FinishIn(_In):
@@ -75,12 +87,13 @@ class FinishIn(_In):
     context: int = Field(ge=0, le=100_000_000)
     # One of the two. `text` is what a talk role of the version before says.
     text: str | None = Field(default=None, min_length=1, max_length=200_000)
-    replies: list[ReplyIn] = Field(default=[], max_length=50)
+    replies: list[ReplyIn] | None = Field(default=None, max_length=50)
+    late: dict[int, Did] = Field(default={}, max_length=1000)
     read: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
     @model_validator(mode="after")
     def _one(self) -> Self:
-        if (self.text is None) == (not self.replies):
+        if (self.text is None) == (self.replies is None):
             raise ValueError("text or replies")
         return self
 
@@ -234,12 +247,25 @@ def write_live(request: Request, body: LiveIn) -> dict[str, Any]:
     return {"ok": True}
 
 
+@internal.post("/reply")
+def reply(request: Request, body: RepliesIn) -> dict[str, Any]:
+    """What is answered so far. The turn goes on."""
+    hub = _hub(request)
+    replies = [r.model_dump() for r in body.replies]
+    talk.reply(_path(request), _now(request), body.turn, body.model, replies)
+    hub.live, hub.seen = "", _now(request)
+    return {"ok": True}
+
+
 @internal.post("/finish")
 def finish(request: Request, body: FinishIn) -> dict[str, Any]:
     given = body.model_dump()
     if (text := given.pop("text")) is not None:
         given["replies"] = [{"text": text}]
-    answer = talk.finish(_path(request), _now(request), **given)
+    try:
+        answer = talk.finish(_path(request), _now(request), **given)
+    except service.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
     _over(request)
     return {"id": answer}
 

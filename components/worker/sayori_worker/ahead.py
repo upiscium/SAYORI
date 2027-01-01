@@ -15,13 +15,15 @@ GO = "go"
 PHRASE = r"(?:draft|ドラフト)\s*(?:pr|プルリク(?:エスト)?)\s*まで"
 # The last sentence, whole. With anything else in it (「まで？」「までは」) it does not count, nor
 # when it names what is meant (「作業 12 を…」): that may be another task than the one that starts.
-CLAUSE = re.compile(
-    r"(?:.*(?:て|んで|いで)|今回は?|これ[はを]?|この(?:作業|変更|件)[はを]?|そのまま)?"
+THIS = r"今回は?|これ[はを]?|この(?:作業|変更|件)[はを]?|そのまま"
+TAIL = (
     rf"[\s,]*{PHRASE}\s*"
     r"(?:で|を)?(?:お願い(?:します|したい)?|頼む|頼みます|よろしく|進め(?:て|る)|やって|作って|出して"
     r"|作成して|行って)?(?:ください|下さい|ほしい|欲しい|おいて|もらって|いい|良い|よい|ok|大丈夫)*"
     r"(?:です|ね|よ)*"
 )
+CLAUSE = re.compile(rf"(?:.*(?:て|んで|いで)|{THIS})?{TAIL}")
+ALONE = re.compile(rf"(?:{THIS})?{TAIL}")
 # Words of the owner that do not hold for every form of speech. They need not: what is found here by
 # mistake only means that the owner is asked, so a word more costs little, and one less a lot.
 # In the same sentence: it holds only if, or only when, something else does.
@@ -47,13 +49,21 @@ STOP = re.compile(
     r"|(?:確認|チェック|ok|オーケー|許可|承認|了承|了解|合図|返事)\s{0,3}[をがの]?\s{0,3}"
     r"(?:もら|いただ|出(?:た|し|る|す)|取|とっ|得|経|来|くれ)"
     r"|(?:確認|チェック).{0,3}(?:挟|入れ|済|終|する(?:$|[ねよか]))|見て(?:から|決)|[一1]旦|止めて"
-    r"|やっぱ.{0,12}(?:確認|見|聞|やめ|待)"
+    r"|やっぱ.{0,12}(?:確認|見|聞|やめ|待)|保留(?:$|[,にでしだ])"
+    r"|(?:キャンセル|取り?消し|中止)(?:$|,|だ|です|で(?:$|[,おすよ])|に?し?て(?:$|[,ねよおくほ])|に?(?:したい|しよう))"
+    r"|てから(?:にし|で(?:$|[,おすよ])|出|公開|$)|(?:^|\n)[^\S\n]{0,3}(?:やっぱり?|それは?|もう)?[,\s]{0,3}"
+    r"(?:やめ(?:て|る|よう|とこ)|ストップ|まだ早い|待った)[^\n]{0,6}(?:$|\n)"
+    r"|まだ.{0,12}(?:ないで|なくて(?:いい|よい|良い|大丈夫|ok))"
     r"|レビュー|声を?(?:かけ|掛け)|[一ひ](?:言|こと|声)|手元(?:だけ|まで|に(?:置|残|留))"
 )
 # A sentence about going out. With a condition in it, that condition may be for this order.
-OUT = re.compile(r"出[すしせさ]|公開|push|プッシュ|github|(?<![a-z])pr(?![a-z])|プルリク|上げ|あげ")
+OUT = re.compile(
+    r"出[すしせさ]|公開|push|プッシュ|github|(?<![a-z])pr(?![a-z])|プルリク|上げ|あげ"
+    r"|draft|ドラフト"
+)
 NEVER = re.compile(
-    r"だめ|ダメ|駄目|禁止|やめ|止め|不要|いらない|無し|なし|[すくう]な(?:$|[,よ])|まだ"
+    r"だめ|ダメ|駄目|禁止|やめ|止め|不要|[い要]らない|無し|なし|[すくう]な(?:$|[,よ])|まだ|早い|控え"
+    r"|保留|ない(?:で|方|ほう)|なくて"
 )
 # In an answer to the worker, or right after an order: each is enough.
 DOUBT = re.compile(
@@ -96,6 +106,11 @@ def takes_back(text: str) -> bool:
     """The same for what is said while the work goes on, where a word on it is enough."""
     plain = _plain(text)
     return stops(text) or bool(OUT.search(plain) or DOUBT.search(plain))
+
+
+def alone(text: str) -> bool:
+    """Whether it is these words and nothing else: then they are for the message before."""
+    return bool(ALONE.fullmatch(_plain(text).strip(" ,")))
 
 
 def said(messages: list[str]) -> str | None:

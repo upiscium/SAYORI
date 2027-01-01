@@ -167,6 +167,43 @@ test("話題ごとに返事が分かれ、離れた返事には元の文が付�
   expect(fixes[1]).toEqual({ name: "配線" });
 });
 
+test("途中で送った文と返事は、届いた順のまま並ぶ。切れた文は、文ごとに送り直せる", async ({ page }) => {
+  const reply = (id: number, topic: string, answers: number[], text: string) => ({
+    ...answered(id, 1, text), topic, answers, new: false,
+  });
+  const state = {
+    ...empty,
+    live: "続き",
+    messages: [
+      said(1, "資料を探して", { state: "working" }),
+      reply(2, "面談", [1], "探します"),
+      said(3, "牛乳も", { state: "working", turn: 1 }),
+      reply(4, "買い物", [3], "足しました"),
+      reply(5, "面談", [1], "見つけました"),
+    ],
+  };
+  await open(page, state);
+  const items = page.getByRole("list", { name: "やりとり" }).locator("> li");
+  await expect(items).toHaveCount(6); // 最後は、書いている途中の返事
+  for (const [n, text] of ["資料を探して", "探します", "牛乳も", "足しました", "見つけました"].entries()) {
+    await expect(items.nth(n)).toContainText(text);
+  }
+  await expect(items.nth(4).getByRole("button", { name: /^元の文：\s*資料を探して$/ })).toBeVisible();
+
+  const sent: { text: string }[] = [];
+  await page.route("**/api/talk/messages", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: { id: 9 } });
+  });
+  for (const m of state.messages) if (m.state === "working") m.state = "cut";
+  state.live = "";
+  await page.reload();
+  const milk = page.getByRole("group", { name: "牛乳も" });
+  await milk.getByRole("button", { name: "もう一度送る" }).click();
+  await milk.getByRole("button", { name: "同じ文を、もう一度送る" }).click();
+  await expect.poll(() => sent.map((m) => m.text)).toEqual(["牛乳も"]);
+});
+
 test("「取り消す」は、文の長さに関わらず、文の次の行に出る。確認が開いても、はみ出さない", async ({ page }) => {
   const long = "定例の予定を、来週の水曜の午後に移して、終わりの時刻も 30 分だけ遅らせて、場所も書き直す";
   const did = [1, 2].map((id) => ({

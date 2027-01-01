@@ -1,10 +1,9 @@
 """The mark at the start of each reply: which message it answers, and its topic."""
 
 import pytest
-from test_talk import ORDER, adds, pause, role, say  # noqa: F401
+from test_talk import ORDER, adds, role, say  # noqa: F401
 
 from sayori_worker import replies, talk
-from sayori_worker.inbox import Refused
 
 
 def cut(*said):
@@ -78,7 +77,7 @@ def test_the_screen_gets_no_mark(role):  # noqa: F811
     assert role.talk.record[-1]["text"] == "青がよいです"
     assert role.talk.shown[0] == "" and not any("〔" in t for t in role.talk.shown)
     assert role.talk.answer == [
-        {"text": "青がよいです", "topic": "図の色", "answers": [1], "did": []}
+        {"text": "青がよいです", "topic": "図の色", "answers": [1], "did": [], "n": 1}
     ]
 
 
@@ -97,7 +96,7 @@ def test_two_messages_get_two_replies(role):  # noqa: F811
 
 
 def test_the_number_goes_on_with_what_is_added(role):  # noqa: F811
-    say(role, "a", "〔1｜A〕", adds(role, "b"), pause(), "x", then=["〔1｜A〕い\n〔2｜B〕ろ"])
+    say(role, "a", adds(role, "b"), ("search", {"word": "x"}), "〔1｜A〕い\n〔2｜B〕ろ")
     assert [(r["topic"], r["answers"]) for r in role.talk.answer] == [("A", [1]), ("B", [2])]
     assert "〔文2〕\nb" in role.claude.asked[-1][0]
 
@@ -138,9 +137,9 @@ def order(name, mark=None, **more):
         ([order("dispatch"), order("request"), "〔1｜A〕a\n〔2｜B〕b"], [[1, 2], []]),
         # Told of before it was started: it still stands with the reply it belongs to.
         (["〔1｜A〕始めます", order("dispatch", "1｜A"), "〔2｜B〕b"], [[1], []]),
-        (["〔1｜A〕a", order("dispatch", 1), "済みました", order("request", "9")], [[1, 2]]),
-        # After a tool the same reply goes on, and is told of what was started since.
-        (["〔1｜A〕a", order("dispatch"), "済みました", "〔1｜B〕b"], [[1], []]),
+        (["〔1｜A〕a", order("dispatch", 1), "済みました", order("request", "9")], [[], [1, 2]]),
+        # What is written after a tool is a reply of its own.
+        (["〔1｜A〕a", order("dispatch"), "済みました", "〔1｜B〕b"], [[], [1], []]),
     ],
 )
 def test_where_what_was_started_is_shown(role, script, did):  # noqa: F811
@@ -196,19 +195,11 @@ def test_a_new_session_hears_the_topic_of_each_reply(role):  # noqa: F811
     assert talk._recent(given) == ["本人：色は？", "あなた（話題：図の色）：青"]
 
 
-def test_an_inbox_of_the_version_before_gets_one_text(role):  # noqa: F811
-    asked, finish, take = [], role.talk.finish, role.talk.take
-
-    def old(number, sdk_id, model, context, answer, read):
-        asked.append(answer)
-        if not isinstance(answer, str):
-            raise Refused("422")
-        finish(number, sdk_id, model, context, [{"text": answer}], read)
-
-    role.talk.finish = old
+def test_an_inbox_of_the_version_before_tells_of_no_fixes(role):  # noqa: F811
+    take = role.talk.take
     role.talk.take = lambda wait: {k: v for k, v in take(wait).items() if k != "fixed"}
-    say(role, "a", "〔1｜A〕い\n〔1｜B〕ろ")
-    assert role.talk.record[-1]["text"] == "い\n\nろ" and len(asked) == 2
+    say(role, "a", "〔1｜A〕い")
+    assert role.talk.record[-1]["text"] == "い"
 
 
 def test_the_rules_are_given(role):  # noqa: F811
