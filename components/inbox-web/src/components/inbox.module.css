@@ -423,6 +423,12 @@ div.row {
   border-left: 0;
 }
 
+/* 3 つ並べても、幅 360px で折り返さない。 */
+.seg[data-three] button {
+  padding: 0 9px;
+  font-size: 14px;
+}
+
 .seg button:hover {
   color: var(--text);
 }
@@ -1261,6 +1267,7 @@ div.row {
   border: 1px solid var(--control);
   background: var(--panel);
   color: var(--text);
+  font-size: 1rem; /* 開いた所の字の大きさに、左右されない */
 }
 
 .menu::backdrop {
@@ -1310,6 +1317,20 @@ div.row {
 
 .menu > ul button:hover {
   background: var(--hover);
+}
+
+.menu > ul button small {
+  display: block;
+  color: var(--muted);
+}
+
+.menu > ul button[aria-pressed="true"] {
+  background: var(--red);
+}
+
+.menu > ul button[aria-pressed="true"],
+.menu > ul button[aria-pressed="true"] small {
+  color: #fff;
 }
 
 .menu .menuClose {
@@ -1506,7 +1527,7 @@ div.row {
   margin-top: 0;
 }
 
-.did li,
+.did > ul > li,
 .cut {
   padding-left: 12px;
   border-left: 3px solid var(--control);
@@ -1520,31 +1541,31 @@ div.row {
   margin: 0 0 6px;
 }
 
-.did ul {
+.did > ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 /* 上に「何を・今の状態」、下の行に「取り消す」。文の長さで、ボタンの場所を変えない。 */
-.did li {
+.did > ul > li {
   position: relative;
   font-size: 0.9rem;
 }
 
 /* 件と件の間は、本文の 1 行分を空ける。線はその真ん中に引き、上下の帯とつなげない。 */
-.did li + li {
+.did > ul > li + li {
   margin-top: 1.75rem;
 }
 
-.did li + li::before {
+.did > ul > li + li::before {
   content: "";
   position: absolute;
   inset: -0.875rem 0 auto 12px;
   border-top: 1px solid var(--line);
 }
 
-.did li > p {
+.did > ul > li > p {
   margin: 0;
   line-height: 1.7;
   overflow-wrap: anywhere;
@@ -1554,16 +1575,72 @@ div.row {
   padding-right: 4px;
 }
 
-.did li > p > .badge {
+.did > ul > li > p > .badge {
   white-space: nowrap;
 }
 
 .didUndo {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 20px;
+}
+
+.step {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.did .step {
+  margin-top: 2px;
+}
+
+/* どこまで任せたかの札。押せない時は、ただの文字に見せる。 */
+.until {
+  min-height: 44px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: var(--control);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.until::after {
+  content: " ▾";
+  color: var(--muted);
+}
+
+.until:disabled {
+  color: var(--muted);
+  font-weight: 400;
+  text-decoration: none;
+  cursor: default;
+}
+
+.until:disabled::after {
+  content: none;
 }
 
 .did li[data-gone="true"] .didText,
 .draftText[data-gone="true"] {
   color: var(--muted);
   text-decoration: line-through;
+}
+
+/* 許可を求める文の上に出す、聞かずに続けたことと、残り。 */
+.went {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.went ul {
+  margin: 0;
+  padding-left: 1.3em;
+  overflow-wrap: anywhere;
 }

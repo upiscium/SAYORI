@@ -105,6 +105,13 @@ CREATE TABLE IF NOT EXISTS worker_ends (  -- what the worker's program says of h
     updated_at TEXT NOT NULL,
     closed_at TEXT  -- the worker has ended: no text can be read any more
 );
+CREATE TABLE IF NOT EXISTS worker_untils (  -- how far a task may go by itself
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES items(id),
+    text_id INTEGER UNIQUE REFERENCES worker_texts(id),  -- the press. NULL: the program said so
+    until TEXT NOT NULL CHECK (until IN ('report', 'change', 'pr')),
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS worker_projects (
     name TEXT PRIMARY KEY
 );
@@ -225,6 +232,7 @@ CREATE INDEX IF NOT EXISTS talk_topics_key ON talk_topics(key, id);
 CREATE INDEX IF NOT EXISTS talk_filed_reply ON talk_filed(reply, id);
 CREATE INDEX IF NOT EXISTS talk_filed_key ON talk_filed(key, id);
 CREATE INDEX IF NOT EXISTS worker_texts_task ON worker_texts(task_id, id);
+CREATE INDEX IF NOT EXISTS worker_untils_task ON worker_untils(task_id, id);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts

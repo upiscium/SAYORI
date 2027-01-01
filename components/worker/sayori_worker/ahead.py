@@ -18,6 +18,8 @@ from .inbox import Inbox, InboxError
 
 GO = "go"
 SWITCHED = "画面で「出す前に聞く」が選ばれました"
+NOT_ASKED = "画面で、出す前に聞く方のままになっています"  # and never had the owner said otherwise
+PRESSED = (SWITCHED, NOT_ASKED)
 TOLD = "作業の途中に送った文に、出す前に見たい、または出さない、と読める所がありました"
 PHRASE = r"(?:draft|ドラフト)\s*(?:pr|プルリク(?:エスト)?)\s*まで"
 # The last sentence, whole. With anything else in it (「まで？」「までは」) it does not count, nor
@@ -92,6 +94,47 @@ ABOUT = re.compile(
     r"|(?:アニメーション|ポーリング|タイマー|更新|再生|点滅|音|動き|読み込み)を(?:止め|停止|中断)"
     r"|待って(?:い)?[るた]|プッシュ通知|pr(?:番号|一覧|の(?:説明|番号|一覧|題))"
 )
+# The owner wants an answer and no change. Said of this very work, in a clause that says nothing
+# else: 「ゲストは見るだけにして」 is of what is built. What is missed is left to the model that
+# reads the order.
+SOFT = (
+    r"(?:やっぱり?|やはり|今回|今日|今|まず|とりあえず|ひとまず|一応|勝手に|もう|まだ|ここ|これ|この件"
+    r"|この(?:作業|件)|(?:作業\s?)?(?<!\d)\d{1,9}(?!\d)番?|作業|[はもで]|\s)*+"
+)
+LOOKS = r"(?:調べる|調査(?:する)?|確認(?:する)?|見る|報告(?:する)?|原因)"
+# After it: nothing but how one asks. Anything else, and the clause is about another thing.
+PLEASE = (
+    r"(?:いい|良い|よい|十分|ok|大丈夫|構わない|かまわない|お願い|頼(?:む|みます)|よろしく"
+    r"|しておいて|しと[いく]て|して|したい|しよう|留めて|とどめて|止めて|終わ(?:って|り|る)|教えて|知りたい|調べて|見て"
+    r"|確認して|報告して|まとめて|します|ください|下さい|ほしい|欲しい|くれ|もら(?:って|えますか|えるかな)"
+    r"|です|だ|ます|ので|から|[でにをねよ]|\s)*+"
+)
+HOLD = (
+    r"(?:不要|い[らり](?:ない|ません)|要らない|まだ|後で|あとで|後回し|無し"
+    r"|なし|やめ|待って|しない)"
+)
+LEAVE = (
+    r"(?:(?:直さ|変え|触ら|さわら|いじら)(?:ない|なく|ず)"
+    r"|(?:修正|変更)(?:は|を|も)?\s?(?:しない|しなく|せず|しません)"
+    rf"|(?:修正|変更|直すの)は\s?{HOLD})"
+)
+ONLY = re.compile(
+    rf"(?P<of>.*?){LOOKS}(?:(?:だけ|のみ)|(?:所|ところ)?まで){PLEASE}"
+    rf"|(?:.*(?:調べて|調査して|確認して|見て))?{SOFT}(?:(?:コード|中身|何)(?:は|も|を)?)?{LEAVE}"
+    rf"(?:て(?:も|は)?|に)?{PLEASE}"
+)
+BARE = re.compile(
+    rf"{SOFT}(?:(?:原因を)?{LOOKS}(?:(?:だけ|のみ)|(?:所|ところ)?まで){PLEASE}"
+    rf"|(?:(?:コード|中身|何)(?:は|も|を)?)?{LEAVE}(?:て(?:も|は)?|に)?{PLEASE})"
+)
+TOPIC = re.compile(r"は")  # 「一覧は見るだけにして」: what should be so, and not how far to go
+# In another clause the owner asks for a change after all: then a model reads what is meant.
+CHANGES = re.compile(
+    r"(?:直し|足し|作っ|つくっ|変え|替え|消し|揃え|そろえ|移し|増やし|減らし|入れ|付け|つけ|外し|戻し|書い|追加し"
+    r"|修正し|変更し|実装し|更新し|対応し|削除し|でき(?:る|ない)ように\s?し)て(?!(?:から)?(?:いい|良い|よい)か)"
+)
+# The same, for going out: a word on it anywhere is enough to ask.
+NARROWS = re.compile(rf"{LOOKS}(?:(?:だけ|のみ)|(?:所|ところ)?まで)|{LEAVE}|修正しない|変更しない")
 # In an answer to the worker, or right after an order: each is enough.
 DOUBT = re.compile(
     r"見て|見る|確認|やめ|止め|待[っつ]|保留|てから|だめ|ダメ|駄目|やっぱ|draft|ドラフト"
@@ -139,10 +182,44 @@ def stops_all(text: str) -> bool:
     )
 
 
+CLAUSE_MAX = 80  # characters: a longer one says more than that
+
+
+def _clauses(text: str) -> list[str]:
+    own = _plain(_own(_seen(text)))
+    return [c.strip() for c in re.split(r"[\n,]|(?<=[?])", own) if c.strip()]
+
+
+def only(text: str) -> bool:
+    """Whether the owner wants an answer and no change."""
+    clauses = _clauses(text)
+    found = [
+        bool(m := len(c) <= CLAUSE_MAX and ONLY.fullmatch(c))
+        and not (m["of"] and TOPIC.search(re.sub(rf"^{SOFT}", "", m["of"])))
+        for c in clauses
+    ]
+    return any(found) and not any(
+        CHANGES.search(c) for c, this in zip(clauses, found, strict=True) if not this
+    )
+
+
+def bare(text: str) -> bool:
+    """Whether it says that and nothing else: then it is of the work that goes on."""
+    clauses = _clauses(text)
+    found = [bool(len(c) <= CLAUSE_MAX and BARE.fullmatch(c)) for c in clauses]
+    return any(found) and all(
+        this or re.fullmatch(SOFT, c) for c, this in zip(clauses, found, strict=True)
+    )
+
+
+def against(text: str) -> bool:
+    return stops(text) or only(text)
+
+
 def takes_back(text: str) -> bool:
     """The same for what is said while the work goes on, where a word on it is enough."""
     plain = _plain(text)
-    return stops(text) or bool(OUT.search(plain) or DOUBT.search(plain))
+    return stops(text) or any(w.search(plain) for w in (OUT, DOUBT, NARROWS))
 
 
 # Words that name the work itself.
@@ -157,12 +234,13 @@ def stopped_by(text: str, going: dict[int, bool], ours: set[int]) -> set[int]:
     that were started from the talk.
     """
     if named := numbers(text) & {*going}:
-        return named if stops(text) else set()
+        return named if against(text) else set()
     plain = _plain(_seen(text))
     if WORK.search(plain):
-        return {*going} if stops(text) else set()
+        return {*going} if against(text) else set()
     # It names no work. The owner pressed the switch of a task for a reason: that stays.
-    if STOP.search(ABOUT.sub("…", plain)) and not OTHER_THINGS.search(plain):
+    clear = STOP.search(ABOUT.sub("…", plain)) or bare(text)
+    if clear and not OTHER_THINGS.search(plain):
         return {n for n, pressed in going.items() if n in ours and not pressed}
     return set()
 
@@ -190,6 +268,8 @@ def said(messages: list[str]) -> str | None:
     others = [*messages[:-1], "\n".join(_plain(messages[-1]).split("\n")[:-1])]
     if any(STOP.search(_plain(m)) for m in messages) or any(map(stops, others)):
         return "出す前に見たい、または出さない、と読める所がありました"
+    if any(map(only, messages)):
+        return "調べるだけ、と読める所がありました"
     if LEFT.search(own) or len(own) > LONG or not CLAUSE.fullmatch(last):
         return "頼む文の最後に、それだけの文で書いた時に効きます"
     if CONDITION.search(last) or any(HANGS.search(line) for line in lines[-2:-1]):
@@ -242,11 +322,17 @@ def _said_last(config: Config, task: dict[str, Any]) -> tuple[str | None, str | 
             continue
         text, before = said_here["text"], verdict
         if text is None:
-            verdict = GO if said_here["ahead"] else SWITCHED
-        elif stops(text):
+            verdict = (
+                GO
+                if said_here["ahead"]
+                else NOT_ASKED
+                if verdict in (None, NOT_ASKED)
+                else SWITCHED
+            )
+        elif against(text):
             # Else it is asked anyway, or the switch says so more strongly.
-            verdict = verdict if verdict in (None, SWITCHED) else TOLD
-        elif said_here["via"] == "browser" and verdict != SWITCHED and said([text]) == GO:
+            verdict = verdict if verdict in (None, *PRESSED) else TOLD
+        elif said_here["via"] == "browser" and verdict not in PRESSED and said([text]) == GO:
             verdict = GO  # not from the talk: there a model chose the task it is for
         if verdict != before:
             at = said_here["created_at"]
@@ -259,8 +345,11 @@ def of(config: Config, inbox: Inbox, task_id: int) -> str | None:
     return noted(config, task_id) if task is None else now(config, task)
 
 
-def show(config: Config, inbox: Inbox, task: dict[str, Any]) -> None:
-    """Tell the screen how the task ends, when it does not say so already."""
+def show(config: Config, inbox: Inbox, task: dict[str, Any], until: str | None = None) -> None:
+    """Tell the screen how the task ends, when it does not say so already.
+
+    `until`: how far it may go, when that is known (`onward`). A report goes nowhere.
+    """
     if "end" not in task["worker"]:
         return  # an inbox of the version before
     try:
@@ -271,9 +360,13 @@ def show(config: Config, inbox: Inbox, task: dict[str, Any]) -> None:
     except OSError:
         return  # the next look does it
     end, choice = task["worker"]["end"], config.hidden is not None
-    ahead = choice and verdict == GO
-    if end is None or (end["ahead"], end["choice"]) != (ahead, choice):
+    ahead = choice and verdict == GO and until != "report"
+    more = {}
+    if until is not None and "until" in task["worker"]:  # else an inbox of the version before
+        more = {"until": "pr" if ahead else until}
+    now = {"ahead": ahead, "choice": choice} | more
+    if end is None or any(end.get(k) != v for k, v in now.items()):
         try:
-            inbox.set_end(task["id"], ahead, choice)
+            inbox.set_end(task["id"], **now)
         except InboxError:
             pass  # only for the screen

@@ -14,7 +14,7 @@ from typing import Any
 
 from . import filed
 from .db import transaction
-from .queries import _connect
+from .queries import _connect, task_end, worker_steps
 from .service import Conflict, Invalid, NotFound
 from .worker import ACTIVE_TASK_STATES, OPEN_ASK_STATES, _marks, going_out
 
@@ -339,6 +339,21 @@ def _undo(conn: sqlite3.Connection, item: sqlite3.Row, done: bool) -> str | None
     return None
 
 
+def _far(conn: sqlite3.Connection, item: sqlite3.Row) -> dict[str, Any]:
+    """How far a task may go, whether that can still be changed, and what it went on with."""
+    end = task_end(conn, item["id"])
+    if end is None or end["until"] is None:
+        return {}
+    going = item["state"] in ACTIVE_TASK_STATES
+    steps = worker_steps(conn, item["id"]) if going and not end["settled"] else []
+    return {
+        "until": end["until"],
+        "choice": end["choice"],
+        "open": going and not end["settled"],
+        "goes_on": steps[-1]["next"] if steps else [],
+    }
+
+
 def _did(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
     """What the turn started, by number. The key of each item says so."""
     numbers = range(1, MAX_STARTS + 1)
@@ -358,6 +373,8 @@ def _did(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
         what = [a["summary"] for a in actions]
         seen = {k: item[k] for k in ("id", "kind", "state", "title")}
         number = int(item["dedupe_key"].rpartition("-")[2])
+        if item["kind"] == "worker_task":
+            seen |= _far(conn, item)
         out[number] = seen | {"what": what, "undo": _undo(conn, item, done)}
     return out | _told(conn, turn)
 

@@ -168,10 +168,11 @@ uv run python -m sayori_inbox.passphrase
 - 作業の `progress`（一覧にも付く）：`preparing`（準備中）・`answer`（答えを待っている）・`check`（確認の時刻を待っている）・null。
 - `POST /internal/worker/tasks/{task_id}/start`：頼まれた作業を取る（`requested` → `running`）。`first` が true になるのは 1 回だけ。
 - `GET /api/worker/projects`、`POST /api/worker/tasks`（`text` 4000 字まで・`project`・`key`・任意で `after_task_id`）、`POST /api/worker/tasks/{task_id}/cancel`：ログインした画面から作業を頼む、取り消す（`closed`）。取り消すと、待っている質問と予約も閉じ、動いている作業役は、次に受信箱へ知らせる時に断られる（数秒で自分で止まるのは、`components/worker` がその確かめを持つ版から）。「GitHub に出す」を許可した後は 409。知らないプロジェクトは 422。`after_task_id` は続きの元で、同じプロジェクトの終わった作業（`done`・`failed`）だけ（ほかのプロジェクトは 422、終わっていなければ 409）。作業の `worker.after` に、元の作業の番号・題・依頼文・結果が付く。同じ `key` は 1 件（2 回目は 200）。`source` は `manual`。
-- `POST /api/worker/tasks/{task_id}/texts`：動いている作業に送る。`key` と、`text`（4000 字まで）か `ahead`（終わったら聞かずに出すか）のどちらか 1 つ。同じ `key` は 1 件にしかならない。文は、作業役が終わった後は 409。`ahead` は、GitHub に出す許可の項目ができた後は 409。`POST /api/worker/texts/{text_id}/withdraw`：作業役に渡す前の文を取り下げる（渡した後は 409）。
+- `POST /api/worker/tasks/{task_id}/texts`：動いている作業に送る。`key` と、`text`（4000 字まで）か `until`（どこまで任せるか。`report`：調べるだけ、`change`：直すまで、`pr`：Draft PR まで）か `ahead`（前の版の画面のための、`pr` かどうか）のどれか 1 つ。同じ `key` は 1 件にしかならない。文は、作業役が終わった後は 409。`until` と `ahead` は、GitHub に出す許可の項目ができた後は 409。`POST /api/worker/texts/{text_id}/withdraw`：作業役に渡す前の文を取り下げる（渡した後は 409）。
 - `POST /internal/worker/tasks/{task_id}/texts`：「話す」で本人が書いた文を渡す（`key` は `talk-<回>-<番号>`、`text`）。`ahead` は受け取らない。
 - `POST /internal/worker/tasks/{task_id}/texts/take`：読んでいない文（`texts`）。読んだと言われるまで、何度でも返す。`close` が true で、残りが無ければ、以後の文を断る。`POST /internal/worker/tasks/{task_id}/texts/read`：読んだ文（`ids`）。
-- `PUT /internal/worker/tasks/{task_id}/end`：作業役のプログラムが、終わったら聞かずに出すか（`ahead`）と、画面で選べるか（`choice`）を知らせる。作業の `worker.texts`・`worker.end` に出る。
+- `PUT /internal/worker/tasks/{task_id}/end`：作業役のプログラムが、終わったら聞かずに出すか（`ahead`）と、画面で選べるか（`choice`）と、任意でどこまで任されたか（`until`）を知らせる。作業の `worker.texts`・`worker.end`・`worker.until` と、「話す」の答えの「したこと」に出る。
+- `POST /internal/worker/tasks/{task_id}/steps`：作業役が、答えた後に聞かずに続けた印。`report`（そこまでの報告）と `next`（次にすること。1〜50 個）。作業のコメントとして残り、`worker.steps` に出る。
 - `PUT /internal/worker/tasks/{task_id}/session`：`session_id`。作業とセッションは 1 対 1（違う値と、ほかの作業の値は 409）。
 - `POST /internal/worker/tasks/{task_id}/finish`：`outcome`（`done`・`failed`）と `text`。`done` は、作業役に渡していない質問・答えか、これから行う確認が残っていれば 409。`failed` は、残りを `closed` にする。
 - `POST /internal/worker/asks`：質問・承認を入れる（201）。`task_id`・`tool_use_id`・`tool`・`input`。質問は、選択肢に文字列の `label` が無いか、文に見えない文字（向きを変える文字など）があれば 422。同じ `tool_use_id` は 1 件（2 回目は 200 で、入っているものをそのまま返す。呼ぶ側は `state` と `input` も確かめる）。`ahead` が true なら（`publish` だけ。ほかは 422）、本人が頼む文で許可したものとして `resumed` で残し、誰にも聞かない。この後は、作業を取り消せない（409）。先に取り消されていれば 409。

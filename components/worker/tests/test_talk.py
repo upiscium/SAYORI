@@ -22,8 +22,8 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from sayori_worker import ahead, breaks, cli, session, talk, usage
-from sayori_worker.config import Config, ConfigError, Project, load
+from sayori_worker import ahead, breaks, cli, onward, session, talk, usage
+from sayori_worker.config import Config, ConfigError, Onward, Project, load
 from sayori_worker.inbox import Conflict, Inbox, InboxError, Missing, Refused
 
 
@@ -144,6 +144,9 @@ class FakeInbox:
         if self.away:
             raise InboxError("down")
         return list(self.tasks.values())
+
+    def set_end(self, task_id, **end):
+        self.tasks[task_id]["worker"]["end"] = end
 
     def tell(self, task_id, key, text):
         if self.refuses:
@@ -1332,3 +1335,89 @@ def test_which_older_work_a_word_stops(open_role, text, stopped):
     say(open_role, text, "はい")
     now = {n: ahead.of(open_role.config, open_role.inbox, n) for n in (41, 42, 43)}
     assert {n for n, v in now.items() if v != ahead.GO} == {*stopped}
+
+
+# --- how far a worker may go by itself
+
+
+def _dispatch_tool(options):
+    return next(t for t in options.mcp_servers["sayori"]["tools"] if t.name == "dispatch")
+
+
+def test_nothing_is_read_of_how_far_it_may_go_while_that_is_off(role):
+    _, options = say(role, "直して", ("dispatch", ORDER[1] | {"until": "change"}), "はい")
+    tool = _dispatch_tool(options)
+    assert "until" not in tool.input_schema["properties"] and "until は" not in tool.description
+    assert onward.noted(replace(role.config, onward=Onward()), 41) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "read", "want"),
+    [
+        ("一覧が止まる。調べて", "change", "change"),
+        ("どうなってる？", "report", "report"),
+        ("一覧が止まる。調べるだけでいい", "change", "report"),
+        ("直して。Draft PRまで", "report", "change"),
+        ("直して", "all", None),
+    ],
+)
+def test_the_talk_says_how_far_it_may_go(open_role, text, read, want):
+    open_role.config = replace(open_role.config, onward=Onward())
+    _, options = say(open_role, text, ("dispatch", ORDER[1] | {"until": read}), "はい")
+    tool = _dispatch_tool(options)
+    assert tool.input_schema["required"] == ["project", "text", "until"]
+    assert tool.input_schema["properties"]["until"]["enum"] == ["report", "change"]
+    assert "1 行目は 40 字までの目的" in tool.description and "until は" in tool.description
+    assert onward.noted(open_role.config, 41) == want
+    assert open_role.talk.answer and open_role.claude.answers  # the turn came to its end
+
+
+@pytest.fixture
+def on_role(open_role):
+    open_role.config = replace(open_role.config, onward=Onward())
+    return open_role
+
+
+CHANGE_IT = ("dispatch", ORDER[1] | {"until": "change"})
+
+
+def test_the_plain_words_hold_also_when_it_is_not_known_whose_they_are(on_role):
+    on_role.talk.say("一覧が止まる。調べるだけでいい")
+    say(on_role, "あと、明日は雨？", CHANGE_IT, "はい")
+    assert onward.noted(on_role.config, 41) == "report"
+
+
+def test_a_word_after_the_order_in_the_same_turn(on_role):
+    on_role.talk.say("直して。Draft PRまで")
+    order = ("dispatch", CHANGE_IT[1] | {"mark": "1｜a"})
+    say(on_role, "やはり、調べるだけでいい", order, "はい")
+    assert onward.noted(on_role.config, 41) == "report"
+    assert ahead.noted(on_role.config, 41) == talk.FIRST
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("調べるだけにして", "report"),
+        ("作業41は調べるだけにして", "report"),
+        ("41は直さないで", "report"),
+        ("作業42は調べるだけにして", "change"),
+        ("ブログが遅い。原因を調べるだけでいい", "change"),
+        ("余白は直さないで", "change"),
+        ("ありがとう", "change"),
+    ],
+)
+@pytest.mark.parametrize("goes", ["", "。Draft PRまで"])
+def test_only_to_look_said_in_the_talk_does_not_hang_on_the_model(on_role, text, want, goes):
+    say(on_role, f"直して{goes}", CHANGE_IT, "始めました")
+    say(on_role, text, "はい")
+    assert onward.noted(on_role.config, 41) == want
+    if goes and want == "report":
+        assert ahead.noted(on_role.config, 41) == talk.TAKEN_BACK
+
+
+def test_a_bare_word_is_of_no_work_that_was_started_long_before(on_role):
+    say(on_role, "直して", CHANGE_IT, "始めました")
+    say(on_role, "ありがとう", "はい")
+    say(on_role, "調べるだけにして", "はい")
+    assert onward.noted(on_role.config, 41) == "change"  # it may be of anything: Claude sees to it

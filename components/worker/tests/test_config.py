@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from sayori_worker.config import ConfigError, load
+from sayori_worker.config import ConfigError, Onward, load
 
 TEXT = """
 data = "{data}"
@@ -68,3 +68,30 @@ def test_the_words_to_hide(tmp_path, more, want):
             load(file)
     else:
         assert load(file).hidden == want
+
+
+@pytest.mark.parametrize(
+    ("more", "want"),
+    [
+        ("", None),
+        ("[onward]", Onward(2, 60, 0.8)),
+        ("[onward]\ntimes = 0\nminutes = 5\nused = 1", Onward(0, 5, 1)),
+        ("[onward]\ntimes = 11", ConfigError),
+        ("[onward]\ntimes = true", ConfigError),
+        ("[onward]\nminutes = 0", ConfigError),
+        ("[onward]\nminutes = 1.5", ConfigError),
+        ("[onward]\nused = 80", ConfigError),
+        ("[onward]\nused = nan", ConfigError),
+        ("[onward]\nhours = 1", ConfigError),
+        ("onward = 1", ConfigError),
+    ],
+)
+def test_how_far_it_goes_on(tmp_path, more, want):
+    file = write(tmp_path, tmp_path / "data")
+    head = Path(file).read_text()
+    Path(file).write_text(f"{more}\n{head}" if more.startswith("onward") else head + more)
+    if want is ConfigError:
+        with pytest.raises(ConfigError):
+            load(file)
+    else:
+        assert load(file).onward == want

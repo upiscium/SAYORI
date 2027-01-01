@@ -13,7 +13,7 @@ from typing import Any
 
 from . import shown
 from .db import now, transaction
-from .queries import _connect, worker_details
+from .queries import STEP, STEP_REPORT, _connect, worker_details
 from .service import Conflict, Invalid, NotFound, _event, _get, _set_state
 
 
@@ -212,9 +212,18 @@ def _closed(conn: sqlite3.Connection, task_id: int) -> bool:
 
 
 def say(
-    path: str, task_id: int, key: str, via: str, text: str | None = None, ahead: bool | None = None
+    path: str,
+    task_id: int,
+    key: str,
+    via: str,
+    text: str | None = None,
+    ahead: bool | None = None,
+    until: str | None = None,
 ) -> tuple[int, bool]:
     """Keep a text for the worker, or how the human set the switch. Return (id, created).
+
+    `until`: the switch in its newer form, how far the task may go. Its row in `worker_texts` says
+    what the version before understands of it.
 
     A text is refused once the worker has ended, for nobody would read it. The switch works until
     the human is asked, or the change goes out.
@@ -226,6 +235,8 @@ def say(
                 raise Conflict("the key belongs to another task")
             return row["id"], False
         _task(conn, task_id, ("requested", *ACTIVE_TASK_STATES))
+        if until is not None:
+            ahead = until == "pr"
         if text is not None and _closed(conn, task_id):
             raise Conflict("the worker has ended")
         if (
@@ -239,9 +250,15 @@ def say(
         cur = conn.execute(
             "INSERT INTO worker_texts (task_id, key, via, text, ahead, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
-            (task_id, key, via, text, ahead, now()),
+            (task_id, key, via, text, ahead, ts := now()),
         )
         assert cur.lastrowid is not None
+        if until is not None:
+            conn.execute(
+                "INSERT INTO worker_untils (task_id, text_id, until, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (task_id, cur.lastrowid, until, ts),
+            )
         return cur.lastrowid, True
 
 
@@ -299,16 +316,36 @@ def take_texts(path: str, task_id: int, close: bool = False) -> list[dict[str, A
         return left
 
 
-def set_end(path: str, task_id: int, ahead: bool, choice: bool) -> None:
+def set_end(path: str, task_id: int, ahead: bool, choice: bool, until: str | None = None) -> None:
     """What the worker's program made of the human's words, for the screen."""
     with transaction(path) as conn:
         _task(conn, task_id, ACTIVE_TASK_STATES)
+        if until is not None:
+            ts = now()
+            done = conn.execute(
+                "UPDATE worker_untils SET until = ?, created_at = ?"
+                " WHERE task_id = ? AND text_id IS NULL",
+                (until, ts, task_id),
+            )
+            if not done.rowcount:
+                conn.execute(
+                    "INSERT INTO worker_untils (task_id, until, created_at) VALUES (?, ?, ?)",
+                    (task_id, until, ts),
+                )
         conn.execute(
             "INSERT INTO worker_ends (task_id, ahead, choice, updated_at) VALUES (?, ?, ?, ?)"
             " ON CONFLICT (task_id) DO UPDATE SET ahead = excluded.ahead, choice = excluded.choice,"
             " updated_at = excluded.updated_at",
             (task_id, ahead, choice, now()),
         )
+
+
+def note_step(path: str, task_id: int, report: str, next_: list[str]) -> None:
+    """The worker answered, and goes on without a question. The human can read both here."""
+    lines = "\n".join("- " + " ".join(n.split()) for n in next_)
+    with transaction(path) as conn:
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        _event(conn, task_id, "comment", "sayori", f"{STEP}{lines}{STEP_REPORT}{report}")
 
 
 def _asks_first(conn: sqlite3.Connection, task_id: int) -> bool:

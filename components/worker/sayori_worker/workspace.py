@@ -279,6 +279,18 @@ def _refuse_nested(config: Config, task_id: int) -> None:
         )
 
 
+def snapshot(config: Config, task_id: int) -> str:
+    """A name for the files as they are. What git has as staged stays as it was."""
+    _refuse_nested(config, task_id)
+    before = git(config, task_id, "write-tree").strip()
+    try:
+        git(config, task_id, "add", "--all")
+        _refuse_nested(config, task_id)
+        return git(config, task_id, "write-tree").strip()
+    finally:
+        git(config, task_id, "read-tree", before)
+
+
 def commit(config: Config, task_id: int, unchanged_too: bool = False) -> str | None:
     """Commit what changed, on this host only. Returns the short stat, or None for no change.
 

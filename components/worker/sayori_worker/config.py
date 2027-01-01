@@ -32,6 +32,15 @@ class Project:
 
 
 @dataclass(frozen=True)
+class Onward:
+    """How far a worker goes on by itself once it has answered (`onward`)."""
+
+    times: int = 2
+    minutes: int = 60  # its workers ran, all together
+    used: float = 0.8  # of the plan of five hours
+
+
+@dataclass(frozen=True)
 class Config:
     inbox_url: str
     inbox_token: str
@@ -48,6 +57,7 @@ class Config:
     talk_design: tuple[str, ...] | None = None
     # What must not go to GitHub unseen (names of hosts and so on). None:「Draft PRまで」is off.
     hidden: tuple[str, ...] | None = None
+    onward: Onward | None = None  # None: a worker ends with its first answer
     allow_read: tuple[Path, ...] = ()  # opened again inside what is denied
     path: Path = Path(DEFAULT_CONFIG)  # the file this came from
 
@@ -103,6 +113,20 @@ def _hidden(ahead: Any) -> tuple[str, ...] | None:
     return tuple(w.strip() for w in hidden)
 
 
+def _onward(given: Any) -> Onward | None:
+    if given is None:
+        return None
+    if not isinstance(given, dict) or not {*given} <= {"times", "minutes", "used"}:
+        raise ConfigError("[onward] takes times, minutes and used")
+    out = Onward(**given)
+    whole = all(isinstance(n, int) and not isinstance(n, bool) for n in (out.times, out.minutes))
+    if not whole or not (0 <= out.times <= 10 and out.minutes > 0):
+        raise ConfigError("[onward] times is 0 to 10, minutes more than 0")
+    if isinstance(out.used, bool) or not isinstance(out.used, int | float) or not 0 < out.used <= 1:
+        raise ConfigError("[onward] used is a part of 1")
+    return out
+
+
 def load(path: str | None = None) -> Config:
     file = _path(path or os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG)
     try:
@@ -140,6 +164,7 @@ def load(path: str | None = None) -> Config:
             talk_tasks=tuple(raw.get("talk", {}).get("tasks", ())),
             talk_design=_design(raw.get("talk", {}).get("design")),
             hidden=_hidden(raw.get("ahead")),
+            onward=_onward(raw.get("onward")),
             path=file,
         )
     except (

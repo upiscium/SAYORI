@@ -88,7 +88,9 @@ def seed(api: Api, tag: str) -> dict[str, Any]:
     ids["question"] = ask(ids["asking"], "question", "AskUserQuestion", QUESTION)
     where = f"/api/worker/tasks/{ids['asking']}/texts"
     api.post(where, {"text": "幅が狭い時も見て", "key": f"{tag}-own-text"})
-    api.post(where, {"ahead": False, "key": f"{tag}-own-switch"})
+    api.post(where, {"until": "change", "key": f"{tag}-own-switch"})
+    step = {"report": "原因が分かった", "next": ["直す"]}
+    api.post(f"/internal/worker/tasks/{ids['asking']}/steps", step)
     ids["wanting"] = task("wanting")
     ids["permission"] = ask(ids["wanting"], "permission", "Bash", {"command": "git push"})
     ids["stopped"] = task("stopped")

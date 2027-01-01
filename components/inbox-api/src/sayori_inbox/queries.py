@@ -162,6 +162,55 @@ def _settled(conn: sqlite3.Connection, task_id: int) -> bool:
     return row is not None
 
 
+# A step of a task is kept as a comment: the version before shows it as it reads.
+STEP, STEP_REPORT = "聞かずに続けた：\n", "\n\nここまでの報告：\n"
+
+
+def worker_steps(conn: sqlite3.Connection, task_id: int) -> list[dict[str, Any]]:
+    """Where the worker went on without a question: what it had found, and what came next."""
+    rows = conn.execute(
+        "SELECT body, created_at FROM events WHERE item_id = ? AND type = 'comment'"
+        " AND actor = 'sayori' AND substr(body, 1, ?) = ? ORDER BY id",
+        (task_id, len(STEP), STEP),
+    )
+    out = []
+    for row in rows:
+        lines, _, report = row["body"].removeprefix(STEP).partition(STEP_REPORT)
+        next_ = [line.removeprefix("- ") for line in lines.split("\n")]
+        out.append({"at": row["created_at"], "report": report, "next": next_})
+    return out
+
+
+def task_end(conn: sqlite3.Connection, task_id: int) -> dict[str, Any] | None:
+    """How a task ends, as the worker's program says it, and what the human pressed since. None
+    until the program said it."""
+    end = conn.execute("SELECT * FROM worker_ends WHERE task_id = ?", (task_id,)).fetchone()
+    if end is None:
+        return None
+    read = conn.execute(
+        "SELECT until FROM worker_untils WHERE task_id = ? AND text_id IS NULL", (task_id,)
+    ).fetchone()
+    ahead, until = bool(end["ahead"]), read and read["until"]
+    # What the human pressed since the worker's program looked last holds already.
+    pressed = conn.execute(
+        "SELECT t.ahead, t.created_at, u.until FROM worker_texts t"
+        " LEFT JOIN worker_untils u ON u.text_id = t.id"
+        " WHERE t.task_id = ? AND t.ahead IS NOT NULL ORDER BY t.id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if pressed and pressed["created_at"] > end["updated_at"]:
+        ahead = bool(pressed["ahead"])
+        if until is not None:  # else the task has no such thing
+            until = pressed["until"] or ("pr" if ahead else "change")
+    return {
+        "ahead": ahead,
+        "choice": bool(end["choice"]),
+        "closed": end["closed_at"] is not None,
+        "settled": _settled(conn, task_id),
+        "until": until,
+    }
+
+
 def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[str, Any]:
     """What an item of a worker kind has besides the columns of `items`."""
     if kind == "worker_task":
@@ -177,26 +226,19 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
             (item_id,),
         ).fetchall()
         texts = conn.execute(
-            "SELECT id, via, text, ahead, created_at, given_at, read_at, withdrawn_at"
-            " FROM worker_texts WHERE task_id = ? ORDER BY id",
+            "SELECT t.id, t.via, t.text, t.ahead, t.created_at, t.given_at, t.read_at,"
+            " t.withdrawn_at, u.until FROM worker_texts t"
+            " LEFT JOIN worker_untils u ON u.text_id = t.id WHERE t.task_id = ? ORDER BY t.id",
             (item_id,),
         ).fetchall()
-        end = conn.execute("SELECT * FROM worker_ends WHERE task_id = ?", (item_id,)).fetchone()
-        # What the human pressed since the worker's program looked last holds already.
-        pressed = [t for t in texts if t["ahead"] is not None]
-        if end and pressed and pressed[-1]["created_at"] > end["updated_at"]:
-            end = dict(end) | {"ahead": pressed[-1]["ahead"]}
+        end = task_end(conn, item_id)
         return {
             "texts": [
                 dict(t) | {"ahead": None if t["ahead"] is None else bool(t["ahead"])} for t in texts
             ],
-            "end": end
-            and {
-                "ahead": bool(end["ahead"]),
-                "choice": bool(end["choice"]),
-                "closed": end["closed_at"] is not None,
-                "settled": _settled(conn, item_id),
-            },
+            "end": end,
+            "until": end and end["until"],
+            "steps": worker_steps(conn, item_id),
             "checks": [dict(c) for c in checks],
             "check_late": item_id in _late_tasks(conn),
             "progress": _progress(conn).get(item_id),

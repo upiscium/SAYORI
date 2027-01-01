@@ -22,7 +22,7 @@ class FakeInbox:
 
     def __init__(self):
         self.tasks, self.asks, self.checks, self.down = {}, {}, {}, False
-        self.closed, self.ends = set(), []
+        self.closed, self.ends, self.steps = set(), [], []
 
     def create_task(self, text, project, key=None, after=None):
         i = len(self.tasks) + 1
@@ -34,19 +34,21 @@ class FakeInbox:
             "created_at": datetime.now(UTC).isoformat(),
             "updated_at": datetime.now(UTC).isoformat(),
             "worker": {"project": project, "session_id": None, "asks": []}
-            | {"texts": [], "end": None},
+            | {"texts": [], "end": None, "until": None},
         }
         return self.tasks[i]
 
-    def say(self, task_id, text=None, ahead=None, via="browser"):
+    def say(self, task_id, text=None, ahead=None, via="browser", until=None):
         """What the owner writes, or how they set the switch."""
+        if until is not None:
+            ahead = until == "pr"
         if text is not None and task_id in self.closed:
             raise Conflict("409")
         texts = self.tasks[task_id]["worker"]["texts"]
         at = datetime.now(UTC).isoformat()
         texts.append(
             {"id": 900 + len(texts), "text": text, "ahead": ahead, "via": via, "created_at": at}
-            | {"given_at": None, "read_at": None, "withdrawn_at": None}
+            | {"given_at": None, "read_at": None, "withdrawn_at": None, "until": until}
         )
 
     def texts(self, task_id, close=False):
@@ -68,9 +70,17 @@ class FakeInbox:
             if t["id"] in ids:
                 t["read_at"] = "now"
 
-    def set_end(self, task_id, ahead, choice):
-        self.tasks[task_id]["worker"]["end"] = {"ahead": ahead, "choice": choice}
+    def set_end(self, task_id, ahead, choice, until=None):
+        self.tasks[task_id]["worker"] |= {
+            "end": {"ahead": ahead, "choice": choice, "until": until},
+            "until": until,
+        }
         self.ends.append((task_id, ahead, choice))
+
+    def step(self, task_id, report, next_):
+        if self.down:
+            raise InboxError("down")
+        self.steps.append((task_id, report, next_))
 
     def active(self, task_id):
         if self.down:

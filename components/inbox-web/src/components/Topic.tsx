@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { Menu } from "./Menu";
 import { SendForm } from "./SendForm";
 import styles from "./inbox.module.css";
 
@@ -22,6 +23,7 @@ export function Topic({
   onFix: (name: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
       <button
@@ -34,31 +36,30 @@ export function Topic({
         {name || "話題なし"}
       </button>
       {fresh && <span>新しい話題</span>}
-      {open && <Menu now={name} busy={busy} onFix={onFix} onClose={() => setOpen(false)} />}
+      {open && (
+        <Menu dialog={dialog} id="topic-menu" title="話題を直す" onClose={() => setOpen(false)}>
+          <Names now={name} busy={busy} onFix={onFix} close={() => dialog.current?.close()} />
+        </Menu>
+      )}
     </>
   );
 }
 
-function Menu({
+function Names({
   now,
   busy,
   onFix,
-  onClose,
+  close,
 }: {
   now: string;
   busy: boolean;
   onFix: (name: string) => Promise<void>;
-  onClose: () => void;
+  close: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const close = () => dialog.current?.close(); // 閉じると、札にフォーカスが戻る
-  const heading = useRef<HTMLHeadingElement>(null);
   const [names, setNames] = useState<string[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [text, setText] = useState("");
   useEffect(() => {
-    dialog.current?.showModal();
-    heading.current?.focus(); // 書く欄に入ると、スマホのキーボードが一覧を隠す
     let gone = false;
     api<string[]>("/talk/topics").then(
       (found) => !gone && setNames(found),
@@ -73,16 +74,7 @@ function Menu({
   const name = text.trim();
   const ready = !busy && name !== "";
   return (
-    <dialog
-      ref={dialog}
-      className={styles.menu}
-      aria-labelledby="topic-menu"
-      onClose={onClose}
-      onClick={(event) => {
-        if (event.target === dialog.current) close(); // 外側を押した
-      }}
-    >
-      <h2 id="topic-menu" ref={heading} tabIndex={-1}>話題を直す</h2>
+    <>
       <SendForm className={styles.menuNew} ready={ready} onSend={() => fix(name)}>
         <label htmlFor="topic-new" className={styles.hidden}>
           新しい話題の名前
@@ -119,9 +111,6 @@ function Menu({
             </li>
           ))}
       </ul>
-      <button type="button" className={styles.menuClose} onClick={close}>
-        閉じる
-      </button>
-    </dialog>
+    </>
   );
 }

@@ -130,7 +130,13 @@ def test_how_it_ends_is_shown(client):
         body = {"ahead": ahead, "choice": True}
         assert client.put(f"/internal/worker/tasks/{i}/end", json=body).status_code == 200
         end = get(client, i)["worker"]["end"]
-        assert end == {"ahead": ahead, "choice": True, "closed": False, "settled": False}
+        assert end == {
+            "ahead": ahead,
+            "choice": True,
+            "closed": False,
+            "settled": False,
+            "until": None,
+        }
     say(client, i, ahead=True)  # before the worker's program saw it
     assert get(client, i)["worker"]["end"]["ahead"] is True
     say(client, i, "先に見せて")

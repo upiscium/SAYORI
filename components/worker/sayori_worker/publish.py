@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import ahead, later, leaks, workspace
+from . import ahead, later, leaks, onward, workspace
 from .config import Config, Project
 from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, stored
 from .policy import QUESTION_TOOL
@@ -33,7 +33,7 @@ GUARDED = re.compile(
     r"(^|/)(\.github|\.kumiki|\.claude|deploy|nix)/"
     r"|(^|/)(\.env[^/]*|\.gitattributes|\.gitmodules|\.mcp\.json|CODEOWNERS|[Jj]ustfile"
     r"|Dockerfile[^/]*|action\.ya?ml|(docker-)?compose[^/]*\.ya?ml)$"
-    r"|(^|/)sayori_worker/(ahead|leaks|publish|policy|hook)\.py$|(^|/)sayori_inbox/auth\.py$"
+    r"|(^|/)sayori_worker/(ahead|onward|leaks|publish|policy|hook)\.py$|(^|/)sayori_inbox/auth\.py$"
 )
 # The state of the CI of a Draft PR, and nothing beside it: no pipe, no second command, no `--jq`.
 # The repository must be named: else gh takes one from where it runs.
@@ -188,6 +188,8 @@ def _why_ask(
     task_id, commit = task["id"], asked["commit"]
     if config.hidden is None:
         return "この使い方は、設定で止まっています"
+    if onward.of(config, inbox, task_id) == onward.REPORT:
+        return "「調べるだけ」に変わっています"
     if _reached_out(inbox, task, asked["repository"]):
         return "作業の途中で、隔離の外の操作を許可しています"
     if _second_thought(inbox, task):
@@ -262,6 +264,7 @@ def propose(
     title: str,
     report: str,
     stat: str,
+    state: onward.State | None = None,
 ) -> str | None:
     """Ask the owner, or note that it goes without. None when that is done, else why this change
     stays on this host."""
@@ -272,9 +275,14 @@ def propose(
         return f"GitHub に出す準備ができませんでした（{exc}）。"
     if isinstance(asked, str):
         return asked
+    # For the owner only: the title and the body are all that goes out.
+    state = state or onward.State()
+    asked |= {onward.WENT: state.went} if state.went else {}
+    asked |= {onward.LEFT: state.left} if state.left else {}
     free = False
     said = _said(config, inbox, task_id)
-    if said is not None:  # the owner wrote it, so they hear why they are asked after all
+    # The owner wrote it, so they hear why they are asked after all.
+    if said not in (None, ahead.NOT_ASKED):
         why: str | None = said
         if said == ahead.GO:
             try:
@@ -285,6 +293,7 @@ def propose(
         if why is not None:
             asked[WHY] = f"「Draft PRまで」とありましたが、聞きます。{why}"
     saved = {"asked": asked, "report": report, "tries": 0, "ahead": free}
+    saved["around"] = list(onward.around(state))
     _save(config, task_id, saved)
     if free and (said := _said(config, inbox, task_id)) != ahead.GO:  # while it was checked
         asked[WHY], free = f"「Draft PRまで」とありましたが、聞きます。{said}", False
@@ -375,7 +384,9 @@ def settle(config: Config, inbox: Inbox, task_id: int) -> tuple[str, str] | None
             return None
         # First, so a report that is cut still says it.
         kind, what = ended
-        saved["ended"] = [kind, f"{what}\n\n{saved['asked']['files']}\n\n---\n{saved['report']}"]
+        head, tail = saved.get("around", ["", ""])
+        report = f"{saved['asked']['files']}\n\n---\n{saved['report']}"
+        saved["ended"] = [kind, onward.fit(f"{what}\n\n{head}".strip(), report, tail)]
         _save(config, task_id, saved)
     kind, text = saved["ended"]
     return kind, text

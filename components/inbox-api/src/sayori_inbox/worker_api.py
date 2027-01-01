@@ -15,6 +15,7 @@ MAX_DEPTH = 50
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 Id = Annotated[int, Path(ge=1, le=2**63 - 1)]
+Until = Literal["report", "change", "pr"]
 ProjectName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 Answer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
@@ -68,16 +69,19 @@ class OrderIn(_In):
 
 
 class SayIn(_In):
-    """A text for the worker of a task that goes on, or the switch: one of the two."""
+    """A text for the worker of a task that goes on, or the switch: one of them.
+
+    `ahead`: the switch as the page of the version before has it."""
 
     key: str = Field(pattern=r"^[A-Za-z0-9._:-]{8,100}$")
     text: Answer | None = None
     ahead: StrictBool | None = None
+    until: Until | None = None
 
     @model_validator(mode="after")
     def _one(self) -> "SayIn":
-        if (self.text is None) == (self.ahead is None):
-            raise ValueError("give either text or ahead")
+        if [self.text, self.ahead, self.until].count(None) != 2:
+            raise ValueError("give one of text, ahead and until")
         return self
 
 
@@ -99,6 +103,14 @@ class ReadIn(_In):
 class EndIn(_In):
     ahead: StrictBool
     choice: StrictBool
+    until: Until | None = None
+
+
+class StepIn(_In):
+    """What the worker had to say when it went on by itself, and what it does next."""
+
+    report: Text
+    next: list[Answer] = Field(min_length=1, max_length=50)
 
 
 class ProjectsIn(_In):
@@ -229,7 +241,9 @@ def _readable(text: str | None) -> None:
 @browser.post("/tasks/{task_id}/texts")
 def say(request: Request, task_id: Id, body: SayIn) -> dict[str, Any]:
     _readable(body.text)
-    worker.say(_path(request), task_id, "own-" + body.key, "browser", body.text, body.ahead)
+    worker.say(
+        _path(request), task_id, "own-" + body.key, "browser", body.text, body.ahead, body.until
+    )
     return worker.get(_path(request), task_id, "worker_task")
 
 
@@ -258,7 +272,13 @@ def read_texts(request: Request, task_id: Id, body: ReadIn) -> dict[str, Any]:
 
 @internal.put("/tasks/{task_id}/end")
 def set_end(request: Request, task_id: Id, body: EndIn) -> dict[str, Any]:
-    worker.set_end(_path(request), task_id, body.ahead, body.choice)
+    worker.set_end(_path(request), task_id, body.ahead, body.choice, body.until)
+    return {"id": task_id}
+
+
+@internal.post("/tasks/{task_id}/steps")
+def note_step(request: Request, task_id: Id, body: StepIn) -> dict[str, Any]:
+    worker.note_step(_path(request), task_id, body.report, body.next)
     return {"id": task_id}
 
 

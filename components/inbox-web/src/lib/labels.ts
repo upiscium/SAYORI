@@ -1,4 +1,4 @@
-import type { EventType, ItemEvent, Kind, Progress, State, WorkerCheck } from "./api";
+import type { EventType, ItemEvent, Kind, Progress, State, UntilValue, WorkerCheck } from "./api";
 
 export const kindLabel: Record<Kind, string> = {
   notice: "知らせ",
@@ -90,6 +90,22 @@ export function lookOf(item: {
   return stateLook[item.state];
 }
 
+export const untilLabel: Record<UntilValue, string> = {
+  report: "調べるだけ",
+  change: "直すまで",
+  pr: "Draft PRまで",
+};
+
+export const untilNote: Record<UntilValue, string> = {
+  report: "直さずに、報告で終わる",
+  change: "GitHub に出す前に聞く",
+  pr: "聞かずに出す",
+};
+
+/** 1 行に収める一覧。3 つ目からは、数だけにする。 */
+export const shortList = (names: string[]) =>
+  names.slice(0, 2).join("、") + (names.length > 2 ? `、ほか ${names.length - 2} 件` : "");
+
 export const checkLabel: Record<WorkerCheck["state"], string> = {
   scheduled: "予約",
   resumed: "作業役に渡した",
@@ -141,6 +157,9 @@ export function describeEvent(event: ItemEvent, source?: string): string {
   if (source === "muse" && event.type === "sent") {
     return "澪 が出した（報告）";
   }
+  if (isStep(event)) {
+    return "聞かずに続けた";
+  }
   if (event.type === "comment" && event.body === "return cancelled") {
     return "差し戻しを取り消した";
   }
@@ -149,6 +168,11 @@ export function describeEvent(event: ItemEvent, source?: string): string {
   }
   // 画面より新しい API が、知らない種類の記録を返しても、空にしない。
   return eventLabel[event.type] ?? event.type;
+}
+
+/** 作業役が、答えた後に聞かずに続けた記録。中身は `worker.steps` に出る。 */
+export function isStep(event: ItemEvent): boolean {
+  return event.type === "comment" && (event.body ?? "").startsWith("聞かずに続けた：\n");
 }
 
 /** runner が項目に残す、機械が読むための記録（`sayori-` で始まる）。画面には出さない。 */

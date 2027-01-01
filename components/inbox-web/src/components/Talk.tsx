@@ -10,12 +10,13 @@ import {
   type TalkMessage,
   type TalkPage,
 } from "@/lib/api";
-import { formatNear, fromSeconds, lookOf, stateLabelOf } from "@/lib/labels";
+import { formatNear, fromSeconds, lookOf, shortList, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
 import { SendForm, SendText } from "./SendForm";
 import { Message, Thread } from "./Thread";
 import { Topic } from "./Topic";
+import { Until } from "./Until";
 import { AskCard } from "./WorkerPanel";
 import styles from "./inbox.module.css";
 
@@ -565,7 +566,7 @@ function Did({
   act: Act;
 }) {
   const waits = did.state === "needs_answer" || did.state === "awaiting_go";
-  const { undo } = did;
+  const { undo, until } = did;
   const confirm = did.text ? "取り下げる" : did.kind === "worker_task" ? "作業を止める" : waits ? "依頼をやめる" : "元に戻す";
   return (
     <li>
@@ -585,22 +586,40 @@ function Did({
           </span>
         )}
       </p>
-      {undo && (
+      {did.goes_on && did.goes_on.length > 0 && <p className={styles.step}>続けて：{shortList(did.goes_on)}</p>}
+      {(undo || until) && (
         <div className={styles.didUndo}>
-          <ConfirmButton
-            label={did.text ? "取り下げる" : "取り消す"}
-            confirmLabel={confirm}
-            tone="danger"
-            size="small"
-            disabled={busy}
-            onConfirm={() =>
-              void act(
-                () => api(undo.replace(/^\/api/, ""), { method: "POST" }),
-                did.text ? "取り下げられませんでした。" : "取り消せませんでした。",
-                did.text ? "もう読まれているので、取り下げられません。" : "もう取り消せない状態です。",
-              )
-            }
-          />
+          {until && (
+            <Until
+              until={until}
+              choice={did.choice ?? false}
+              open={did.open ?? false}
+              busy={busy}
+              onPick={(next) =>
+                act(
+                  () => api(`/worker/tasks/${did.id}/texts`, { method: "POST", json: { until: next, key: newKey() } }),
+                  "変えられませんでした。",
+                  "もう決まった後なので、変えられませんでした。",
+                )
+              }
+            />
+          )}
+          {undo && (
+            <ConfirmButton
+              label={did.text ? "取り下げる" : "取り消す"}
+              confirmLabel={confirm}
+              tone="danger"
+              size="small"
+              disabled={busy}
+              onConfirm={() =>
+                void act(
+                  () => api(undo.replace(/^\/api/, ""), { method: "POST" }),
+                  did.text ? "取り下げられませんでした。" : "取り消せませんでした。",
+                  did.text ? "もう読まれているので、取り下げられません。" : "もう取り消せない状態です。",
+                )
+              }
+            />
+          )}
         </div>
       )}
     </li>
