@@ -774,6 +774,20 @@ div.row {
   max-height: 40vh;
 }
 
+/* 動いている作業に文を送る欄。 */
+.tell {
+  margin: 16px 0;
+}
+
+.tellEnd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+  color: var(--muted);
+}
+
 /* 送るキーの案内。キーボードの無い端末では出さない。 */
 .sendHint {
   display: none;

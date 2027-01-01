@@ -106,6 +106,23 @@ class Inbox(_Client):
         """Say that the worker did something just now, and nothing of what it did."""
         self._call("POST", f"/tasks/{task_id}/active")
 
+    def tell(self, task_id: int, key: str, text: str) -> None:
+        """Hand a text of the owner to the worker of a task that goes on."""
+        self._call("POST", f"/tasks/{task_id}/texts", {"key": key, "text": text})
+
+    def texts(self, task_id: int, close: bool = False) -> list[dict[str, Any]]:
+        """What the owner wrote to the task and the worker has not read. `close`: the worker has
+        ended, and when nothing is left, the inbox takes no text from here on."""
+        return self._call("POST", f"/tasks/{task_id}/texts/take", {"close": close})["texts"]
+
+    def texts_read(self, task_id: int, ids: list[int]) -> None:
+        self._call("POST", f"/tasks/{task_id}/texts/read", {"ids": ids})
+
+    def set_end(self, task_id: int, ahead: bool, choice: bool) -> None:
+        """Whether the change goes to GitHub without a question, and whether the owner can say so
+        on the screen."""
+        self._call("PUT", f"/tasks/{task_id}/end", {"ahead": ahead, "choice": choice})
+
     def set_session(self, task_id: int, session_id: str) -> None:
         self._call("PUT", f"/tasks/{task_id}/session", {"session_id": session_id})
 

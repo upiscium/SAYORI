@@ -1,9 +1,10 @@
 """HTTP routes of the worker tasks and asks (docs/worker/DESIGN.md)."""
 
 import json
+import unicodedata
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 from . import shown, worker
@@ -13,6 +14,7 @@ MAX_INPUT = 200_000  # characters
 MAX_DEPTH = 50
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+Id = Annotated[int, Path(ge=1, le=2**63 - 1)]
 ProjectName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 Answer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
@@ -63,6 +65,40 @@ class OrderIn(_In):
     project: ProjectName
     key: str = Field(pattern=r"^[A-Za-z0-9._:-]{8,100}$")  # one for one press of the button
     after_task_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
+class SayIn(_In):
+    """A text for the worker of a task that goes on, or the switch: one of the two."""
+
+    key: str = Field(pattern=r"^[A-Za-z0-9._:-]{8,100}$")
+    text: Answer | None = None
+    ahead: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> "SayIn":
+        if (self.text is None) == (self.ahead is None):
+            raise ValueError("give either text or ahead")
+        return self
+
+
+class TellIn(_In):
+    """The same from the talk: what the human wrote there, and only a text."""
+
+    key: str = Field(pattern=r"^talk-\d{1,19}-\d{1,3}$")
+    text: Answer
+
+
+class TakeIn(_In):
+    close: StrictBool = False
+
+
+class ReadIn(_In):
+    ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(max_length=1000)
+
+
+class EndIn(_In):
+    ahead: StrictBool
+    choice: StrictBool
 
 
 class ProjectsIn(_In):
@@ -182,6 +218,50 @@ def cancel_task(request: Request, task_id: int) -> dict[str, Any]:
     return worker.get(_path(request), task_id, "worker_task")
 
 
+def _readable(text: str | None) -> None:
+    if text is None:
+        return
+    seen = [c for c in text if unicodedata.category(c)[0] != "C" and not c.isspace()]
+    if not seen or "\0" in text:
+        raise HTTPException(422, "nobody can read this text")
+
+
+@browser.post("/tasks/{task_id}/texts")
+def say(request: Request, task_id: Id, body: SayIn) -> dict[str, Any]:
+    _readable(body.text)
+    worker.say(_path(request), task_id, "own-" + body.key, "browser", body.text, body.ahead)
+    return worker.get(_path(request), task_id, "worker_task")
+
+
+@browser.post("/texts/{text_id}/withdraw")
+def withdraw_text(request: Request, text_id: Id) -> dict[str, Any]:
+    return worker.get(_path(request), worker.withdraw_text(_path(request), text_id), "worker_task")
+
+
+@internal.post("/tasks/{task_id}/texts")
+def tell(request: Request, task_id: Id, body: TellIn) -> dict[str, Any]:
+    _readable(body.text)
+    text_id, created = worker.say(_path(request), task_id, body.key, "talk", body.text)
+    return {"id": text_id, "created": created}
+
+
+@internal.post("/tasks/{task_id}/texts/take")
+def take_texts(request: Request, task_id: Id, body: TakeIn) -> dict[str, Any]:
+    return {"texts": worker.take_texts(_path(request), task_id, body.close)}
+
+
+@internal.post("/tasks/{task_id}/texts/read")
+def read_texts(request: Request, task_id: Id, body: ReadIn) -> dict[str, Any]:
+    worker.read_texts(_path(request), task_id, body.ids)
+    return {"id": task_id}
+
+
+@internal.put("/tasks/{task_id}/end")
+def set_end(request: Request, task_id: Id, body: EndIn) -> dict[str, Any]:
+    worker.set_end(_path(request), task_id, body.ahead, body.choice)
+    return {"id": task_id}
+
+
 @internal.put("/projects")
 def set_projects(request: Request, body: ProjectsIn) -> list[str]:
     worker.set_projects(_path(request), list(dict.fromkeys(body.names)))
@@ -238,9 +318,12 @@ def create_ask(request: Request, body: AskIn, response: Response) -> dict[str, A
     except UnicodeEncodeError:
         # Not in the model: its error answer repeats the input, which cannot be sent back.
         raise HTTPException(422, "input is not valid text") from None
-    ask_id, created = worker.create_ask(
-        _path(request), body.task_id, body.tool_use_id, body.tool, body.input, body.ahead
-    )
+    try:
+        ask_id, created = worker.create_ask(
+            _path(request), body.task_id, body.tool_use_id, body.tool, body.input, body.ahead
+        )
+    except worker.Invalid as exc:
+        raise HTTPException(422, str(exc)) from None
     response.status_code = 201 if created else 200
     return worker.get(_path(request), ask_id, "worker_ask")
 

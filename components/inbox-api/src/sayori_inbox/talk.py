@@ -359,6 +359,31 @@ def _did(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
         seen = {k: item[k] for k in ("id", "kind", "state", "title")}
         number = int(item["dedupe_key"].rpartition("-")[2])
         out[number] = seen | {"what": what, "undo": _undo(conn, item, done)}
+    return out | _told(conn, turn)
+
+
+def _told(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
+    """The texts the turn handed to workers, by number."""
+    keys = [f"talk-{turn}-{n}" for n in range(1, MAX_STARTS + 1)]
+    rows = conn.execute(
+        "SELECT t.*, i.state FROM worker_texts t JOIN items i ON i.id = t.task_id"
+        f" WHERE t.key IN ({_marks(tuple(keys))})",  # noqa: S608
+        keys,
+    ).fetchall()
+    out = {}
+    for text in rows:
+        stands = "withdrawn" if text["withdrawn_at"] else "read" if text["given_at"] else "unread"
+        out[int(text["key"].rpartition("-")[2])] = {
+            "id": text["task_id"],
+            "kind": "worker_task",
+            "state": text["state"],
+            "title": f"作業 {text['task_id']} に伝えた：{text['text']}",
+            "what": [],
+            "text": stands,
+            "undo": f"/api/worker/texts/{text['id']}/withdraw"
+            if stands == "unread" and text["state"] in ("requested", *ACTIVE_TASK_STATES)
+            else None,
+        }
     return out
 
 

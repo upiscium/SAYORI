@@ -86,6 +86,9 @@ def seed(api: Api, tag: str) -> dict[str, Any]:
 
     ids["asking"] = task("asking")
     ids["question"] = ask(ids["asking"], "question", "AskUserQuestion", QUESTION)
+    where = f"/api/worker/tasks/{ids['asking']}/texts"
+    api.post(where, {"text": "幅が狭い時も見て", "key": f"{tag}-own-text"})
+    api.post(where, {"ahead": False, "key": f"{tag}-own-switch"})
     ids["wanting"] = task("wanting")
     ids["permission"] = ask(ids["wanting"], "permission", "Bash", {"command": "git push"})
     ids["stopped"] = task("stopped")

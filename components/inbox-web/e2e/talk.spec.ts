@@ -204,6 +204,24 @@ test("途中で送った文と返事は、届いた順のまま並ぶ。切れ�
   await expect.poll(() => sent.map((m) => m.text)).toEqual(["牛乳も"]);
 });
 
+test("作業に伝えた文は、読まれる前だけ「取り下げる」で戻せる", async ({ page }) => {
+  const did = (text: string) => ({
+    id: 9001, kind: "worker_task", state: "running", title: "幅が狭い時も見て", what: [], text, undo: text === "unread" ? "/api/worker/texts/3/withdraw" : null,
+  });
+  const state = (text: string) => ({ ...empty, messages: [said(1, "幅が狭い時も見て", { did: [did(text)] }), answered(2, 1, "伝えました。")] });
+  await open(page, state("unread"));
+  await page.route("**/api/worker/texts/3/withdraw", async (route) => {
+    await page.route(/\/api\/talk(\?|$)/, (next) => next.fulfill({ json: state("withdrawn") }));
+    await route.fulfill({ json: {} });
+  });
+  const row = page.getByRole("list", { name: "したこと" }).getByRole("listitem");
+  await expect(row).toContainText("未読");
+  await row.getByRole("button", { name: "取り下げる" }).click();
+  await row.getByRole("group").getByRole("button", { name: "取り下げる" }).click();
+  await expect(row).toContainText("取り下げた");
+  await expect(row.getByRole("button")).toHaveCount(0);
+});
+
 test("「取り消す」は、文の長さに関わらず、文の次の行に出る。確認が開いても、はみ出さない", async ({ page }) => {
   const long = "定例の予定を、来週の水曜の午後に移して、終わりの時刻も 30 分だけ遅らせて、場所も書き直す";
   const did = [1, 2].map((id) => ({

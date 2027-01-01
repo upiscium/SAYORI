@@ -99,12 +99,13 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
     run: () => Promise<Item>,
     done: string,
     could: string,
+    whenPassed?: string,
   ): Promise<boolean> => {
     setBusy(true);
     setNotice(null);
     try {
       setItem(await run());
-      setNotice({ kind: "done", text: done });
+      setNotice(done === "" ? null : { kind: "done", text: done });
       onChanged();
       return true;
     } catch (error) {
@@ -116,9 +117,9 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       if (passed) {
         setNotice({
           kind: "error",
-          text: item?.worker
+          text: whenPassed ?? (item?.worker
             ? "先に答えが入っているか、作業が終わっています。今の答えは使いません。"
-            : `${could}ませんでした。別の版が届いているか、状態が変わっています。`,
+            : `${could}ませんでした。別の版が届いているか、状態が変わっています。`),
         });
       } else {
         // 今の状態も読めない時だけ、見て分からないので、することを書く。

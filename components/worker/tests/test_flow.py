@@ -22,6 +22,7 @@ class FakeInbox:
 
     def __init__(self):
         self.tasks, self.asks, self.checks, self.down = {}, {}, {}, False
+        self.closed, self.ends = set(), []
 
     def create_task(self, text, project, key=None, after=None):
         i = len(self.tasks) + 1
@@ -30,10 +31,46 @@ class FakeInbox:
             "state": "running",
             "title": text[:40],
             "body": text,
+            "created_at": datetime.now(UTC).isoformat(),
             "updated_at": datetime.now(UTC).isoformat(),
-            "worker": {"project": project, "session_id": None, "asks": []},
+            "worker": {"project": project, "session_id": None, "asks": []}
+            | {"texts": [], "end": None},
         }
         return self.tasks[i]
+
+    def say(self, task_id, text=None, ahead=None, via="browser"):
+        """What the owner writes, or how they set the switch."""
+        if text is not None and task_id in self.closed:
+            raise Conflict("409")
+        texts = self.tasks[task_id]["worker"]["texts"]
+        at = datetime.now(UTC).isoformat()
+        texts.append(
+            {"id": 900 + len(texts), "text": text, "ahead": ahead, "via": via, "created_at": at}
+            | {"given_at": None, "read_at": None, "withdrawn_at": None}
+        )
+
+    def texts(self, task_id, close=False):
+        if self.down:
+            raise InboxError("down")
+        left = [
+            t
+            for t in self.tasks[task_id]["worker"]["texts"]
+            if t["text"] and not t["read_at"] and not t["withdrawn_at"]
+        ]
+        for t in left:
+            t["given_at"] = "now"
+        if close and not left:
+            self.closed.add(task_id)
+        return [dict(t) for t in left]
+
+    def texts_read(self, task_id, ids):
+        for t in self.tasks[task_id]["worker"]["texts"]:
+            if t["id"] in ids:
+                t["read_at"] = "now"
+
+    def set_end(self, task_id, ahead, choice):
+        self.tasks[task_id]["worker"]["end"] = {"ahead": ahead, "choice": choice}
+        self.ends.append((task_id, ahead, choice))
 
     def active(self, task_id):
         if self.down:
@@ -86,6 +123,9 @@ class FakeInbox:
                 raise Conflict("409")
             worker = {"task_id": task_id, "tool": tool, "input": tool_input, "answer": None}
             state = "needs_answer" if tool == "AskUserQuestion" else "awaiting_go"
+            switch = [t for t in self.tasks[task_id]["worker"]["texts"] if t["ahead"] is not None]
+            if ahead and switch and not switch[-1]["ahead"]:
+                raise Refused("422")
             if ahead:
                 worker["answer"], state = {"allow": True, "ahead": True}, "resumed"
             ask = {"id": 100 + len(self.asks), "state": state, "worker": worker}

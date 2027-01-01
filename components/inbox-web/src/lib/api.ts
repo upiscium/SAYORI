@@ -101,8 +101,30 @@ export interface WorkerCheck {
 }
 
 /** 作業役の項目に付く値。作業には asks、質問・承認には tool から下が入る。 */
+/** 動いている作業に、本人が書いた文か、押した「終わったら」。 */
+export interface WorkerText {
+  id: number;
+  text: string | null;
+  ahead: boolean | null;
+  created_at: string;
+  /** 作業役のプログラムが受け取った時刻。ここからは取り下げられない。 */
+  given_at: string | null;
+  withdrawn_at: string | null;
+}
+
 export interface WorkerDetails {
   project: string;
+  texts?: WorkerText[];
+  /** 終わったらどうするか。作業役が始めて言うまで null。前の版の API には無い。 */
+  end?: {
+    ahead: boolean;
+    /** 画面で選べるか。 */
+    choice: boolean;
+    /** もう文を読まない。 */
+    closed: boolean;
+    /** GitHub に出すかを聞いたか、出した。もう選べない。 */
+    settled: boolean;
+  } | null;
   asks?: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
   checks?: WorkerCheck[];
   check_late?: boolean;
@@ -245,6 +267,8 @@ export interface TalkDid {
   title: string;
   /** 行ったこと。まだ何もしていなければ空。 */
   what: string[];
+  /** 作業に伝えた文なら、読まれたか。 */
+  text?: "unread" | "read" | "withdrawn";
   /** 取り消すときに POST する先。取り消せなければ null。 */
   undo: string | null;
 }
