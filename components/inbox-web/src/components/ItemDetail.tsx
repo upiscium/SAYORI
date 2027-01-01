@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, failure, isArchivable, type Item } from "@/lib/api";
+import { digestOf } from "@/lib/digest";
 import {
   describeEvent,
   eventBody,
@@ -14,6 +15,7 @@ import {
   stateLabelOf,
 } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
+import { Digest } from "./Digest";
 import { Prose } from "./Prose";
 import { RequestPanel } from "./RequestPanel";
 import { WorkerPanel } from "./WorkerPanel";
@@ -26,6 +28,16 @@ interface Props {
 }
 
 const WAIT_REFRESH_MS = 10_000;
+
+/** 知らせの本文。朝のまとめは、カードの中身が添えてあればカードで出す。 */
+function Body({ item }: { item: Item }) {
+  const cards = item.kind === "notice" ? digestOf(item.events) : null;
+  return cards ? (
+    <Digest cards={cards} at={item.created_at} body={item.body} />
+  ) : (
+    <Prose label="本文">{item.body}</Prose>
+  );
+}
 
 /** done：通った操作。結果は状態や下書きにそのまま出るので、目には見せず、読み上げにだけ知らせる。 */
 type Notice = { kind: "done" | "error"; text: string } | null;
@@ -301,7 +313,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
       ) : item.worker ? (
         <WorkerPanel item={item} busy={busy} act={act} />
       ) : (
-        <Prose label="本文">{item.body}</Prose>
+        <Body item={item} />
       )}
 
       {item.kind === "approval" && item.draft && (

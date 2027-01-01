@@ -43,6 +43,7 @@ MAX_TITLE = 60
 MIN_QUOTE = 6  # without spaces and marks: 「推奨：A にする」 has 7
 NO_RECOMMENDATION = "推奨はまだありません"
 OTHERS = "ほか"  # the project of a state file that names none
+WAITS = "：返事を待っています"  # after the name of a session nothing is written about
 
 # The order in which matters are taken. There is no field with a due date yet (section 3.4).
 STOPPED, OUTGOING, APPROVAL, OLD = 1, 2, 3, 4
@@ -146,6 +147,13 @@ class Block:
     shown: Mapping[str, list[Any]] = field(default_factory=dict)
     usage: str | None = None
     trouble: str = ""  # for the log: why sentences are missing. Never any content
+    # What the body is made of, for the cards (cards.py): the chosen few with their sentences,
+    # the others, those open for long, what could not be read and what was left out.
+    picked: "tuple[tuple[Matter, Text | None], ...]" = ()
+    rest: "tuple[Matter, ...]" = ()
+    old: "tuple[Matter, ...]" = ()
+    missing: tuple[str, ...] = ()
+    dropped: "Dropped | None" = None
 
 
 Shown = Mapping[str, list[Any]]  # key -> [times at the top, the state it was in]
@@ -306,7 +314,7 @@ def _unknown(row: Mapping[str, Any]) -> Matter:
         key=f"session:{row['host']}:{row['id']}",
         rank=STOPPED if row.get("state") in STOPPED_STATES else APPROVAL,
         project=str(row["host"]),
-        title=f"{row['name']}：返事を待っています",
+        title=f"{row['name']}{WAITS}",
         since=_when(row.get("since")),
         url=safe_url(url) if isinstance(url, str) else None,
     )
@@ -423,10 +431,22 @@ def _questions(section: str) -> tuple[Question, ...] | None:
     return tuple(found)
 
 
-def _asking(question: Question) -> str:
+def asking(question: Question) -> str:
     """The sentence that asks, without its asides and its recommendation."""
     asked = _ADVICE.split(question.text, maxsplit=1)[0]
     return _ASIDE.sub("", _ASIDE.sub("", asked)).replace("**", "").replace("`", "").strip("* 。")
+
+
+def advice(question: Question) -> str | None:
+    """The recommendation that is written with it, and its reason."""
+    parts = _ADVICE.split(question.text, maxsplit=1) if question.advice else []
+    if len(parts) < 2:
+        return None
+    text = parts[1].replace("**", "").replace("`", "").strip()
+    # 「A にするか（推奨：A）」: the bracket was opened before the recommendation.
+    spare = sum(text.count(c) for c in "）)") - sum(text.count(c) for c in "（(")
+    ending = len(text) - len(text.rstrip("）)"))
+    return text[: len(text) - min(ending, max(spare, 0))].strip() or None
 
 
 def _words(question: Question) -> str:
@@ -511,7 +531,7 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
             ends = {ref: is_finished(ref, state.host) for ref in named if ref}
             done = [ref for ref, end in ends.items() if end]
             whole = bool(named) and None not in named and len(done) == len(ends)
-            if whole and not question.unsure and _ONLY_MERGE.fullmatch(_asking(question)):
+            if whole and not question.unsure and _ONLY_MERGE.fullmatch(asking(question)):
                 dropped.merged += 1
                 continue
             note = "、".join(done) + " は merge か close 済み" if done else ""
@@ -526,7 +546,7 @@ def _tidy(states: list[Matter], gh: str) -> tuple[list[Matter], Dropped, bool]:
         kept.append(
             replace(
                 state,
-                title=_asking(asked[0]) or state.title if asked else state.title,
+                title=asking(asked[0]) or state.title if asked else state.title,
                 questions=tuple(asked),
                 material="## 未決事項\n" + "\n".join(lines) + f"\n\n{state.material}",
             )
@@ -760,7 +780,7 @@ def write(matters: Sequence[Matter], env: Mapping[str, str]) -> tuple[dict[int, 
     return kept, claude_cli.usage_line(session.usage)
 
 
-def _no_address(text: str) -> str:
+def no_address(text: str) -> str:
     return _ADDRESS.sub("（リンクは省略）", text)
 
 
@@ -774,7 +794,7 @@ def check(row: Mapping[str, Any], matter: Matter) -> Text | None:
     if not matter.material or not all(isinstance(v, str) for v in values.values()):
         return None
     quote = _bare(str(values["quote"]))
-    line = {name: _no_address(one_line(str(value))) for name, value in values.items()}
+    line = {name: no_address(one_line(str(value))) for name, value in values.items()}
     if not line["progress"] or not line["decide"]:
         return None
     given = _bare(_OWN.sub("\0", matter.material))
@@ -855,7 +875,7 @@ def _about(matter: Matter, now: datetime) -> str:
 
 
 def _linked(title: str, url: str | None) -> str:
-    title = _no_address(title)
+    title = no_address(title)
     text = plain(title if len(title) <= MAX_FIELD else title[: MAX_FIELD - 1] + "…")
     return f"[{text}]({url})" if url else text
 
@@ -959,4 +979,15 @@ def build(
         if times and len(counts) < REST:
             counts[matter.key] = [times, _version(matter)]
     covered = frozenset(e.dedupe_key for m in [*top, *listed, *old] for e in m.related)
-    return Block("\n\n".join(blocks), covered, counts, usage, trouble)
+    return Block(
+        "\n\n".join(blocks),
+        covered,
+        counts,
+        usage,
+        trouble,
+        picked=tuple((m, texts.get(n)) for n, m in enumerate(top)),
+        rest=tuple(rest),
+        old=tuple(old),
+        missing=tuple(missing),
+        dropped=dropped,
+    )

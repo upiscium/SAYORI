@@ -5,7 +5,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -113,6 +113,32 @@ def finished(repo: str, number: str, gh: str = "gh") -> bool:
     row = _gh(gh, "api", f"repos/{repo}/issues/{number}")
     _shape(isinstance(row, dict) and row.get("state") in ("open", "closed"))
     return row["state"] == "closed"
+
+
+def merged(owner: str, since: date, until: date, gh: str = "gh") -> tuple[list[Entry], bool]:
+    """The PRs merged in the owner's repositories from `since` to `until`, both days of Japan
+    included, the latest first. Returns (entries, there were more)."""
+    days = f"{since.isoformat()}T00:00:00+09:00..{until.isoformat()}T23:59:59+09:00"
+    query = f"user:{owner} is:pr is:merged merged:{days}"
+    found: list[Entry] = []
+    for row in _pages(
+        gh, f"search/issues?q={quote(query, safe='')}&sort=updated&order=desc", items=True
+    ):
+        _shape(isinstance(row, dict))
+        number, title, url = row.get("number"), row.get("title"), row.get("html_url")
+        api = row.get("repository_url")
+        match = _API_REPO.match(api) if isinstance(api, str) else None
+        _shape(
+            type(number) is int
+            and isinstance(title, str)
+            and isinstance(url, str)
+            and match is not None
+        )
+        if len(found) == LIMIT:
+            return found, True
+        repo = match.group(1)
+        found.append(Entry("pr", f"{repo} #{number}", title, url, f"github:pr:{repo}#{number}"))
+    return found, False
 
 
 def _search(

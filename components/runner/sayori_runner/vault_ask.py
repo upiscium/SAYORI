@@ -164,6 +164,7 @@ class Context:
     tasks: tuple[OpenTask, ...]
     lists: Lists | None  # None: the ledger's settings cannot be read
     unseen: int = 0  # open tasks beyond MAX_TASKS
+    done: tuple[tuple[str, str], ...] = ()  # the finished ones: the title and the date
 
 
 @dataclass(frozen=True)
@@ -276,7 +277,12 @@ def load(vault: Vault, cache_path: Path | None = None) -> Context:
         lists = vault_ledger.load_lists(_text(settings.data) if settings else None)
     except (ValueError, VaultError):
         lists = None  # only the ledger is out of use: the tasks were read
-    return Context(tuple(tasks[:MAX_TASKS]), lists, max(0, len(tasks) - MAX_TASKS))
+    done = tuple(
+        (str(v.get("title") or ""), str(v["completed"]))
+        for _, v in sorted(new.items())
+        if v.get("status") == "done" and v.get("completed")
+    )
+    return Context(tuple(tasks[:MAX_TASKS]), lists, max(0, len(tasks) - MAX_TASKS), done)
 
 
 def _one_line(value: str) -> str:

@@ -148,6 +148,14 @@ watchdog: sent inbox-unreachable alert
 - ここで何が失敗しても、まとめは作る。文を書けなければ題だけを出し、読めなかった材料は名前を書く。書けなかった件数は、標準エラーに `digest: decisions wrote 1 of 3 (timeout)` の形で出す（終了コードは変わらない）。
 - 何回続けて出したかは、まとめの項目の記録（`sayori-digest-state`）の `shown` に残す。夕のまとめも、それをそのまま引き継ぐ。
 
+## まとめのカード（`sayori_runner.cards`）
+
+設計は `docs/briefing/DESIGN.md` の 4.1 節。「今日決めること」を作った朝に、画面がカードで出すための中身を、まとめの項目の記録に足す：`sayori-digest-cards: 1/2 <JSON の前半>`、`sayori-digest-cards: 2/2 <後半>`。1 つ 4,000 字まで、10 個まで。
+
+- モデルは使わない。足す読み取りは、`gh api search/issues`（前の朝から昨日までに merge した PR）1 回から、Vault のタスクの一覧、作業役の作業の一覧。どれも読むだけ。
+- 本文は変えない。記録が欠けていれば、画面は本文を文章で出す。
+- 何が失敗しても、まとめは作り、通知する。読めなかったものは、カードの先頭に名前を出す。標準エラーには `digest: cards failed (<例外の型>)` の形で出す（終了コードは変わらない）。
+
 ## Gmail の仕分け（`sayori_runner.gmail_triage`）
 
 - Claude の CLI を、非対話で 1 回起動する（モデルは Haiku）。使えるツールは、Gmail の検索と、スレッドの取得の 2 つだけ（どちらも読み取り）。組み込みのツールは外す。
