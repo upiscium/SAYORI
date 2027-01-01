@@ -2,8 +2,8 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion, type WorkerText } from "@/lib/api";
-import { checkLabel, formatShort, stateLabel } from "@/lib/labels";
+import { api, ApiError, newKey, TASK_MAX, untilsFor, type Item, type ItemList, type UntilValue, type WorkerQuestion, type WorkerText } from "@/lib/api";
+import { checkLabel, formatShort, stateLabel, untilLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
 import { SendForm, SendText } from "./SendForm";
@@ -227,11 +227,11 @@ interface WithDraft extends Props {
   onDraft: Dispatch<SetStateAction<Draft>>;
 }
 
-/** 動いている作業に文を送る。終わったらどうするかも、ここで変えられる。 */
+/** 動いている作業に文を送る。どこまで任せるかも、ここで変えられる。 */
 function Tell({ item, busy, act, draft, onDraft, field }: WithDraft & { field: boolean }) {
   const end = item.worker?.end;
   const ready = draft.text.trim() !== "" && !busy;
-  const post = (json: { text: string } | { ahead: boolean }, key: string, could: string, passed: string) =>
+  const post = (json: { text: string } | { ahead: boolean } | { until: UntilValue }, key: string, could: string, passed: string) =>
     act(
       async () => {
         await api(`/worker/tasks/${item.id}/texts`, { method: "POST", json: { ...json, key } });
@@ -241,28 +241,35 @@ function Tell({ item, busy, act, draft, onDraft, field }: WithDraft & { field: b
       could,
       passed,
     );
+  const until = end?.until;
+  const ways = until
+    ? untilsFor(until, end.choice).map((one) => ({ name: untilLabel[one], on: one === until, json: { until: one } }))
+    : [true, false].map((ahead) => ({
+        name: ahead ? "Draft PRまで出す" : "出す前に聞く",
+        on: end?.ahead === ahead,
+        json: { ahead },
+      }));
   const send = async () => {
     if (await post({ text: draft.text.trim() }, draft.key, "送れ", "作業が終わる所なので、送れませんでした。"))
       onDraft((now) => (now.key === draft.key ? newDraft() : now)); // 送っている間に書き足した文は、消さない。
   };
   return (
     <SendForm className={styles.tell} ready={ready} onSend={() => void send()}>
-      {end?.choice && !end.settled && (
+      {end && (until || end.choice) && !end.settled && (
         <div className={styles.tellEnd}>
-          <span id="tell-end">終わったら</span>
-          <span className={styles.seg} role="group" aria-labelledby="tell-end">
-            {([true, false] as const).map((ahead) => (
+          <span id="tell-end">{until ? "どこまで" : "終わったら"}</span>
+          <span className={styles.seg} role="group" aria-labelledby="tell-end" data-three={ways.length === 3 || undefined}>
+            {ways.map(({ name, on, json }) => (
               <button
-                key={String(ahead)}
+                key={name}
                 type="button"
-                aria-pressed={end.ahead === ahead}
+                aria-pressed={on}
                 disabled={busy}
                 onClick={() =>
-                  end.ahead === ahead ||
-                  void post({ ahead }, newKey(), "変えられ", "もう決まった後なので、変えられませんでした。")
+                  on || void post(json, newKey(), "変えられ", "もう決まった後なので、変えられませんでした。")
                 }
               >
-                {ahead ? "Draft PRまで出す" : "出す前に聞く"}
+                {name}
               </button>
             ))}
           </span>
@@ -418,6 +425,17 @@ function Task({ item, busy, act }: Props) {
         at: said.created_at,
         node: <Said key={`said-${said.id}`} said={said} item={item} busy={busy} act={act} />,
       })),
+    ...(item.worker?.steps ?? []).map((step, index) => ({
+      at: step.at,
+      node: (
+        <Message key={`step-${index}`} from="作業役" at={step.at}>
+          <Prose label="ここまでの報告" breaks>
+            {step.report}
+          </Prose>
+          <p className={styles.step}>続けて：{step.next.join("、")}</p>
+        </Message>
+      ),
+    })),
     ...checks.map((check) => ({
       at: check.due_at,
       node: (
@@ -625,6 +643,19 @@ function Questions({ item, busy, act, href }: Props & InTask) {
 const answeredAt = (item: Item) =>
   item.events.find((event) => event.type === "answered" && event.actor === "human")?.created_at;
 
+/** 作業役が聞かずに続けたことと残りは、GitHub に出すかを聞く文の先頭に、一覧で付いてくる。 */
+function ownOf(shown: string): { own: { name: string; lines: string[] }[]; rest: string } {
+  const own = [];
+  let rest = shown;
+  for (const name of ["聞かずに続けたこと", "残り"]) {
+    const end = rest.indexOf("\n\n");
+    if (!rest.startsWith(`${name}：\n- `) || end < 0) continue;
+    own.push({ name, lines: rest.slice(name.length + 2, end).split("\n").map((line) => line.slice(2)) });
+    rest = rest.slice(end + 2);
+  }
+  return { own, rest };
+}
+
 function Operation({ item, busy, act, href }: Props & InTask) {
   // 後で確かめるコマンドの許可は、この作業の間、同じコマンドに効く。ほかの操作は 1 回だけ。
   const repeats =
@@ -633,7 +664,22 @@ function Operation({ item, busy, act, href }: Props & InTask) {
   const answer = item.worker?.answer;
   const tool = item.worker?.tool === "publish" ? "GitHub に出す" : item.worker?.tool;
   const heading = `実行しようとしていること（${tool}）`;
-  const full = item.worker?.shown ? <pre className={styles.command}>{item.worker.shown}</pre> : null;
+  const { own, rest } = ownOf((item.worker?.tool === "publish" && item.worker.shown) || "");
+  const full = item.worker?.shown ? (
+    <>
+      {own.map(({ name, lines }) => (
+        <div key={name} className={styles.went}>
+          <b>{name}</b>
+          <ul>
+            {lines.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      <pre className={styles.command}>{rest || item.worker.shown}</pre>
+    </>
+  ) : null;
   const open = item.state === "awaiting_go";
   return (
     <>

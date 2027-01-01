@@ -25,7 +25,7 @@ from claude_agent_sdk import (
     query,
 )
 
-from . import later, policy, usage, workspace
+from . import later, onward, policy, usage, workspace
 from .config import Config, Project
 from .inbox import Conflict, Inbox, InboxError, NeedsGo, Refused, TalkInbox, stored
 from .said import RULE, Said, mark
@@ -105,6 +105,16 @@ ANSWER = {
     "required": ["title", "summary", "remaining_checks"],
     "additionalProperties": False,
 }
+
+
+def answer_schema(goes_on: bool) -> dict[str, Any]:
+    """`goes_on`: the program looks at what is left for the purpose."""
+    if not goes_on:
+        return ANSWER
+    fields = ANSWER["properties"] | onward.FIELDS
+    return ANSWER | {"properties": fields, "required": [*ANSWER["required"], *onward.FIELDS]}
+
+
 ANSWER_TOOL = "StructuredOutput"  # how the CLI takes the answer in
 ASK_AGAIN = (
     "このままでは終われません。{why}\n"
@@ -266,7 +276,10 @@ def options(
             ),
         },
         mcp_servers={later.SERVER: later.server(inbox, due)},
-        output_format={"type": "json_schema", "schema": ANSWER},
+        output_format={
+            "type": "json_schema",
+            "schema": answer_schema(onward.noted(config, task_id) is not None),
+        },
         can_use_tool=_refuse,
         hooks={
             "PreToolUse": [
@@ -365,9 +378,11 @@ def first_prompt(config: Config, task: dict[str, Any]) -> str:
     return ordered + follow_up + task["body"]
 
 
-def _tell_usage(config: Config, event: RateLimitEvent) -> None:
+def _tell_usage(config: Config, event: RateLimitEvent, goes: onward.Onward | None) -> None:
     try:
         known = usage.windows(event.rate_limit_info)
+        if goes is not None and "five_hour" in known:
+            goes.used = known["five_hour"]["used"]
         TalkInbox(config.inbox_url, config.inbox_token).limits(known)
     except InboxError:
         pass  # only for the screen
@@ -381,12 +396,16 @@ def _whole(result: ResultMessage, text: str, asked_again: bool) -> Outcome:
     )
 
 
-def _cut_short(whole: Outcome | None, what: str) -> Outcome:
-    """It failed. When that was only while it took in a text that came at the end, the work it had
-    done by then is not lost: it is kept here, and does not go to GitHub."""
+def _cut_short(whole: Outcome | None, what: str, goes: onward.Onward | None) -> Outcome:
+    """It failed. When that was only while it took in a text that came at the end, or went on by
+    itself, the work it had done by then is not lost: it is kept here, and does not go to GitHub."""
+    steps = goes.state.steps if goes is not None else []
+    if whole is None and steps:  # it went on, maybe in a run before this one
+        whole = Outcome("done", steps[-1]["report"])
     if whole is None:
         return Outcome("failed", what)
-    head = f"終わる前に届いた文を取り入れている所で、止まりました。{what}\nその前の報告："
+    where = "聞かずに続けている所" if steps else "終わる前に届いた文を取り入れている所"
+    head = f"{where}で、止まりました。{what}\nその前の報告："
     return Outcome("unchecked", f"{head}\n\n{whole.text}", whole.title)
 
 
@@ -396,11 +415,19 @@ async def run(
     again = config.task_dir(task["id"]) / "asked-again"  # once for a task, however often it runs
     said = listen(config, inbox, task["id"])
     said.goes_on = bool(resume)
+    goes: onward.Onward | None = None
+    if (until := onward.noted(config, task["id"])) is not None:
+        goes = onward.Onward(config, inbox, task["id"])
+        said.more = goes.changed
     whole: Outcome | None = None  # a good end, before it went on with what the owner wrote
     prompt: Any = _nothing()  # what was written while it waited comes after the first tool
     if not resume:
         added = await said.first()
-        prompt = no_files("\n\n".join(p for p in (first_prompt(config, task), added) if p))
+        parts = [first_prompt(config, task), added]
+        if goes is not None and until is not None:
+            decide = "" if task.get("source") == "manual" else onward.DECIDE  # that one has it
+            parts[:0] = [goes.words(until), decide, "頼まれたこと："]
+        prompt = no_files("\n\n".join(p for p in parts if p))
     while True:
         result: ResultMessage | None = None
         opts = options(config, project, task["id"], inbox, resume, said)
@@ -411,7 +438,7 @@ async def run(
                 if isinstance(message, AssistantMessage):
                     said.heard(message)
                 if isinstance(message, RateLimitEvent):
-                    _tell_usage(config, message)
+                    _tell_usage(config, message, goes)
                 if isinstance(message, ResultMessage):
                     result = message
         except ResultError:  # comes after the result it is about, which says what to do
@@ -419,19 +446,33 @@ async def run(
                 raise
         finally:
             await said.tell()
+            if goes is not None:
+                goes.save()
         if result is None:
-            return _cut_short(whole, "作業役が、結果を返さずに終わりました。")
+            return _cut_short(whole, "作業役が、結果を返さずに終わりました。", goes)
         if result.deferred_tool_use is not None:
             return Outcome("stopped")
         no_answer = result.subtype == "error_max_structured_output_retries"
         if not no_answer and (result.is_error or result.subtype != "success"):
             # An error of the API comes with the subtype "success".
             why = "API のエラー" if result.subtype == "success" else result.subtype
-            return _cut_short(whole, f"作業役がエラーで終わりました（{why}）。")
+            return _cut_short(whole, f"作業役がエラーで終わりました（{why}）。", goes)
         text, why = _left(result)
         # What the owner wrote and the worker did not read comes before the end. When the task
         # does end, no text is taken any more: in one step, so that none is lost in between.
-        if more := await said.last(close=why is None or again.exists()):
+        ends = why is None or again.exists()
+        if more := await said.last(close=ends and goes is None):
+            whole = _whole(result, text, again.exists()) if why is None else whole
+            prompt, resume = no_files(more), result.session_id
+            continue
+        if ends and goes is not None and isinstance(result.structured_output, dict):
+            over = "" if why is None else "確認が残っている"
+            on = await asyncio.to_thread(goes.after, result.structured_output, text, over)
+            if on is not None:
+                whole = _whole(result, text, again.exists())
+                prompt, resume = no_files(on), result.session_id
+                continue
+        if ends and goes is not None and (more := await said.last(close=True)):
             whole = _whole(result, text, again.exists()) if why is None else whole
             prompt, resume = no_files(more), result.session_id
             continue

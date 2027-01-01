@@ -324,7 +324,7 @@ def test_file_of_the_version_before_is_widened_and_keeps_its_rows(db_path, clock
     """The file in use has every kind but the worker ones, and no worker tables."""
     old = re.sub(r",\s*'worker_task', 'worker_ask'", "", db.SCHEMA)
     names = ("worker_tasks", "worker_projects", "worker_asks", "worker_checks", "worker_texts")
-    for name in (*names, "worker_ends"):
+    for name in (*names, "worker_ends", "worker_untils"):
         start = old.index(f"CREATE TABLE IF NOT EXISTS {name}")
         old = old[:start] + old[old.index(";", start) + 1 :]
     old = re.sub(r"CREATE INDEX IF NOT EXISTS worker_\w+ ON [^;]*;", "", old)

@@ -100,12 +100,20 @@ export interface WorkerCheck {
   state: "scheduled" | "resumed" | "done" | "closed";
 }
 
+/** 作業に、どこまで任せたか。report：調べて報告する。change：直す。pr：聞かずに Draft PR を出す。 */
+export type UntilValue = "report" | "change" | "pr";
+
+/** 選べるもの。「Draft PRまで」を使わない設定なら、ほかの 2 つ。 */
+export const untilsFor = (now: UntilValue, choice: boolean): UntilValue[] =>
+  (["report", "change", "pr"] as const).filter((one) => one !== "pr" || choice || now === "pr");
+
 /** 作業役の項目に付く値。作業には asks、質問・承認には tool から下が入る。 */
 /** 動いている作業に、本人が書いた文か、押した「終わったら」。 */
 export interface WorkerText {
   id: number;
   text: string | null;
   ahead: boolean | null;
+  until?: UntilValue | null;
   created_at: string;
   /** 作業役のプログラムが受け取った時刻。ここからは取り下げられない。 */
   given_at: string | null;
@@ -124,7 +132,11 @@ export interface WorkerDetails {
     closed: boolean;
     /** GitHub に出すかを聞いたか、出した。もう選べない。 */
     settled: boolean;
+    /** どこまで任せたか。聞かずに続けない設定なら null。 */
+    until?: UntilValue | null;
   } | null;
+  /** 作業役が、答えた後に聞かずに続けた所。そこまでの報告と、次にすること。 */
+  steps?: { at: string; report: string; next: string[] }[];
   asks?: Pick<ItemSummary, "id" | "state" | "title" | "created_at">[];
   checks?: WorkerCheck[];
   check_late?: boolean;
@@ -271,6 +283,14 @@ export interface TalkDid {
   text?: "unread" | "read" | "withdrawn";
   /** 取り消すときに POST する先。取り消せなければ null。 */
   undo: string | null;
+  /** 作業に、どこまで任せたか。聞かずに続けない作業には無い。 */
+  until?: UntilValue;
+  /** 「Draft PRまで」を選べるか。 */
+  choice?: boolean;
+  /** `until` をまだ変えられるか。 */
+  open?: boolean;
+  /** 動いている作業が、聞かずに続けていること。 */
+  goes_on?: string[];
 }
 
 /** Claude の利用枠の 1 つ。`used` は使った割合（1 で全部）。`reset` は、戻った後の値がまだ無い。 */

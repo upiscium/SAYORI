@@ -5,6 +5,7 @@
 - ブラウザはこの画面だけに繋ぐ。`/api/*` は同一オリジンのまま `inbox-api` に中継する。
 - 中継先は build のときの環境変数 `INBOX_API_URL`（既定 `http://inbox-api:8400`）で決まる。
 - 文字は端末の書体を使い、外部から書体を取得しない。見た目の決まりは [`docs/screens/DESIGN.md`](../../docs/screens/DESIGN.md) 7 節。
+- 背景の夜空は `public/sky.js`。自作サービスで同じファイルを使うので、ここだけを直さない。星の表は d3-celestial（BSD 3-Clause）のもので、`public/sky.LICENSE.txt` と、`sky.js` の先頭の出どころを消さない。その元の星表 XHIP の条件は確かめられていないので、商用に使う時は先に調べる。
 
 ```sh
 nix develop --command just web-lint    # 検査

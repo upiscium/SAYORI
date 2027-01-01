@@ -118,10 +118,16 @@ class Inbox(_Client):
     def texts_read(self, task_id: int, ids: list[int]) -> None:
         self._call("POST", f"/tasks/{task_id}/texts/read", {"ids": ids})
 
-    def set_end(self, task_id: int, ahead: bool, choice: bool) -> None:
+    def set_end(self, task_id: int, ahead: bool, choice: bool, until: str | None = None) -> None:
         """Whether the change goes to GitHub without a question, and whether the owner can say so
-        on the screen."""
-        self._call("PUT", f"/tasks/{task_id}/end", {"ahead": ahead, "choice": choice})
+        on the screen. `until`: how far the task may go."""
+        body = {"ahead": ahead, "choice": choice} | ({} if until is None else {"until": until})
+        self._call("PUT", f"/tasks/{task_id}/end", body)
+
+    def step(self, task_id: int, report: str, next_: list[str]) -> None:
+        """The worker answered with `report`, and goes on with `next_` without a question."""
+        body = {"report": report.strip()[:20000] or "（報告なし）", "next": next_}
+        self._call("POST", f"/tasks/{task_id}/steps", body)
 
     def set_session(self, task_id: int, session_id: str) -> None:
         self._call("PUT", f"/tasks/{task_id}/session", {"session_id": session_id})

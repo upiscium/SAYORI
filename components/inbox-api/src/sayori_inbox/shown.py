@@ -45,6 +45,9 @@ PUBLISH = (
 PUBLISH_WORKFLOWS = (
     "注意：.github/ の中を変えています。GitHub Actions の設定なら、出した時点で動くことがあります。"
 )
+# What the worker did without a question, and what it left. First: the owner looks here for what
+# nobody asked for. None of it goes out.
+PUBLISH_OWN = ("聞かずに続けたこと", "残り")
 PUBLISH_BODY = "Draft PR の本文（ここから最後まで全部）："
 
 
@@ -88,7 +91,8 @@ def _publish(given: dict[str, Any]) -> str:
     if any(not isinstance(given.get(k), str) for k in ("body", "title", "files")):
         return visible(json.dumps(given, ensure_ascii=False, indent=2))
     rest = {k: v for k, v in given.items() if k not in ("body", "title", "files", "workflows")}
-    parts = [PUBLISH]
+    own = [k for k in PUBLISH_OWN if isinstance(rest.get(k), list) and rest[k]]
+    parts = [_bullets(k, rest.pop(k)) for k in own] + [PUBLISH]
     if given.get("workflows"):
         parts.append(PUBLISH_WORKFLOWS)
     parts += [f"{k}：{json.dumps(v, ensure_ascii=False)}" for k, v in rest.items()]
@@ -97,6 +101,10 @@ def _publish(given: dict[str, Any]) -> str:
     parts.append(f"{PUBLISH_BODY}\n{given['body']}")
     # Emoji and the wide space stay: they are readable, and allow nothing here.
     return visible("\n".join(parts), keep="\u3000\ufe0f")
+
+
+def _bullets(name: str, lines: list[Any]) -> str:
+    return f"{name}：\n" + "".join(f"- {' '.join(str(line).split())}\n" for line in lines)
 
 
 def title(text: str) -> str:

@@ -10,7 +10,7 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
-from . import ahead, publish, session, workspace
+from . import ahead, onward, publish, session, workspace
 from .config import Config, ConfigError, load
 from .inbox import Conflict, Inbox, InboxError, TalkInbox
 from .workspace import WorkspaceError
@@ -94,7 +94,7 @@ async def _while_wanted(
             job.cancel()  # and with it the CLI and what it runs
             await asyncio.gather(job, return_exceptions=True)
             raise TakenBack
-        await asyncio.to_thread(ahead.show, config, inbox, task)
+        await asyncio.to_thread(onward.show, config, inbox, task)
     return job.result()
 
 
@@ -131,6 +131,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
             out = asyncio.run(_while_wanted(config, inbox, task_id, work))
             if out.kind in ("done", "unchecked"):
                 kind, title = "done" if out.kind == "done" else "failed", out.title
+                state = onward.load(config, task_id)
+                head, tail = onward.around(state)
                 out = session.Outcome(kind, out.text)
                 try:
                     stat = workspace.commit(config, task_id)
@@ -155,7 +157,9 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                 if stat is not None:
                     why = "済んでいないため、GitHub には出しません。"
                     if kind == "done":
-                        why = publish.propose(config, project, inbox, task, title, out.text, stat)
+                        why = publish.propose(
+                            config, project, inbox, task, title, out.text, stat, state
+                        )
                         if why is None and publish.goes(config, task_id):
                             return _publish(config, inbox, task_id)
                         if why is None:
@@ -166,6 +170,7 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                         f"{out.text}\n\n---\n手元のブランチ {where} に commit しました"
                         f"（push はしていません）。{why}\n\n{stat}",
                     )
+                out = session.Outcome(out.kind, onward.fit(head, out.text, tail))
         except TakenBack:
             return "taken back"
         except (WorkspaceError, ConfigError) as exc:
@@ -173,7 +178,8 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
         except Exception as exc:  # noqa: BLE001 — whatever happened, the owner must hear of it
             # Not the text of the error: it may repeat what the worker was working on.
             why = "サンドボックスが使えません" if "sandbox" in str(exc) else type(exc).__name__
-            out = session.Outcome("failed", f"作業役が止まりました（{why}）。")
+            before = onward.lost(config, task_id)
+            out = session.Outcome("failed", f"作業役が止まりました（{why}）。{before}")
         if out.kind == "stopped":
             return "stopped"
         try:
@@ -222,6 +228,10 @@ def _take_orders(config: Config, inbox: Inbox) -> list[int]:
             said = ahead.said([task["body"]]) if task.get("source") == "manual" else None
             if said is not None:
                 ahead.note(config, task["id"], said, task["created_at"])
+            if config.onward is not None and task.get("source") == "manual":
+                # No model read it. It may go as far as the change, and the screen says so.
+                until = onward.first([task["body"]], onward.CHANGE, said)
+                onward.note(config, task["id"], until or onward.CHANGE, task["created_at"])
             launch(config, inbox, task["worker"]["project"], task["id"])
             started.append(task["id"])
     except InboxError as exc:  # the checks still have their time
@@ -231,7 +241,8 @@ def _take_orders(config: Config, inbox: Inbox) -> list[int]:
 
 def tick(config: Config, inbox: Inbox) -> list[int]:
     """Take up the answers and look for lost workers. Returns the tasks it started."""
-    ready = {ask["worker"]["task_id"] for ask in inbox.answered()}
+    answered = inbox.answered()
+    ready = {ask["worker"]["task_id"] for ask in answered}
     started = []
     for task_id in sorted(ready):
         # Resume only when every ask of the task is answered: the session has one next step.
@@ -247,6 +258,8 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
         with workspace.lock(config, task_id) as free:
             if not free:  # the worker that asked has not gone yet
                 continue
+            if any(onward.narrows(a) for a in answered if a["worker"]["task_id"] == task_id):
+                onward.narrow(config, task_id)
             took = [inbox.resumed(a["id"]) for a in asks if a["state"] == "answered"]
         if any(took):
             launch(config, inbox, task["worker"]["project"], task_id)
@@ -259,7 +272,7 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
                 now = _find(inbox.active_tasks(), task["id"])
                 if now is None or not _lost(now):
                     continue
-                text = "作業役が途中で居なくなりました。"
+                text = f"作業役が途中で居なくなりました。{onward.lost(config, task['id'])}"
                 if publish.waiting(config, task["id"]):
                     next_step = publish.retry(config, task["id"])
                     if next_step == "start" and now["worker"]["project"] in config.projects:
@@ -273,7 +286,7 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
         started.append(task["id"])
     started += _take_orders(config, inbox)
     for task in inbox.active_tasks():
-        ahead.show(config, inbox, task)  # for those that wait, and have no worker to do it
+        onward.show(config, inbox, task)  # for those that wait, and have no worker to do it
     # Last: an inbox without checks must not keep the rest from being done.
     for check in inbox.due_checks():
         task = _find(inbox.active_tasks(), check["task_id"])
@@ -302,16 +315,21 @@ def dispatch(
     key: str | None = None,
     after: int | None = None,
     said: str | None = None,
+    until: str | None = None,
 ) -> tuple[int, bool]:
     """The number of the task, and whether its worker could be started.
 
     `said`: what `ahead` made of the owner's own words. Never of `text`, which a model wrote.
+    `until`: how far it may go by itself (`onward.first`).
     """
     config.project(project)
     task = inbox.create_task(text, project, key, after)
     task_id = task["id"]
     if said is not None:
         ahead.note(config, task_id, said, task["created_at"])
+    if until is not None and config.onward is not None:
+        onward.note(config, task_id, until, task["created_at"])
+        onward.show(config, inbox, task)  # now, so that the answer of the talk shows it
     return task_id, launch(config, inbox, project, task_id)
 
 

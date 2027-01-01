@@ -32,7 +32,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from . import ahead, breaks, cli, publish, replies, session, tools, topics, usage
+from . import ahead, breaks, cli, onward, publish, replies, session, tools, topics, usage
 from .config import Config, ConfigError
 from .inbox import Conflict, Inbox, InboxError, Missing, Refused, TalkInbox
 
@@ -68,6 +68,15 @@ SOFT_CONTEXT, SOFT_IDLE_SECONDS = 60_000, 10 * 60  # over this, at the next paus
 HARD_CONTEXT = 120_000  # over this, at the next message
 RECENT_CHARS = 3000
 
+# Of `dispatch`, when workers go on by themselves (`onward`).
+TITLE = "text の 1 行目は 40 字までの題"
+PURPOSE = "text の 1 行目は 40 字までの目的（何がどうなれば済みか。例：一覧が止まらないようにする）"
+UNTIL = (
+    "until は、本人がどこまで任せたか。report は、答えや報告だけが欲しい時（「調べるだけ」「どうなってる？」「見積もって」）。"
+    "change は、直す・作る・書くところまで要る時。困っていることを挙げて「調べて」と頼まれた時も change"
+    "（作業役が、調べて、直して、試すまで続ける。GitHub に出す前には聞く）。読み切れなければ report。"
+    "範囲は画面に出るので、返事には書かない。"
+)
 WEEK = "月火水木金土日"
 RULES = """あなたは SAYORI の窓口です。本人が毎日ここに話しかけます。日本語で、短く、結論から答えます。
 
@@ -242,6 +251,15 @@ class Turn:
         """The words of the owner, whole. All of them, when it is not known which."""
         return "\n\n".join(self.messages[n]["text"] for n in about or range(len(self.messages)))
 
+    def of_it(self, about: list[int]) -> list[str]:
+        """What may say how far an order goes: its own words, and 「調べるだけにして」 sent after
+        them. All of it, when it is not known which are its own."""
+        texts = [m["text"] for m in self.messages]
+        if not about:
+            return texts
+        later = [t for n, t in enumerate(texts) if n > about[-1] and ahead.bare(t)]
+        return [texts[n] for n in about] + later
+
     def told_with(self, about: list[int]) -> str:
         """The same for one who starts to work on it, with what else was said at the time: a word
         that puts it right may be in there."""
@@ -336,21 +354,30 @@ class Talk:
         self.now: Callable[[], datetime] = lambda: datetime.now().astimezone()
         self.went: list[int] = []  # the workers that may go ahead, by what was said to this process
         self.went_just_now: list[int] = []  # those of the turn before
+        self.made_just_now: list[int] = []  # and all it started
 
     def tools(self, turn: Turn) -> list[Any]:
-        names = "、".join(self.config.projects)
+        names, on = "、".join(self.config.projects), self.config.onward is not None
 
         def said(text: str) -> dict[str, Any]:
             return {"content": [{"type": "text", "text": text}]}
 
         full = "していません。1 回の返事で頼める数を超えました。残りは、次の返事で頼むよう本人に伝えてください。"
 
+        order_fields = _schema(
+            ["project", "text", *(["until"] if on else [])], after="integer", mark="string"
+        )
+        if on:
+            order_fields["properties"]["until"]["enum"] = [onward.REPORT, onward.CHANGE]
+
         @tool(
             "dispatch",
-            "登録したプロジェクトの作業を、作業役に始めさせる。生活の用事、予定、タスクには使わない。text の 1 行目は 40 字までの題、その下に、何をするかと、終わりの条件（作業役はこの会話を読めない。本人の文は、そのまま後ろに付く）。after は、終わった作業の続きのときだけ、その番号。"
+            "登録したプロジェクトの作業を、作業役に始めさせる。生活の用事、予定、タスクには使わない。"
+            f"{PURPOSE if on else TITLE}、その下に、何をするかと、終わりの条件（作業役はこの会話を読めない。本人の文は、そのまま後ろに付く）。after は、終わった作業の続きのときだけ、その番号。"
             f"{FOR}"
+            f"{UNTIL if on else ''}"
             f"project は次のどれか：{names}",
-            _schema(["project", "text"], after="integer", mark="string"),
+            order_fields,
         )
         async def dispatch(given: dict[str, Any]) -> dict[str, Any]:
             if len(turn.orders) >= MAX_WORKERS or turn.started >= MAX_STARTS:
@@ -364,6 +391,7 @@ class Talk:
             order = turn.order(given.get("mark"))
             text = with_said(f"{text[:12000]}\n\n---", turn.told_with(order.about))
             goes = self._ahead(turn, order)
+            until = onward.first(turn.of_it(order.about), given.get("until"), goes)
             try:
                 number, started = await asyncio.to_thread(
                     cli.dispatch,
@@ -374,6 +402,7 @@ class Talk:
                     turn.key(given.get("mark")),
                     given.get("after"),
                     goes,
+                    until,
                 )
             except (Refused, Conflict):
                 return said(
@@ -616,7 +645,9 @@ class Talk:
         return ahead.takes_back(text) and ahead.said([text]) != ahead.GO
 
     def _take_back(self, turn: Turn, texts: list[str]) -> None:
-        """「やっぱり先に見せて」 after an order: it does not hang on Claude to see it."""
+        """「やっぱり先に見せて」 or 「調べるだけにして」 after an order: it does not hang on Claude
+        to see it."""
+        self._narrow(turn, texts)
         if not any(ahead.takes_back(t) for t in texts):
             return
         going, just_now = self._going(), {*self.went_just_now, *turn.made}
@@ -626,6 +657,15 @@ class Talk:
                 stopped |= just_now & (ahead.numbers(text) & {*going} or {*going})
             for n in stopped:
                 ahead.note(self.config, n, TAKEN_BACK)
+
+    def _narrow(self, turn: Turn, texts: list[str]) -> None:
+        """Which task is meant: one that is named, else the one that was started just now."""
+        if self.config.onward is None:
+            return
+        for text in filter(ahead.only, texts):
+            named = ahead.numbers(text)
+            for n in named or ({*self.made_just_now, *turn.made} if ahead.bare(text) else set()):
+                onward.narrow(self.config, n)
 
     def _going(self) -> dict[int, bool]:
         """The tasks that may go ahead now, and whether the owner pressed so on the screen."""
@@ -885,6 +925,7 @@ class Talk:
             raise
         finally:
             self.went_just_now = [n for n in turn.made if n in self.went]
+            self.made_just_now = turn.made
             beat.cancel()
 
     async def _answer(self, turn: Turn, before: dict[str, Any] | None) -> str | None:

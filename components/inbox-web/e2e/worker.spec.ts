@@ -391,6 +391,37 @@ test("動いている作業に文を送り、終わったらどうするかを�
   await expect(page.getByLabel("続きを頼む")).toHaveValue("緑で");
 });
 
+test("どこまで任せるかを 3 つから選べて、聞かずに続けた所が見える", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("一覧が止まらないようにする"));
+  await worker(request, "PUT", `/tasks/${t}/end`, { ahead: false, choice: true, until: "change" });
+  await worker(request, "POST", `/tasks/${t}/steps`, { report: "原因は、読み直しの重なりでした。", next: ["重なりを防ぐ"] });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(`/?item=${t}`);
+  const thread = page.getByRole("list", { name: "やりとり" });
+  await expect(thread.getByText("原因は、読み直しの重なりでした。")).toBeVisible();
+  await expect(thread.getByText("続けて：重なりを防ぐ")).toBeVisible();
+
+  const far = page.getByRole("group", { name: "どこまで" });
+  await expect(far.getByRole("button", { name: "直すまで" })).toHaveAttribute("aria-pressed", "true");
+  const boxes = await Promise.all((await far.getByRole("button").all()).map((button) => button.boundingBox()));
+  expect(new Set(boxes.map((box) => box?.y)).size).toBe(1); // 狭くても、1 行に並ぶ
+  expect(Math.max(...boxes.map((box) => (box?.x ?? 0) + (box?.width ?? 0)))).toBeLessThanOrEqual(360);
+  await far.getByRole("button", { name: "調べるだけ" }).click();
+  await expect(far.getByRole("button", { name: "調べるだけ" })).toHaveAttribute("aria-pressed", "true");
+  expect((await fetchItem(page, t)).worker.until).toBe("report");
+});
+
+test("GitHub に出すかを聞く所の最初に、聞かずに続けたことが出る", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("一覧が止まらないようにする"));
+  const input = { title: "題", body: "本文です", files: "a.py", 聞かずに続けたこと: ["重なりを防ぐ"], 残り: ["説明を直す"] };
+  const { id } = await worker(request, "POST", "/asks", { task_id: t, tool_use_id: `publish-${t}`, tool: "publish", input });
+  await page.goto(`/?item=${id}`);
+  await expect(page.getByText("聞かずに続けたこと", { exact: true })).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: /^重なりを防ぐ$/ })).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: /^説明を直す$/ })).toBeVisible();
+  await expect(page.locator("pre")).toContainText(/^作業役の変更を GitHub に出す/);
+});
+
 test("「作業」で、本人の番・途中のもの・終わったものに分かれる", async ({ page, request }) => {
   await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
   const running = uniqueTitle("動いている作業");

@@ -8,6 +8,7 @@ allows nothing.
 import asyncio
 import hashlib
 import hmac
+from collections.abc import Callable
 from typing import Any
 
 from claude_agent_sdk import AssistantMessage, ToolUseBlock
@@ -40,6 +41,7 @@ class Said:
 
     def __init__(self, inbox: Inbox, task_id: int, sign: str) -> None:
         self.inbox, self.task_id, self.sign = inbox, task_id, sign
+        self.more: Callable[[], str] = lambda: ""  # what else the worker must hear at a break
         self.goes_on = False  # the run begins with tools that were called in the one before
         self._had: set[int] = set()  # given in this run: not twice
         self._open: dict[int, str | None] = {}  # not known to be read, and the tool it came with
@@ -95,7 +97,8 @@ class Said:
             texts.append(text)
         if self.goes_on:
             tool_use_id = None  # nothing is heard of its call: what Claude writes next is after it
-        return self._told(BETWEEN, texts, tool_use_id) if texts else ""
+        told = [f"{self.sign}\n{more}"] if (more := self.more()) else []
+        return "\n\n".join([*told, *([self._told(BETWEEN, texts, tool_use_id)] if texts else [])])
 
     async def last(self, close: bool) -> str:
         """Before the end: what is left to read, also what came in the very step of the answer.

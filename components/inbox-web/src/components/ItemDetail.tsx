@@ -8,6 +8,7 @@ import {
   eventBody,
   formatTime,
   isInternalEvent,
+  isStep,
   lookOf,
   originOf,
   stateLabelOf,
@@ -200,7 +201,7 @@ export function ItemDetail({ id, onChanged, onBack }: Props) {
   const record = (
     <ol className={styles.events}>
       {item.events.filter((event) => !isInternalEvent(event)).map((event, index) => {
-        const shown = talked && (event.type === "asked" || event.type === "answered");
+        const shown = talked && (event.type === "asked" || event.type === "answered" || isStep(event));
         const body = shown ? null : eventBody(event);
         return (
           <li key={index} className={styles.event}>

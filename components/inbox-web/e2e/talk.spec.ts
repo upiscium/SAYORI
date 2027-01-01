@@ -204,6 +204,26 @@ test("途中で送った文と返事は、届いた順のまま並ぶ。切れ�
   await expect.poll(() => sent.map((m) => m.text)).toEqual(["牛乳も"]);
 });
 
+test("どこまで任せたかが札で出て、押すと変えられる", async ({ page, request }) => {
+  const text = uniqueTitle("一覧が止まらないようにする");
+  const task = await worker(request, "POST", "/tasks", { text, project: "SAYORI" });
+  await worker(request, "PUT", `/tasks/${task.id}/end`, { ahead: false, choice: true, until: "change" });
+  const state = (until: string) => {
+    const did = { id: task.id, kind: "worker_task", state: "running", title: text, what: [], undo: `/api/worker/tasks/${task.id}/cancel`, until, choice: true, open: true, goes_on: [] };
+    return { ...empty, messages: [said(1, "調べて", { did: [did] }), answered(2, 1, "始めました。")] };
+  };
+  await open(page, state("change"));
+  const list = page.getByRole("list", { name: "したこと" });
+  await list.getByRole("button", { name: /^どこまで：直すまで/ }).click();
+  const menu = page.getByRole("dialog", { name: "どこまで任せる？" });
+  await expect(menu.getByRole("button", { name: /^直すまで/ })).toHaveAttribute("aria-pressed", "true");
+  await page.route(/\/api\/talk(\?|$)/, (route) => route.fulfill({ json: state("report") }));
+  await menu.getByRole("button", { name: /^調べるだけ/ }).click();
+  await expect(menu).toBeHidden();
+  await expect(list.getByRole("button", { name: /^どこまで：調べるだけ/ })).toBeFocused();
+  expect((await fetchItem(page, task.id)).worker.until).toBe("report");
+});
+
 test("作業に伝えた文は、読まれる前だけ「取り下げる」で戻せる", async ({ page }) => {
   const did = (text: string) => ({
     id: 9001, kind: "worker_task", state: "running", title: "幅が狭い時も見て", what: [], text, undo: text === "unread" ? "/api/worker/texts/3/withdraw" : null,
