@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import unittest
 from datetime import UTC, datetime
 from typing import Any
@@ -631,8 +632,9 @@ class Box:
         self.stale = list(items)
         self.delivered: list[tuple] = []
         self.comments: list[tuple[int, str]] = []
-        self.applied = True
+        self.applied = "applied"
         self.fail = False
+        self.now: dict | None = None  # the item, as the inbox answers the mark with it
 
     def open_requests(self) -> list[dict]:
         if self.fail:
@@ -647,14 +649,15 @@ class Box:
 
     def deliver_result(
         self, item_id: int, state: str, outcome: str, text: str, actions: list
-    ) -> bool:
+    ) -> str:
         if any(not a.get("target") or not a.get("summary") for a in actions) or len(actions) > 10:
             raise InboxError("status 422")  # as inbox-api refuses it
         self.delivered.append((item_id, state, outcome, text, actions))
         return self.applied
 
-    def add_comment(self, item_id: int, body: str) -> None:
+    def add_comment(self, item_id: int, body: str) -> dict | None:
         self.comments.append((item_id, body))
+        return self.now
 
 
 class Ntfy:
@@ -748,6 +751,62 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(box.delivered, [])
         self.assertEqual(box.comments, [(1, "sayori-ask-started")])  # the next round sees it
 
+    def test_what_was_written_up_to_the_start_is_read(self) -> None:
+        asked = {"type": "asked", "body": "本を1200円、家計簿に"}
+        more = {"type": "asked", "body": "PayPayで"}
+        mark = {"type": "comment", "body": "sayori-ask-started"}
+        item = {"id": 1, "state": "requested", "events": [asked], "actions": [{"before": {}}]}
+        box = Box(item)
+        # As the inbox shows an item: the operations without what they changed.
+        box.now = {"id": 1, "events": [asked, more, mark], "actions": [{}]}
+        handler = mock.Mock(return_value=ask.Result("done", "入れました"))
+        with mock.patch.object(ask, "handle_requested", handler):
+            self.assertTrue(ask_work.round_(self.ctx(box), {}))
+        (given, *_), _ = handler.call_args
+        self.assertEqual(given["events"], [asked, more, mark])
+        self.assertEqual(given["actions"], [{"before": {}}])
+
+    def test_a_question_that_has_its_answer_already_is_not_told(self) -> None:
+        box = Box({"id": 7, "state": "requested", "title": "本"})
+        box.applied = "again"
+        self.round(box, requested=ask.Result("needs_answer", "支払い方法は？"))
+        self.assertEqual(self.ntfy.sent, [])
+
+    def test_a_text_that_could_not_be_used_is_told(self) -> None:
+        url = "http://sayori.example.test/?item=7"
+        for outcome, message in (("done", ""), ("needs_go", "GO 待ち。"), ("failed", "")):
+            box = Box({"id": 7, "state": "requested", "title": "本"})
+            box.applied = "unused"
+            self.round(box, requested=ask.Result(outcome, "x"))
+            self.assertEqual(self.ntfy.sent, [("本", message + ask_work.UNUSED, url)])
+        started = [{"type": "asked"}, {"type": "comment", "body": "sayori-ask-started"}]
+        box = Box({"id": 7, "state": "requested", "title": "本", "events": started})
+        box.applied = "unused"
+        self.round(box)  # a run that died
+        self.assertEqual(self.ntfy.sent, [("本", ask_work.UNUSED, url)])
+
+    def test_a_result_to_look_into_first_is_marked_before_it_is_delivered(self) -> None:
+        # Each of our own texts that sends the owner to look, also one that is added later.
+        look = [
+            text
+            for module in (ask, ask.vault_ask)
+            for name, text in vars(module).items()
+            if isinstance(text, str)
+            and name not in ("PROMPT", "RULES", "__doc__")
+            and re.search("確かめてください|確かめてから|戻してから|一部だけ", text)
+        ]
+        self.assertGreaterEqual(len(look), 9)
+        for text in look:
+            box = Box({"id": 7, "state": "requested"})
+            box.deliver_result = mock.Mock(side_effect=InboxError("status 503"))  # type: ignore[method-assign]
+            self.round(box, requested=ask.Result("failed", text))
+            self.assertEqual(box.comments[-1], (7, "sayori-ask-unsure"))
+        fine = (ask.NOT_NOW, ask.NO_EVIDENCE, ask.NO_TARGET, ask.vault_ask.BUSY, "入れました")
+        for text in (*fine, "どちらの日か確かめてください"):  # the model's own words
+            box = Box({"id": 7, "state": "requested"})
+            self.round(box, requested=ask.Result("failed", text))
+            self.assertEqual(box.comments, [(7, "sayori-ask-started")])
+
     def test_an_unexpected_error_is_delivered_as_unknown(self) -> None:
         box = Box({"id": 1, "state": "requested"})
         ctx = self.ctx(box)
@@ -767,7 +826,7 @@ class WorkTest(unittest.TestCase):
 
     def test_a_result_that_came_too_late_is_not_told(self) -> None:
         box = Box({"id": 7, "state": "requested", "title": "t"})
-        box.applied = False
+        box.applied = ""
         self.assertTrue(self.round(box, requested=ask.Result("needs_answer", "どちらですか")))
         self.assertEqual(self.ntfy.sent, [])
         self.assertIn("(the request had moved on)", self.out.getvalue())

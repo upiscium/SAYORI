@@ -98,6 +98,17 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(result.text, "タスク『洗剤を買う』を入れた（期限なし）")
         self.assertEqual([a["kind"] for a in result.actions], ["task_create"])
 
+    def test_texts_that_came_before_the_run_are_read_together(self) -> None:
+        talk = item(("asked", "本を1200円、家計簿に"), ("asked", "残ってるタスクは？"))
+        self.ask(talk, vault(), {"what": "other", "outcome": "failed", "text": "x"})
+        prompt = self.run_.call_args.args[0]  # not the list alone: the first one would be lost
+        self.assertIn("本人：本を1200円、家計簿に\n本人：残ってるタスクは？", prompt)
+        which = ("answered", "同じ題のタスクが2件あります。どれですか？")
+        for more, back in (((), False), (("2",), True), (("2", "今日中"), True)):
+            talk = item(("asked", "牛乳は買った"), which, *(("asked", m) for m in more))
+            self.assertEqual(ask._was_asked_back(talk), back)
+        self.assertFalse(ask._was_asked_back(item(("asked", "a"), ("asked", "b"))))
+
     def test_the_date_said_next_becomes_the_due_date_and_no_calendar_is_there(self) -> None:
         v = vault()
         talk = item(

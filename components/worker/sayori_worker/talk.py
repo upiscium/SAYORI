@@ -82,7 +82,7 @@ RULES = """あなたは SAYORI の窓口です。本人が毎日ここに話し�
 
 本人の文を、次のどれか 1 つとして扱います。
 - タスク（本人がやること、覚えておくこと）：「牛乳を買うって覚えといて」「金曜までにレポート」「残ってるタスクは？」「牛乳は買った」。task_add・task_list・task_change を使う。日付は要らない。書かれていなければ、聞かずに期限なしで足す。道具が「使えない」と返したら、使えないと答えて終える。request や dispatch で代わりにしない。
-- 予定（決まった日時の約束）と家計簿：「明日 3 時に歯医者」「昼に 800 円、家計簿に」。request に、本人の言葉のまま渡す。
+- 予定（決まった日時の約束）と家計簿：「明日 3 時に歯医者」「昼に 800 円、家計簿に」。request に、本人の言葉のまま渡す。渡した用件に足りなかったこと（支払い方法、時刻など）、その直し、用件が聞いてきたことへの答えは、別の用件にせず、request_add で、その用件に渡す。すぐ後に来た短い文（「PayPayで」「やっぱり4時」）は、たいていこれ。別の買い物や別の予定は、すぐ後でも request。どの用件のことか決められなければ、渡す前に聞く。
 - 登録したプロジェクトの作業：コードや文書を直す、調べる、試す。dispatch で作業役を立て、番号を伝えて終える。済むのを待たない。タスクや予定には入れない。登録したプロジェクト：{projects}
 - 設計を対話で決める依頼：{design}
 - GitHub の Issue の実装：SAYORI の Issue なら dispatch。ほかのプロジェクトは KAGARI が行うので、dispatch も design も使わず、「Issue にラベル kagari:approved を付けると、数分で始まります。付けるのは、GitHub でご自身が行ってください」と答える。
@@ -297,6 +297,22 @@ class Turn:
         return replies.shown("\n\n".join(p for p in parts if p))
 
 
+UNKNOWN_YET = "登録できたかは、まだ分かりません。1〜2 分後に、この返事の下と受信箱に出ます。"
+# What `request_add` tells Claude, by how the request stood.
+ADDED = {
+    "before": "用件 {n} に足しました。まだ処理の前なので、先の文と合わせて 1 度に読みます。"
+    + UNKNOWN_YET,
+    "answer": "用件 {n} が聞いていたことへの答えとして渡しました。" + UNKNOWN_YET,
+    "after": "用件 {n} は 1 度終わっていたので、その続きとして渡しました。" + UNKNOWN_YET,
+    "running": "用件 {n} は、いま処理の途中です。文は預かり、結果が出たら、質問への答えか続きとして使います。使えないまま記録まで済んだら、通知と、この返事の下で知らせます。"
+    + UNKNOWN_YET,
+    "recorded": "足していません。用件 {n} は、もう家計簿に記録した後で、記録を後から変えることはできません。変えるなら、その用件を「取り消す」で戻してから、全部をまとめて頼み直すよう、本人に伝えてください。",
+    "unsure": "足していません。用件 {n} は、前の処理で何が書かれたかが分かっていません。二重に入らないように、先にカレンダーか Obsidian を確かめるよう、本人に伝えてください。",
+    "go": "足していません。用件 {n} は、GO を待っているか、GO や取り消しの操作の途中です。中身を変えるなら、やめるか済むのを待ってから頼み直すよう、本人に伝えてください。",
+    "over": "足していません。用件 {n} は、取り消したか、閉じたか、片付けた後です。まだ要るなら、request で新しく渡してください。",
+}
+
+
 class Failed(Exception):
     pass
 
@@ -494,6 +510,32 @@ class Talk:
                 f"用件 {number} として渡しました。登録できたかは、まだ分かりません。1〜2 分後に、この返事の下と受信箱に出ます。"
             )
 
+        @tool(
+            "request_add",
+            "渡した用件（request）に、本人が後から書いた文を足す：足りなかったこと、直し、用件が聞いてきたことへの答え。number は用件の番号。quote は、本人の文から、この用件のことを、そのままの形で写す（文の全部がそうなら、全部）。あなたの言葉は届かない。別の買い物や別の予定には使わない。"
+            f"{FOR}",
+            _schema(["quote"], number="integer", mark="string") | {"required": ["number", "quote"]},
+        )
+        async def request_add(given: dict[str, Any]) -> dict[str, Any]:
+            if turn.started >= MAX_STARTS:
+                return said(full)
+            number, quote = given["number"], given["quote"].strip()
+            try:
+                if not quote or not await self._said(turn, quote):
+                    return said("足していません。quote が、本人の文と 1 字ずつ同じではありません。")
+                how = await asyncio.to_thread(
+                    self.talk.add_to_request, number, quote, turn.key(given.get("mark"))
+                )
+            except (Missing, Refused):
+                return said(
+                    "足していません。その番号の用件が無いか、文が長すぎます（2000 字まで）。"
+                )
+            except InboxError as exc:
+                return said(
+                    f"足せたか分かりません（{exc}）。本人に、受信箱を見るよう伝えてください。"
+                )
+            return said(ADDED[how].format(n=number))
+
         async def change(op: str, given: dict[str, Any]) -> dict[str, Any]:
             if turn.started >= MAX_STARTS:
                 return said(full)
@@ -613,9 +655,27 @@ class Talk:
         async def topic(given: dict[str, Any]) -> dict[str, Any]:
             return said(await topics.call(self.talk, given))
 
-        always = [dispatch, request, task_add, task_change, task_list, decide, search, work_list]
+        always = [
+            dispatch,
+            request,
+            request_add,
+            task_add,
+            task_change,
+            task_list,
+            decide,
+            search,
+            work_list,
+        ]
         always += [work_tell, ask_first, topic]
         return always + ([] if self.config.talk_design is None else [design])
+
+    async def _said(self, turn: Turn, quote: str) -> bool:
+        """Whether the owner wrote this, now or before: an answer like 「昼の方」 names a request,
+        and the words for it stand in the message before."""
+        if any(quote in m["text"] for m in turn.messages):
+            return True
+        found = await asyncio.to_thread(self.talk.search, quote[:100])
+        return any(m["role"] == "human" and quote in m["text"] for m in found)
 
     def _ahead(self, turn: Turn, order: Order) -> str | None:
         """Whether a worker may go ahead to GitHub: from the owner's words for this order only."""

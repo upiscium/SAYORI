@@ -153,11 +153,12 @@ class InboxClient:
             raise InboxError(f"status {res.status}")
         return self._item(self._json(res))
 
-    def add_comment(self, item_id: int, body: str) -> None:
-        """Add one `comment` record to the item."""
+    def add_comment(self, item_id: int, body: str) -> dict[str, Any]:
+        """Add one `comment` record to the item. Returns the item as it is then."""
         res = self._call("POST", f"/internal/items/{item_id}/comments", {"body": body})
         if res.status != 200:
             raise InboxError(f"status {res.status}")
+        return self._item(self._json(res))
 
     def mark_notified(self, item_id: int) -> bool:
         """Record that the notification was sent. Returns `first` from the response."""
@@ -221,8 +222,10 @@ class InboxClient:
         outcome: str,
         text: str,
         actions: list[dict[str, Any]],
-    ) -> bool:
-        """Deliver what came of a request. False when the request had moved on meanwhile."""
+    ) -> str:
+        """Deliver what came of a request. Empty when the request had moved on meanwhile, else
+        `applied`; or, when the owner wrote more meanwhile, `again` (the request waits for the
+        runner with it) or `unused` (it could not be used, and the result says so)."""
         payload = {
             "expected_state": expected_state,
             "outcome": outcome,
@@ -232,7 +235,9 @@ class InboxClient:
         res = self._call("POST", f"/internal/requests/{item_id}/results", payload)
         if res.status != 200:
             raise InboxError(f"status {res.status}")
-        return bool(self._json(res).get("applied"))
+        data = self._json(res)
+        # An inbox-api of the version before says only whether it was applied.
+        return str(data.get("texts") or "applied") if data.get("applied") else ""
 
     # --- 作業役 (docs/worker/DESIGN.md)
 

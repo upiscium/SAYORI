@@ -351,7 +351,8 @@ def request_result(request: Request, item_id: int, body: ResultIn) -> dict[str, 
         )
     except service.Invalid as exc:
         raise HTTPException(422, str(exc)) from None
-    return {"applied": applied, "item": queries.get_item(_path(request), item_id)}
+    item = queries.get_item(_path(request), item_id)
+    return {"applied": applied != "", "texts": applied, "item": item}
 
 
 # --- 澪 (Muse): what SAYORI asks of her, and her answers (docs/muse/DESIGN.md)

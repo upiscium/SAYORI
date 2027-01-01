@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS request_actions (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (item_id, seq)
 );
+CREATE TABLE IF NOT EXISTS request_texts (  -- what the talk role added to a request, in order
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id),
+    key TEXT NOT NULL UNIQUE,
+    text TEXT NOT NULL,
+    how TEXT NOT NULL,  -- how the request stood then (service.py, `add_text`)
+    used INTEGER,  -- 1: it is a record of the request. 0: it came too late. NULL: it waits
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS worker_tasks (
     item_id INTEGER PRIMARY KEY REFERENCES items(id),
     project TEXT NOT NULL,
@@ -231,6 +240,7 @@ CREATE INDEX IF NOT EXISTS talk_decisions_message ON talk_decisions(message_id);
 CREATE INDEX IF NOT EXISTS talk_topics_key ON talk_topics(key, id);
 CREATE INDEX IF NOT EXISTS talk_filed_reply ON talk_filed(reply, id);
 CREATE INDEX IF NOT EXISTS talk_filed_key ON talk_filed(key, id);
+CREATE INDEX IF NOT EXISTS request_texts_item ON request_texts(item_id, id);
 CREATE INDEX IF NOT EXISTS worker_texts_task ON worker_texts(task_id, id);
 CREATE INDEX IF NOT EXISTS worker_untils_task ON worker_untils(task_id, id);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);

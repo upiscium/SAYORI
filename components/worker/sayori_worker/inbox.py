@@ -202,6 +202,11 @@ class TalkInbox(_Client):
     def live(self, text: str) -> None:
         self._call("PUT", "/live", {"text": text})
 
+    def add_to_request(self, number: int, text: str, key: str) -> str:
+        """Hand a text of the owner to a request that was handed on before. Returns how the
+        request stood (inbox-api, service.py, `add_text`)."""
+        return self._call("POST", f"/requests/{number}/texts", {"text": text, "key": key})["how"]
+
     def reply(self, turn: int, model: str, replies: list[dict[str, Any]]) -> None:
         """What is answered so far. The turn goes on. The same `n` is kept once. `turn`: its first
         message, so that a call which arrives late does not end up in the next one."""
