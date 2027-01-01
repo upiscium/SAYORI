@@ -179,6 +179,11 @@ class TalkInbox(_Client):
     def live(self, text: str) -> None:
         self._call("PUT", "/live", {"text": text})
 
+    def reply(self, turn: int, model: str, replies: list[dict[str, Any]]) -> None:
+        """What is answered so far. The turn goes on. The same `n` is kept once. `turn`: its first
+        message, so that a call which arrives late does not end up in the next one."""
+        self._call("POST", "/reply", {"turn": turn, "model": model, "replies": replies})
+
     def finish(
         self,
         session_id: int,
@@ -187,12 +192,15 @@ class TalkInbox(_Client):
         context: int,
         answer: list[dict[str, Any]] | str,
         read: int,
+        late: dict[int, list[int]] | None = None,
     ) -> None:
-        """`answer`: its replies, or one text for an inbox of the version before. `read`: the last
-        message Claude was given. What was added after it waits again."""
+        """`answer`: its replies, or one text for an inbox of a version before. `read`: the last
+        message Claude was given. What was added after it waits again. `late`: what was started
+        after a reply that tells of it was sent, by the number of the reply."""
         body = {"session_id": session_id, "sdk_id": sdk_id, "model": model, "context": context}
+        more = {"late": late} if late else {}
         what = {"text": answer} if isinstance(answer, str) else {"replies": answer}
-        self._call("POST", "/finish", body | what | {"read": read})
+        self._call("POST", "/finish", body | what | more | {"read": read})
 
     def cut(self) -> None:
         self._call("POST", "/cut")

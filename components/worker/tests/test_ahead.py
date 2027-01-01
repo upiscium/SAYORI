@@ -163,9 +163,58 @@ def test_what_an_answer_takes_back(text, want):
     assert ahead.takes_back(text) is want
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "確認してからにして",
+        "やっぱり保留で",
+        "やっぱりPRは保留で",
+        "やっぱりDraftはいらない",
+        "PRは要らない",
+        "PRは作らないで",
+        "GitHubに載せないで",
+        "公開は控えて",
+        "さっきのDraft PRまでは取り消し",
+        "それはキャンセルで",
+        "取り消して",
+        "中止して",
+        "やめて",
+        "ストップ",
+        "まだ早い",
+        "まだ始めないで",
+        "まだ直さなくていい",
+        "青で。出すのは明日",
+        "手元に置いといて",
+    ],
+)
+def test_a_word_that_stops(text):
+    assert ahead.stops(text) and ahead.takes_back(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "幅が狭い時も見て",
+        "テストも確認して",
+        "やっぱり日付は残して",
+        "取り消しボタンも直して",
+        "取り消せるようにして",
+        "キャンセル待ちの数も出して",
+        "保留の一覧も直して",
+        "中止した作業も並べて",
+        "まだ直っていない所も直して",
+        "PRの説明にスクショの場所も書いて",
+        "360pxでも崩れないか確認して",
+    ],
+)
+def test_a_word_about_the_work_does_not_stop(text):
+    assert not ahead.stops(text)
+
+
 def test_long_blanks_are_read_quickly():
     began = time.monotonic()
     ahead.said(["公開" + " " * 20_000 + "x。Draft PRまで"])
+    ahead.stops("やっぱり" * 5000 + " " * 20_000 + "まだ" * 5000)
     assert time.monotonic() - began < 2
 
 

@@ -1,7 +1,7 @@
 """The tool for the notes of the topics, with a scripted Claude."""
 
 import pytest
-from test_talk import adds, pause, role, say  # noqa: F401
+from test_talk import adds, role, say  # noqa: F401
 
 from sayori_worker import talk, topics
 from sayori_worker.inbox import InboxError, Missing, Refused
@@ -130,11 +130,10 @@ def test_a_note_can_be_written_anew_when_something_was_added(role):  # noqa: F81
         role,
         "項目は場所",
         ("topic", WRITE | {"seen": 7}),
-        "場所で",
         adds(role, "魚も"),
-        pause(),
-        "すね",
-        then=[("topic", WRITE | {"now": "場所と魚", "seen": 8}), "場所と魚ですね"],
+        ("search", {"word": "x"}),
+        ("topic", WRITE | {"now": "場所と魚", "seen": 8}),
+        "場所と魚ですね",
     )
     assert [a[1:] for a in notes.asked] == [("a", "b", 7), ("場所と魚", "b", 8)]
     assert role.talk.record[-1]["text"] == "場所と魚ですね"

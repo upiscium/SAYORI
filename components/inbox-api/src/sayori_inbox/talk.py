@@ -178,6 +178,49 @@ def start_session(path: str, now: float, model: str, handover: str, why: str) ->
         return cur.lastrowid
 
 
+def _reply_key(turn: int, n: int) -> str:
+    return f"reply/{turn}/{n}"  # the key of a message of the owner cannot hold a slash
+
+
+def _reply(
+    conn: sqlite3.Connection,
+    now: float,
+    model: str,
+    working: list[sqlite3.Row],
+    replies: list[dict[str, Any]],
+) -> list[int]:
+    """Write replies of the turn. One with a number (`n`) is written once, however often it is
+    sent: the talk role sends it again when it did not hear that it was."""
+    turn, session = working[0]["turn"], _session(conn)
+    ids = {m["id"] for m in working}
+    out = []
+    for reply in replies:
+        key = None if reply.get("n") is None else _reply_key(turn, reply["n"])
+        cur = conn.execute(
+            "INSERT INTO talk_messages"
+            " (key, role, text, state, model, turn, session_id, created_at)"
+            " VALUES (?, 'claude', ?, 'done', ?, ?, ?, ?)"
+            " ON CONFLICT (key) DO NOTHING RETURNING id",
+            (key, reply["text"], model, turn, session and session["id"], now),
+        ).fetchone()
+        if cur is None:
+            continue
+        out.append(cur["id"])
+        if "topic" in reply:  # else the talk role is of the version before
+            answers = [i for i in reply["answers"] if i in ids]
+            filed.keep(conn, now, cur["id"], reply["topic"], answers, reply["did"])
+    return out
+
+
+def reply(path: str, now: float, turn: int, model: str, replies: list[dict[str, Any]]) -> None:
+    """What is answered so far, before the turn goes on. It stays, however the turn ends."""
+    with transaction(path) as conn:
+        working = _working(conn)
+        if not working or working[0]["turn"] != turn:
+            raise Conflict("no such turn")
+        _reply(conn, now, model, working, replies)
+
+
 def finish(
     path: str,
     now: float,
@@ -187,10 +230,12 @@ def finish(
     context: int,
     replies: list[dict[str, Any]],
     read: int | None = None,
+    late: dict[int, list[int]] | None = None,
 ) -> int:
     """The turn is answered, with one reply for each topic. Returns the id of the last one.
 
-    `read`: the last message Claude was given. What was added after it waits again.
+    `read`: the last message Claude was given. What was added after it waits again. `late`: what
+    was started after a reply that tells of it was sent, by the number of that reply.
     """
     with transaction(path) as conn:
         session = _session(conn)
@@ -207,22 +252,20 @@ def finish(
             "UPDATE talk_messages SET state = 'done', session_id = ? WHERE state = 'working'",
             (session_id,),
         )
-        ids = {m["id"] for m in working}
-        for reply in replies:
-            cur = conn.execute(
-                "INSERT INTO talk_messages (role, text, state, model, turn, session_id, created_at)"
-                " VALUES ('claude', ?, 'done', ?, ?, ?, ?)",
-                (reply["text"], model, working[0]["turn"], session_id, now),
-            )
-            assert cur.lastrowid is not None
-            if "topic" in reply:  # else the talk role is of the version before
-                answers = [i for i in reply["answers"] if i in ids]
-                filed.keep(conn, now, cur.lastrowid, reply["topic"], answers, reply["did"])
+        _reply(conn, now, model, working, replies)
+        turn = working[0]["turn"]
+        for n, did in (late or {}).items():
+            filed.tells(conn, _reply_key(turn, n), did)
+        last = conn.execute(
+            "SELECT max(id) AS id FROM talk_messages WHERE turn = ? AND role = 'claude'", (turn,)
+        ).fetchone()["id"]
+        if last is None:
+            raise Invalid("no reply in this turn")
         conn.execute(
             "UPDATE talk_sessions SET sdk_id = ?, model = ?, context = ?, last_at = ? WHERE id = ?",
             (sdk_id, model, context, now, session_id),
         )
-        return cur.lastrowid
+        return last
 
 
 def cut(path: str, now: float, text: str = "") -> int:
@@ -237,6 +280,12 @@ def cut(path: str, now: float, text: str = "") -> int:
         if working:
             conn.execute("UPDATE talk_sessions SET ended_why = 'cut' WHERE ended_why IS NULL")
             filed.untold(conn, working[0]["turn"])
+            # A part of it that is a reply already, and the talk role did not hear that it is.
+            for sent in conn.execute(
+                "SELECT text FROM talk_messages WHERE turn = ? AND role = 'claude' ORDER BY id",
+                (working[0]["turn"],),
+            ).fetchall():
+                text = text.removeprefix(sent["text"]).lstrip("\n")
             if text:
                 conn.execute(
                     "INSERT INTO talk_messages (role, text, state, turn, created_at)"

@@ -74,7 +74,8 @@ def test_all_of_the_replies_are_kept_or_none(client, db_path):
     "bad",
     [
         {"text": "a"},  # and replies as well
-        {"replies": []},
+        {"replies": []},  # nor was there one before
+        {"late": {"1": [11]}},
         {"replies": [{"text": "", "topic": None, "answers": [], "did": []}]},
         {"replies": [{"text": "a", "topic": "あ" * 41, "answers": [], "did": []}]},
         {"replies": [{"text": "a", "topic": "二\n行", "answers": [], "did": []}]},
@@ -289,3 +290,84 @@ def test_names_that_may_be_one_topic(client, db_path):
     talked(client, "a", *(("はい", n) for n in ("研究の面談", "面談", "机", "机の配線")))
     assert filed.counts(db_path)["alike"] == [("面談", "研究の面談")]
     assert "0 / 0" in filed.report(filed.counts(db_path) | {"fixed": 0, "filed": 0})
+
+
+def send(client, turn, *replies, expect=200):
+    names = ("n", "text", "topic", "answers", "did")
+    given = [dict(zip(names, r, strict=True)) for r in replies]
+    body = {"turn": turn, "model": "sonnet", "replies": given}
+    r = client.post("/internal/talk/reply", json=body)
+    assert r.status_code == expect, r.text
+
+
+def test_a_reply_that_is_sent_before_the_end(client):
+    first = say(client, "資料を探して")
+    take(client)
+    client.put("/internal/talk/live", json={"text": "探しま"})
+    one = (1, "探します", "面談", [first], [])
+    send(client, first, one)
+    send(client, first, one)  # its answer did not arrive
+    seen = read(client)
+    assert [(m["text"], m["state"], m["topic"], m["turn"]) for m in seen["messages"]] == [
+        ("資料を探して", "working", None, first),
+        ("探します", "done", "面談", first),
+    ]
+    assert seen["live"] == ""
+    second = say(client, "牛乳も", 2)
+    joined = client.post("/internal/talk/join", json={"after": first, "model": "sonnet"})
+    assert [m["id"] for m in joined.json()["messages"]] == [second]
+    task = start_work(client, f"talk-{first}-1")
+    end(client, ("足しました", "買い物", [second]), read=second, late={"1": [1], "7": [2]})
+    seen = read(client)["messages"]
+    assert [m["text"] for m in seen] == ["資料を探して", "探します", "牛乳も", "足しました"]
+    assert [[d["id"] for d in m["did"]] for m in seen] == [[], [task], [], []]
+    assert take(client) is None
+
+
+def test_what_was_sent_stays_when_the_turn_is_cut(client):
+    first = say(client, "a")
+    take(client)
+    send(client, first, (1, "い", "A", [first], []))
+    client.put("/internal/talk/live", json={"text": "書きかけ"})
+    client.post("/internal/talk/cut")
+    assert [(m["text"], m["state"]) for m in read(client)["messages"]] == [
+        ("a", "cut"),
+        ("い", "done"),
+        ("書きかけ", "cut"),
+    ]
+    send(client, first, (2, "遅れて", "A", [first], []), expect=409)
+
+
+def test_a_reply_that_arrives_late_is_not_of_the_next_turn(client):
+    first = say(client, "a")
+    take(client)
+    client.post("/internal/talk/cut")
+    second = say(client, "b", 2)
+    take(client)
+    send(client, first, (1, "a への返事", "A", [first], []), expect=409)
+    end(client, ("b への返事", "B", [second]))
+    assert [m["text"] for m in read(client)["messages"]] == ["a", "b", "b への返事"]
+
+
+def test_a_reply_nobody_heard_of_is_not_kept_twice_by_a_cut(client):
+    first = say(client, "a")
+    take(client)
+    send(client, first, (1, "い", "A", [first], []))
+    client.put("/internal/talk/live", json={"text": "い\n\n書きかけ"})
+    client.post("/internal/talk/cut")
+    assert [m["text"] for m in read(client)["messages"]] == ["a", "い", "書きかけ"]
+
+
+def test_a_turn_can_end_with_what_was_sent_before(client):
+    first = say(client, "a")
+    take(client)
+    send(client, first, (1, "い", "A", [first], []))
+    end(client)
+    assert [(m["text"], m["state"]) for m in read(client)["messages"]] == [
+        ("a", "done"),
+        ("い", "done"),
+    ]
+    say(client, "b", 2)
+    take(client)
+    end(client, expect=422)
+    assert read(client)["messages"][-1]["state"] == "working"

@@ -183,6 +183,11 @@ def go_on(api: Api, ids: dict[str, Any]) -> None:
         answer = {
             "session_id": api.post("/internal/talk/sessions", talk)["id"],
         }
+        sent = {"n": 1, "text": "見ます", "topic": "控え", "answers": [ids["said"]], "did": []}
+        api.post(
+            "/internal/talk/reply",
+            {"turn": turn["messages"][0]["id"], "model": "sonnet", "replies": [sent]},
+        )
         reply = {"text": "はい", "topic": "控え", "answers": [ids["said"]], "did": []}
         answer |= {"sdk_id": "abc", "model": "sonnet", "context": 1, "replies": [reply]}
         api.post("/internal/talk/finish", answer)

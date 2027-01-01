@@ -65,6 +65,18 @@ def keep(
         _file(conn, at, reply, before["name"], "carried")
 
 
+def tells(conn: sqlite3.Connection, key: str, did: list[int]) -> None:
+    """The reply with this key was sent before that was started."""
+    row = conn.execute(
+        "SELECT r.reply, r.did FROM talk_replies r JOIN talk_messages m ON m.id = r.reply"
+        " WHERE m.key = ?",
+        (key,),
+    ).fetchone()
+    if row is not None:
+        whole = json.dumps(sorted({*json.loads(row["did"]), *did}))
+        conn.execute("UPDATE talk_replies SET did = ? WHERE reply = ?", (whole, row["reply"]))
+
+
 def of(conn: sqlite3.Connection, replies: list[int]) -> dict[int, dict[str, Any]]:
     marks = ", ".join("?" * len(replies))
     rows = conn.execute(

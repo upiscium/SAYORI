@@ -1498,6 +1498,14 @@ div.row {
   border-left: 3px solid var(--control);
 }
 
+.again + .again {
+  margin-top: 14px;
+}
+
+.again .excerpt {
+  margin: 0 0 6px;
+}
+
 .did ul {
   margin: 0;
   padding: 0;

@@ -96,7 +96,10 @@ function turnsOf(messages: TalkMessage[]): TalkMessage[][] {
     const turn = m.turn ?? m.id;
     turns.set(turn, [...(turns.get(turn) ?? []), m]);
   }
-  return [...turns.entries()].sort(([a], [b]) => a - b).map(([, turn]) => turn);
+  // 1 回の中は、文も返事も、届いた順。
+  return [...turns.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, turn]) => turn.sort((a, b) => a.id - b.id));
 }
 
 /** 書きかけの文と、その鍵。送り直しても 1 件になるよう、書いた文ごとに鍵を 1 つ持つ。 */
@@ -377,58 +380,59 @@ function Turn({
   const cut = said.some((m) => m.state === "cut");
   return (
     <>
-      {said.map((m) => (
-        <Message key={m.id} id={idOf(m.id)} from="あなた" at={fromSeconds(m.created_at)}>
-          <p className={styles.draftText} data-gone={m.state === "withdrawn" || undefined}>
-            {m.text}
-          </p>
-          {m.state === "withdrawn" && <p className={styles.meta}>取り下げました。</p>}
-          {m.state === "queued" && (
-            <p className={styles.meta}>
-              {away ? "会話役が戻るのを待っています。" : "未読"}
-              <button
-                type="button"
-                className={styles.linkButton}
-                disabled={busy}
-                onClick={() =>
-                  void act(
-                    () => api(`/talk/messages/${m.id}/withdraw`, { method: "POST" }),
-                    "取り下げられませんでした。",
-                    "もう読まれているので、取り下げられません。",
-                  )
-                }
-              >
-                取り下げる
-              </button>
-            </p>
-          )}
-        </Message>
-      ))}
-      {answers.map((m, index) => (
-        <Fragment key={m.id}>
-          <Message
-            id={idOf(m.id)}
-            from="SAYORI"
-            at={fromSeconds(m.created_at)}
-            topic={
-              m.topic != null && (
-                <Topic
-                  name={m.topic}
-                  fresh={m.new ?? false}
-                  busy={busy}
-                  onFix={(name) => onFix(m.id, name)}
-                />
-              )
-            }
-          >
-            <Quote of={quoted(said, answers, index)} />
-            <Prose label="返事" breaks>
+      {turn.map((m, index) =>
+        m.role === "human" ? (
+          <Message key={m.id} id={idOf(m.id)} from="あなた" at={fromSeconds(m.created_at)}>
+            <p className={styles.draftText} data-gone={m.state === "withdrawn" || undefined}>
               {m.text}
-            </Prose>
+            </p>
+            {m.state === "withdrawn" && <p className={styles.meta}>取り下げました。</p>}
+            {m.state === "queued" && (
+              <p className={styles.meta}>
+                {away ? "会話役が戻るのを待っています。" : "未読"}
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  disabled={busy}
+                  onClick={() =>
+                    void act(
+                      () => api(`/talk/messages/${m.id}/withdraw`, { method: "POST" }),
+                      "取り下げられませんでした。",
+                      "もう読まれているので、取り下げられません。",
+                    )
+                  }
+                >
+                  取り下げる
+                </button>
+              </p>
+            )}
           </Message>
-          {list(m.did, decidedIn(m))}
-        </Fragment>
-      ))}
+        ) : (
+          <Fragment key={m.id}>
+            <Message
+              id={idOf(m.id)}
+              from="SAYORI"
+              at={fromSeconds(m.created_at)}
+              topic={
+                m.topic != null && (
+                  <Topic
+                    name={m.topic}
+                    fresh={m.new ?? false}
+                    busy={busy}
+                    onFix={(name) => onFix(m.id, name)}
+                  />
+                )
+              }
+            >
+              <Quote of={quoted(turn, index)} />
+              <Prose label="返事" breaks>
+                {m.text}
+              </Prose>
+            </Message>
+            {list(m.did, decidedIn(m))}
+          </Fragment>
+        ),
+      )}
       {working && (
         <Message from="SAYORI">
           {live && (
@@ -448,14 +452,20 @@ function Turn({
             途中で切れました。自動ではやり直しません。
             {turn.some((m) => m.did.length > 0) && "上の「したこと」は、もう始まっています。"}
           </p>
-          <ConfirmButton
-            label="もう一度送る"
-            confirmLabel="同じ文を、もう一度送る"
-            tone="plain"
-            size="small"
-            disabled={busy || away}
-            onConfirm={() => onAgain(said.map((m) => m.text).join("\n\n"))}
-          />
+          {/* 答えの済んだ文まで送り直さないように、文ごとに選ぶ。 */}
+          {said.map((m) => (
+            <div key={m.id} role="group" aria-label={m.text} className={styles.again}>
+              {said.length > 1 && <p className={styles.excerpt}>{m.text}</p>}
+              <ConfirmButton
+                label="もう一度送る"
+                confirmLabel="同じ文を、もう一度送る"
+                tone="plain"
+                size="small"
+                disabled={busy || away}
+                onConfirm={() => onAgain(m.text)}
+              />
+            </div>
+          ))}
         </li>
       )}
     </>
@@ -464,12 +474,13 @@ function Turn({
 
 type Act = (run: () => Promise<unknown>, failed: string, passed?: string) => Promise<boolean>;
 
-/** どの文への返事か分かるように、返事に添える元の文。すぐ上に見えていれば、添えない。 */
-function quoted(said: TalkMessage[], answers: TalkMessage[], index: number): TalkMessage | undefined {
-  const mine = answers[index].answers ?? [];
-  const above = index === 0 ? [said.at(-1)?.id] : (answers[index - 1].answers ?? []);
-  if (said.length < 2 || mine.some((id) => above.includes(id))) return undefined;
-  return said.find((m) => m.id === mine.at(-1));
+/** どの文への返事か分かるように、返事に添える元の文。すぐ上が、その文か、その文への返事なら、添えない。 */
+function quoted(turn: TalkMessage[], index: number): TalkMessage | undefined {
+  const mine = turn[index].answers ?? [];
+  const above = turn[index - 1];
+  const near = above?.role === "human" ? [above.id] : (above?.answers ?? []);
+  if (mine.some((id) => near.includes(id))) return undefined;
+  return turn.find((m) => m.id === mine.at(-1));
 }
 
 function Quote({ of }: { of?: TalkMessage }) {
