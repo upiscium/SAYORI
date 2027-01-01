@@ -577,16 +577,18 @@ function Did({
           <span className={styles.badge} data-look={did.text ? undefined : lookOf(did)}>
             {did.text === "unread"
               ? "未読"
-              : did.text === "withdrawn" || (did.kind === "worker_task" && did.state === "closed")
-                ? "取り消した"
-                : stateLabelOf({ ...did, source: "sayori" })}
+              : did.text === "withdrawn"
+                ? "取り下げた"
+                : did.kind === "worker_task" && did.state === "closed"
+                  ? "取り消した"
+                  : stateLabelOf({ ...did, source: "sayori" })}
           </span>
         )}
       </p>
       {undo && (
         <div className={styles.didUndo}>
           <ConfirmButton
-            label="取り消す"
+            label={did.text ? "取り下げる" : "取り消す"}
             confirmLabel={confirm}
             tone="danger"
             size="small"
@@ -594,8 +596,8 @@ function Did({
             onConfirm={() =>
               void act(
                 () => api(undo.replace(/^\/api/, ""), { method: "POST" }),
-                "取り消せませんでした。",
-                "もう取り消せない状態です。",
+                did.text ? "取り下げられませんでした。" : "取り消せませんでした。",
+                did.text ? "もう読まれているので、取り下げられません。" : "もう取り消せない状態です。",
               )
             }
           />
