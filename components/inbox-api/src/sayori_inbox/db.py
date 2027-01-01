@@ -155,6 +155,13 @@ CREATE TABLE IF NOT EXISTS waiting_sessions (
     told_at REAL,
     PRIMARY KEY (host, session_id)
 );
+CREATE TABLE IF NOT EXISTS session_marks (  -- what the owner said of a session
+    host TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',  -- empty: none given
+    put_away REAL,  -- `since` of the end that was put away. Another end is shown again
+    PRIMARY KEY (host, session_id)
+);
 CREATE TABLE IF NOT EXISTS host_state_lists (
     host TEXT PRIMARY KEY,
     at REAL NOT NULL,

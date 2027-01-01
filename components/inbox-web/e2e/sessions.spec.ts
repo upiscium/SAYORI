@@ -57,6 +57,45 @@ test("返事を待っているセッションが「セッション」に出て�
   await expect(ended.getByRole("listitem").filter({ hasText: works })).toContainText("終わった");
   await expect(page.getByText(asks)).toHaveCount(0);
 
+  // 名前を付けると、その名前で出る。行のリンクとは別のボタン。
+  const given = uniqueTitle("付けた名前");
+  await ended.getByRole("button", { name: `名前を付ける：${works}` }).click();
+  const naming = page.getByRole("dialog");
+  const field = naming.getByRole("textbox", { name: "セッションの名前" });
+  await expect(field).toBeFocused();
+  await expect(naming.getByRole("button", { name: "付ける" })).toBeDisabled();
+  await field.fill(given);
+  await field.press("Enter");
+  await expect(naming).toBeVisible();
+  await field.press("Control+Enter");
+  await expect(naming).toBeHidden();
+  await expect(ended.getByRole("listitem").filter({ hasText: given })).toBeVisible();
+
+  // 終わった物は片付けられる。次の報告でも戻らず、「片付けた」から戻せる。
+  await ended.getByRole("button", { name: `一覧から片付ける：${given}` }).click();
+  await expect(ended.getByText(given)).toHaveCount(0);
+  await report([
+    { ...first, status: "busy" },
+    { ...second, status: "idle" },
+  ]);
+  await page.reload();
+  const away = page.locator("details").filter({ hasText: "片付けた" });
+  await away.locator("summary").click();
+  await expect(away.getByText(given)).toBeVisible();
+  await away.getByRole("button", { name: `一覧に戻す：${given}` }).click();
+  await expect(ended.getByText(given)).toBeVisible();
+
+  // 片付けた物が本人を待つと、「あなたの番」に出る。待っている物は片付けられない。
+  await ended.getByRole("button", { name: `一覧から片付ける：${given}` }).click();
+  await expect(ended.getByText(given)).toHaveCount(0);
+  await report([
+    { ...first, status: "busy" },
+    { ...second, status: "waiting", waiting_for: "input needed" },
+  ]);
+  await page.reload();
+  await expect(yours.getByRole("listitem").filter({ hasText: given })).toContainText("質問待ち");
+  await expect(yours.getByRole("button", { name: `一覧から片付ける：${given}` })).toHaveCount(0);
+
   // ホストが一覧を読めないときは、そう出て、「無い」とは言い切らない。
   await report(null);
   await page.reload();

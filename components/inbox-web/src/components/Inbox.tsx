@@ -8,6 +8,7 @@ import {
   failure,
   isArchivable,
   type BulkArchiveResult,
+  type HostSession,
   type ItemList,
   type ItemSummary,
   newKey,
@@ -17,7 +18,16 @@ import { kindLabel, lookOf, originOf, stateLabelOf } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { ItemDetail } from "./ItemDetail";
 import { SendForm, SendText } from "./SendForm";
-import { hasHosts, Sessions, SessionsLine, useWaiting } from "./Sessions";
+import {
+  giveName,
+  hasHosts,
+  nameOf,
+  putAway,
+  Sessions,
+  SessionsLine,
+  takeBack,
+  useWaiting,
+} from "./Sessions";
 import { type Tab, Tabs } from "./Tabs";
 import { isAway, newDraft, Talk, useTalk } from "./Talk";
 import { Work, yourTurn } from "./Work";
@@ -151,6 +161,27 @@ export function Inbox() {
         ? { text: `${result.archived.length} 件を片付けました。` }
         : { kind: "info", text: `${skipped} 件は、まだ片付けられない状態です。` };
     }, "選んだ物を片付けられ");
+
+  /** セッションの行の操作。できなかった時も、今の様子を読み直す。 */
+  const onSession = (run: () => Promise<unknown>, text: string, could: string) =>
+    act(async () => {
+      try {
+        await run();
+      } finally {
+        await waiting.load();
+      }
+      return { text };
+    }, could);
+  const awaySession = (session: HostSession) =>
+    onSession(() => putAway(session), "片付けました。", `「${nameOf(session)}」を片付けられ`);
+  const backSession = (session: HostSession) =>
+    onSession(() => takeBack(session), "一覧に戻しました。", `「${nameOf(session)}」を一覧に戻せ`);
+  const nameSession = (session: HostSession, name: string) =>
+    onSession(
+      () => giveName(session, name),
+      name === "" ? "名前を外しました。" : "名前を付けました。",
+      `「${nameOf(session)}」の名前を変えられ`,
+    );
 
   const togglePick = (id: number) =>
     setPicked((current) => {
@@ -308,13 +339,14 @@ export function Inbox() {
     </li>
   );
 
+  const said = message && (
+    <p className={message.kind === "done" ? styles.hidden : styles[message.kind]} role={message.kind === "error" ? "alert" : "status"}>
+      {message.text}
+    </p>
+  );
   const notices = (
     <>
-      {message && (
-        <p className={message.kind === "done" ? styles.hidden : styles[message.kind]} role={message.kind === "error" ? "alert" : "status"}>
-          {message.text}
-        </p>
-      )}
+      {said}
       {failed && (
         <p className={styles.error} role="alert">
           一覧を読み込めませんでした。
@@ -371,7 +403,14 @@ export function Inbox() {
             <ul className={styles.list}>{mine.map((item) => row(item, false))}</ul>
           </div>
         ) : view === "sessions" ? (
-          <Sessions waiting={waiting} />
+          <Sessions
+            waiting={waiting}
+            busy={busy}
+            said={said}
+            onAway={awaySession}
+            onBack={backSession}
+            onName={nameSession}
+          />
         ) : view === "work" ? (
           <>
             {notices}

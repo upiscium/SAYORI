@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from . import hosts
@@ -54,6 +54,14 @@ class ToldIn(_In):
     hosts: list[Word] = Field(default_factory=list, max_length=100)
 
 
+class AwayIn(_In):
+    since: Word
+
+
+class NameIn(_In):
+    name: str = Field(max_length=hosts.NAME_MAX)
+
+
 browser = APIRouter(prefix="/api/hosts")
 internal = APIRouter(prefix="/internal/hosts")
 host = APIRouter(prefix="/hosts")
@@ -79,7 +87,31 @@ def report(request: Request, body: ReportIn) -> dict[str, Any]:
 
 @browser.get("/waiting")
 def browser_waiting(request: Request) -> dict[str, Any]:
-    return _view(request)
+    return hosts.screen(_path(request), request.app.state.clock(), _view(request))
+
+
+def _known_host(request: Request, host: str) -> str:
+    if host not in request.app.state.settings.host_tokens:
+        raise HTTPException(404, "no such host")
+    return host
+
+
+@browser.post("/{host}/sessions/{session_id}/archive", status_code=204)
+def put_away(request: Request, host: str, session_id: str, body: AwayIn) -> None:
+    now = request.app.state.clock()
+    if not hosts.put_away(_path(request), now, _known_host(request, host), session_id, body.since):
+        raise HTTPException(409, "the session has not ended, or went on since")
+
+
+@browser.delete("/{host}/sessions/{session_id}/archive", status_code=204)
+def take_back(request: Request, host: str, session_id: str) -> None:
+    hosts.take_back(_path(request), _known_host(request, host), session_id)
+
+
+@browser.put("/{host}/sessions/{session_id}/name", status_code=204)
+def give_name(request: Request, host: str, session_id: str, body: NameIn) -> None:
+    if not hosts.give_name(_path(request), _known_host(request, host), session_id, body.name):
+        raise HTTPException(404, "no such session")
 
 
 @internal.get("/waiting")

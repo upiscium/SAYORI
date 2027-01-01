@@ -21,6 +21,12 @@ NAME_MAX = 60  # after the unseen characters are written out, so a notice stays 
 QUESTIONS = ("input needed", "dialog open")
 PERMISSIONS = ("permission prompt", "sandbox request", "worker request")
 REMOTE_ID = re.compile(r"session_[A-Za-z0-9]{1,100}")
+ABOUT_MAX = 40  # a sentence, in the place of a name
+STATES_OLD_SECONDS = 60 * 60  # they come every 5 minutes
+# The head of a state file (docs/waiting/DESIGN.md, 14): only these two are read here.
+_STATE_FIELD = re.compile(r"^(updated_at|updated_by|next_action):[ \t]*(.*)$", re.MULTILINE)
+_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_UNNAMED_TOPIC = re.compile(r"session-[0-9a-f]{8}")
 
 
 def _state(session: dict[str, Any], before: str | None) -> str | None:
@@ -184,6 +190,102 @@ def _put(
     )
 
 
+def put_away(path: str, now: float, host: str, session_id: str, since: str) -> bool:
+    """Take an ended session off the list, until it does something again. Nothing is done to the
+    session itself. False: it is no longer as the owner saw it (`since`), so it stays."""
+    with transaction(path) as conn:
+        row = conn.execute(
+            "SELECT state, since FROM waiting_sessions WHERE host = ? AND session_id = ?",
+            (host, session_id),
+        ).fetchone()
+        # One that waits is never put away: an answer and the next question within a minute look
+        # like one wait, so the new question would be hidden too.
+        if row is None or row["state"] not in ENDED or _iso(row["since"]) != since:
+            return False
+        conn.execute(
+            "DELETE FROM session_marks WHERE name = '' AND put_away < ?",
+            (now - KEEP_ENDED_SECONDS,),
+        )
+        conn.execute(
+            "INSERT INTO session_marks (host, session_id, put_away) VALUES (?, ?, ?)"
+            " ON CONFLICT (host, session_id) DO UPDATE SET put_away = excluded.put_away",
+            (host, session_id, row["since"]),
+        )
+    return True
+
+
+def take_back(path: str, host: str, session_id: str) -> None:
+    with transaction(path) as conn:
+        conn.execute(
+            "UPDATE session_marks SET put_away = NULL WHERE host = ? AND session_id = ?",
+            (host, session_id),
+        )
+
+
+def give_name(path: str, host: str, session_id: str, name: str) -> bool:
+    """The name the owner gives wins over what the host calls the session. Empty: takes it away.
+    False: no such session."""
+    with transaction(path) as conn:
+        key = (host, session_id)
+        if not conn.execute(
+            "SELECT 1 FROM waiting_sessions WHERE host = ? AND session_id = ?", key
+        ).fetchone():
+            return False
+        conn.execute(
+            "INSERT INTO session_marks (host, session_id, name) VALUES (?, ?, ?)"
+            " ON CONFLICT (host, session_id) DO UPDATE SET name = excluded.name",
+            (*key, _short(" ".join(name.split()))),
+        )
+    return True
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[\W_]+", "-", text.lower()).strip("-")
+
+
+def _automatic(name: str, folder: str) -> bool:
+    """Whether a name says no more than the folder: none, or `<folder>-d7` of Claude Code."""
+    if name in ("", folder):
+        return True
+    return re.fullmatch(re.escape(_plain(folder)) + r"-[0-9a-z]{2}", _plain(name)) is not None
+
+
+def _works(conn: sqlite3.Connection, now: float) -> dict[tuple[str, str], tuple[str, str]]:
+    """What each session works on, from the state files its host sent: the topic of the file and
+    its next step. Of several files of one session the newest counts."""
+    found: dict[tuple[str, str], tuple[datetime, str, str]] = {}
+    for row in conn.execute(
+        "SELECT s.host, s.name, substr(s.text, 1, 4000) AS text FROM host_states s"
+        " JOIN host_state_lists l ON l.host = s.host WHERE l.at > ?",
+        (now - STATES_OLD_SECONDS,),
+    ):
+        head = row["text"].split("---\n", 2)
+        fields = dict(_STATE_FIELD.findall(head[1])) if len(head) == 3 else {}
+        session = _SESSION.match(fields.get("updated_by", ""))
+        try:
+            written = datetime.fromisoformat(fields.get("updated_at", "").strip())
+        except ValueError:
+            continue
+        if session is None or written.tzinfo is None:
+            continue
+        key = (row["host"], session.group())
+        step = fields.get("next_action", "").strip().strip('"')
+        if key not in found or written > found[key][0]:
+            found[key] = (written, row["name"].rpartition("/")[2], step)
+    return {key: (topic, step) for key, (_, topic, step) in found.items()}
+
+
+def _about(work: tuple[str, str] | None, folder: str) -> str | None:
+    """The topic names the work, unless it was made from the name of the session."""
+    topic, step = work or ("", "")
+    if topic and not _automatic(topic, folder) and not _UNNAMED_TOPIC.fullmatch(topic):
+        return _short(topic)
+    if step in ("", "null"):
+        return None
+    step = shown.title(step)
+    return step if len(step) <= ABOUT_MAX else step[: ABOUT_MAX - 1] + "…"
+
+
 def _iso(seconds: float | None) -> str | None:
     return None if seconds is None else datetime.fromtimestamp(seconds, UTC).isoformat()
 
@@ -196,7 +298,12 @@ def view(path: str, now: float, hosts: list[str], started: float = 0.0) -> dict[
     """
     with transaction(path) as conn:
         known = {r["host"]: r for r in conn.execute("SELECT * FROM waiting_hosts")}
-        rows = conn.execute("SELECT * FROM waiting_sessions ORDER BY since, session_id").fetchall()
+        rows = conn.execute(
+            "SELECT s.host, s.session_id, s.folder, s.remote_id, s.state, s.since, s.told_at,"
+            " coalesce(nullif(m.name, ''), s.name) AS name"
+            " FROM waiting_sessions s LEFT JOIN session_marks m"
+            " ON m.host = s.host AND m.session_id = s.session_id ORDER BY s.since, s.session_id"
+        ).fetchall()
     sessions = [
         {
             "host": r["host"],
@@ -220,6 +327,35 @@ def view(path: str, now: float, hosts: list[str], started: float = 0.0) -> dict[
         "hosts": [_host(name, known.get(name), sessions, now, started) for name in hosts],
         "waiting": [s for s in sessions if s["state"] in WAITING],
         "ended": ended[::-1],
+    }
+
+
+def screen(path: str, now: float, seen: dict[str, Any]) -> dict[str, Any]:
+    """`view` for the owner's screen: what was put away stands apart, and a session whose name
+    tells nothing has what it works on. The runner gets neither: nothing of it goes to the phone,
+    and the digest still finds the sessions that were put away."""
+    with transaction(path) as conn:
+        marks = {
+            (r["host"], r["session_id"]): r for r in conn.execute("SELECT * FROM session_marks")
+        }
+        works = _works(conn, now)
+
+    def shown_as(session: dict[str, Any]) -> dict[str, Any]:
+        key = (session["host"], session["id"])
+        given = key in marks and marks[key]["name"] != ""
+        about = None
+        if not given and _automatic(session["name"], session["folder"]):
+            about = _about(works.get(key), session["folder"])
+        return session | {"given": given, "about": about}
+
+    def away(session: dict[str, Any]) -> bool:
+        mark = marks.get((session["host"], session["id"]))
+        return mark is not None and _iso(mark["put_away"]) == session["since"]
+
+    return seen | {
+        "waiting": [shown_as(s) for s in seen["waiting"]],
+        "ended": [shown_as(s) for s in seen["ended"] if not away(s)],
+        "put_away": [shown_as(s) for s in seen["ended"] if away(s)],
     }
 
 

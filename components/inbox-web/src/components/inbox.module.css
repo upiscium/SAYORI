@@ -350,6 +350,26 @@ div.row {
   cursor: pointer;
 }
 
+/* 2 つのボタンは縦に積む。スマホの幅でも、名前の欄を狭めない。 */
+.rowActions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 72px;
+  border-left: 1px solid var(--line);
+}
+
+.rowActions .rowAction {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 8px;
+  border-left: 0;
+}
+
+.rowActions .rowAction + .rowAction {
+  border-top: 1px solid var(--line);
+}
+
 .rowAction:hover {
   background: var(--hover);
   color: var(--text);
@@ -510,6 +530,27 @@ div.row {
   padding: 8px 14px;
   border: 1px solid var(--warn);
   color: var(--text);
+}
+
+/* 片付けたセッション：たたんでおく。 */
+.putAway {
+  margin: 0 0 14px;
+}
+
+.putAway summary {
+  width: fit-content;
+  min-height: 44px;
+  margin: 0 var(--space);
+  padding: 0 8px;
+  background: var(--sky);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 44px;
+  cursor: pointer;
+}
+
+.putAway summary b {
+  font: 600 20px/1 var(--digits);
 }
 
 .sessionsOpen {
