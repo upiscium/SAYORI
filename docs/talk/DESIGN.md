@@ -272,7 +272,7 @@
 
 ## 8. 守り
 
-- 会話役に渡す道具は、`dispatch`・`design`・`request`・`task_add`・`task_change`・`task_list`・`decide`・`search`・`work_list`・`topic`・`ask_first` の 11 個だけ。`ask_first` は、「Draft PRまで」で頼んだ作業を、出す前に聞く形に戻す（`components/worker/README.md`）。`design` は、設定に書いた時だけ渡す。組み込みの道具（コマンド、ファイル、Web）は全部外す。ホストの設定（`CLAUDE.md`、hook、MCP）も読まない。
+- 会話役に渡す道具は、`dispatch`・`design`・`request`・`task_add`・`task_change`・`task_list`・`decide`・`search`・`work_list`・`work_tell`・`topic`・`ask_first` の 12 個だけ。`work_tell` は、動いている作業に、本人の文をそのまま渡す（[`docs/worker/DESIGN.md`](../worker/DESIGN.md) の 3.8 節）。`ask_first` は、「Draft PRまで」で頼んだ作業を、出す前に聞く形に戻す（`components/worker/README.md`）。`design` は、設定に書いた時だけ渡す。組み込みの道具（コマンド、ファイル、Web）は全部外す。ホストの設定（`CLAUDE.md`、hook、MCP）も読まない。
 - 同じホストの、ほかの Claude のセッションから届く文は断る。
 - 相談（4.5 節）の守りは、作業役と同じ（[`docs/worker/DESIGN.md`](../worker/DESIGN.md) 3.6 節）。
   - 読めるのは、その相談専用の worktree、元のリポジトリの `.git`、作業用のフォルダと、設定で開けた場所だけ。ホームのほかのファイルと、ほかのプロジェクトは読めない。

@@ -353,6 +353,44 @@ test("終わった作業の続きを頼める", async ({ page, request }) => {
   await expect(page).toHaveURL(new RegExp(`item=${t}$`));
 });
 
+test("動いている作業に文を送り、終わったらどうするかを選べる", async ({ page, request }) => {
+  const t = await task(request, uniqueTitle("並びを直して"));
+  await page.goto(`/?item=${t}`);
+  await expect(page.getByRole("button", { name: "作業を取り消す" })).toBeVisible();
+  await expect(page.getByLabel("作業に送る")).toBeHidden(); // 作業役が始めるまで
+  await worker(request, "PUT", `/tasks/${t}/end`, { ahead: true, choice: true });
+  await page.goto(`/?item=${t}`);
+
+  const field = page.getByLabel("作業に送る");
+  const thread = page.getByRole("list", { name: "やりとり" });
+  await field.fill("いらない文");
+  await page.getByRole("button", { name: "送る", exact: true }).click();
+  await expect(field).toHaveValue("");
+  await thread.getByRole("button", { name: "取り下げる" }).click();
+  await expect(thread.getByText("取り下げました。")).toBeVisible();
+  await field.fill("幅が狭い時も見て");
+  await field.press("Control+Enter");
+  await expect(thread.getByText("未読")).toBeVisible();
+
+  const end = page.getByRole("group", { name: "終わったら" });
+  await expect(end.getByRole("button", { name: "Draft PRまで出す" })).toHaveAttribute("aria-pressed", "true");
+  await end.getByRole("button", { name: "出す前に聞く" }).click();
+  await expect(end.getByRole("button", { name: "出す前に聞く" })).toHaveAttribute("aria-pressed", "true");
+
+  const { texts } = await worker(request, "POST", `/tasks/${t}/texts/take`, { close: false });
+  expect(texts.map((one: { text: string }) => one.text)).toEqual(["幅が狭い時も見て"]);
+  await page.reload();
+  await expect(thread.getByText("幅が狭い時も見て")).toBeVisible();
+  await expect(thread.getByText("未読")).toBeHidden();
+
+  // 送る前に終わっても、書いた文は消えない。
+  await field.fill("緑で");
+  await worker(request, "POST", `/tasks/${t}/finish`, { outcome: "done", text: "直しました" });
+  await page.getByRole("button", { name: "送る", exact: true }).click();
+  await expect(page.getByText("作業が終わる所なので、送れませんでした。")).toBeVisible();
+  await expect(page.getByLabel("続きを頼む")).toHaveValue("緑で");
+});
+
 test("「作業」で、本人の番・途中のもの・終わったものに分かれる", async ({ page, request }) => {
   await worker(request, "PUT", "/projects", { names: ["SAYORI"] });
   const running = uniqueTitle("動いている作業");

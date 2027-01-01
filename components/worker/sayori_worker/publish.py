@@ -247,6 +247,13 @@ def _load(config: Config, task_id: int) -> dict[str, Any]:
     return json.loads(_file(config, task_id).read_text(encoding="utf-8"))
 
 
+def _said(config: Config, inbox: Inbox, task_id: int) -> str | None:
+    try:
+        return ahead.of(config, inbox, task_id)
+    except InboxError:  # `settle` looks again, and nothing goes out before that
+        return ahead.noted(config, task_id)
+
+
 def propose(
     config: Config,
     project: Project,
@@ -266,7 +273,7 @@ def propose(
     if isinstance(asked, str):
         return asked
     free = False
-    said = ahead.noted(config, task_id)
+    said = _said(config, inbox, task_id)
     if said is not None:  # the owner wrote it, so they hear why they are asked after all
         why: str | None = said
         if said == ahead.GO:
@@ -279,7 +286,7 @@ def propose(
             asked[WHY] = f"「Draft PRまで」とありましたが、聞きます。{why}"
     saved = {"asked": asked, "report": report, "tries": 0, "ahead": free}
     _save(config, task_id, saved)
-    if free and (said := ahead.noted(config, task_id)) != ahead.GO:  # while it was checked
+    if free and (said := _said(config, inbox, task_id)) != ahead.GO:  # while it was checked
         asked[WHY], free = f"「Draft PRまで」とありましたが、聞きます。{said}", False
         _save(config, task_id, saved | {"ahead": False})
     try:
@@ -349,8 +356,8 @@ def settle(config: Config, inbox: Inbox, task_id: int) -> tuple[str, str] | None
     """Do what the owner answered. Returns how the task ends and the text for the owner, or None
     while there is no answer. Safe to do again: it may have stopped half way."""
     saved = _load(config, task_id)
-    said = ahead.noted(config, task_id)
-    if "ended" not in saved and saved.get("ahead") is True and said != ahead.GO:
+    wanted = "ended" not in saved and saved.get("ahead") is True
+    if wanted and (said := ahead.of(config, inbox, task_id)) != ahead.GO:
         saved = _hold(config, inbox, task_id, saved, said or "")  # taken back since it was checked
     if "ended" not in saved:
         try:
@@ -358,8 +365,11 @@ def settle(config: Config, inbox: Inbox, task_id: int) -> tuple[str, str] | None
         except Refused:
             if saved.get("ahead") is not True:
                 raise
-            # The inbox was put back to the version before, which cannot take it as allowed.
-            saved = _hold(config, inbox, task_id, saved, "受信箱が前の版でした")
+            # The owner pressed 「出す前に聞く」 just now. Or the inbox was put back to the version
+            # before, which cannot take it as allowed.
+            why = ahead.of(config, inbox, task_id)
+            why = "受信箱が前の版でした" if why in (None, ahead.GO) else why
+            saved = _hold(config, inbox, task_id, saved, why)
             ended = _settle(config, inbox, task_id, saved["asked"], False)
         if ended is None:
             return None

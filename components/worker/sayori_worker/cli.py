@@ -78,7 +78,9 @@ def _find(tasks: list[dict[str, Any]], task_id: int) -> dict[str, Any] | None:
     return next((t for t in tasks if t["id"] == task_id), None)
 
 
-async def _while_wanted(inbox: Inbox, task_id: int, work: Coroutine[Any, Any, Any]) -> Any:
+async def _while_wanted(
+    config: Config, inbox: Inbox, task_id: int, work: Coroutine[Any, Any, Any]
+) -> Any:
     job = asyncio.ensure_future(work)
     ended = False
     while not ended:
@@ -87,10 +89,12 @@ async def _while_wanted(inbox: Inbox, task_id: int, work: Coroutine[Any, Any, An
             tasks = await asyncio.to_thread(inbox.active_tasks)
         except InboxError:
             continue  # it does not answer now: the work goes on
-        if _find(tasks, task_id) is None:
+        task = _find(tasks, task_id)
+        if task is None:
             job.cancel()  # and with it the CLI and what it runs
             await asyncio.gather(job, return_exceptions=True)
             raise TakenBack
+        await asyncio.to_thread(ahead.show, config, inbox, task)
     return job.result()
 
 
@@ -124,7 +128,7 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                 workspace.prepare(config, project, task_id, before and before["id"])
             session.clean_environment()
             work = session.run(config, project, inbox, task, resume)
-            out = asyncio.run(_while_wanted(inbox, task_id, work))
+            out = asyncio.run(_while_wanted(config, inbox, task_id, work))
             if out.kind in ("done", "unchecked"):
                 kind, title = "done" if out.kind == "done" else "failed", out.title
                 out = session.Outcome(kind, out.text)
@@ -149,7 +153,7 @@ def run(config: Config, inbox: Inbox, task_id: int) -> str:
                     )
                     out = session.Outcome(out.kind, f"{out.text}\n\n---\n{note}")
                 if stat is not None:
-                    why = "確認が残っているため、GitHub には出しません。"
+                    why = "済んでいないため、GitHub には出しません。"
                     if kind == "done":
                         why = publish.propose(config, project, inbox, task, title, out.text, stat)
                         if why is None and publish.goes(config, task_id):
@@ -217,7 +221,7 @@ def _take_orders(config: Config, inbox: Inbox) -> list[int]:
             # The owner wrote it on the screen, all of it. No other task says so of its text.
             said = ahead.said([task["body"]]) if task.get("source") == "manual" else None
             if said is not None:
-                ahead.note(config, task["id"], said)
+                ahead.note(config, task["id"], said, task["created_at"])
             launch(config, inbox, task["worker"]["project"], task["id"])
             started.append(task["id"])
     except InboxError as exc:  # the checks still have their time
@@ -268,6 +272,8 @@ def tick(config: Config, inbox: Inbox) -> list[int]:
         launch(config, inbox, task["worker"]["project"], task["id"])
         started.append(task["id"])
     started += _take_orders(config, inbox)
+    for task in inbox.active_tasks():
+        ahead.show(config, inbox, task)  # for those that wait, and have no worker to do it
     # Last: an inbox without checks must not keep the rest from being done.
     for check in inbox.due_checks():
         task = _find(inbox.active_tasks(), check["task_id"])
@@ -302,9 +308,10 @@ def dispatch(
     `said`: what `ahead` made of the owner's own words. Never of `text`, which a model wrote.
     """
     config.project(project)
-    task_id = inbox.create_task(text, project, key, after)["id"]
+    task = inbox.create_task(text, project, key, after)
+    task_id = task["id"]
     if said is not None:
-        ahead.note(config, task_id, said)
+        ahead.note(config, task_id, said, task["created_at"])
     return task_id, launch(config, inbox, project, task_id)
 
 

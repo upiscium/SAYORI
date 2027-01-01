@@ -518,8 +518,8 @@ function DidList({
   return (
     <li className={styles.did}>
       <ul aria-label="したこと">
-        {did.map((one) => (
-          <Did key={one.id} did={one} href={itemHref(one.id)} busy={busy} act={act} />
+        {did.map((one, index) => (
+          <Did key={`${one.id}-${index}`} did={one} href={itemHref(one.id)} busy={busy} act={act} />
         ))}
         {decisions.map((d) => (
           <li key={`d${d.id}`} data-gone={d.dropped || undefined}>
@@ -566,18 +566,22 @@ function Did({
 }) {
   const waits = did.state === "needs_answer" || did.state === "awaiting_go";
   const { undo } = did;
-  const confirm = did.kind === "worker_task" ? "作業を止める" : waits ? "依頼をやめる" : "元に戻す";
+  const confirm = did.text ? "取り下げる" : did.kind === "worker_task" ? "作業を止める" : waits ? "依頼をやめる" : "元に戻す";
   return (
     <li>
       <p>
         <a className={styles.didText} href={href}>
           {did.what.join("、") || did.title}
         </a>{" "}
-        <span className={styles.badge} data-look={lookOf(did)}>
-          {did.kind === "worker_task" && did.state === "closed"
-            ? "取り消した"
-            : stateLabelOf({ ...did, source: "sayori" })}
-        </span>
+        {did.text !== "read" && (
+          <span className={styles.badge} data-look={did.text ? undefined : lookOf(did)}>
+            {did.text === "unread"
+              ? "未読"
+              : did.text === "withdrawn" || (did.kind === "worker_task" && did.state === "closed")
+                ? "取り消した"
+                : stateLabelOf({ ...did, source: "sayori" })}
+          </span>
+        )}
       </p>
       {undo && (
         <div className={styles.didUndo}>

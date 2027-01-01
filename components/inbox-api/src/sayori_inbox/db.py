@@ -85,6 +85,26 @@ CREATE TABLE IF NOT EXISTS worker_tasks (
     active_at TEXT,
     after_task_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS worker_texts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- what the owner said to a task that goes on, in order
+    task_id INTEGER NOT NULL REFERENCES items(id),
+    key TEXT NOT NULL UNIQUE,
+    via TEXT NOT NULL CHECK (via IN ('browser', 'talk')),
+    text TEXT,  -- one of the two
+    ahead INTEGER,  -- the switch: may the change go to GitHub without a question
+    created_at TEXT NOT NULL,
+    given_at TEXT,  -- the worker's program has it: from here on it cannot be taken back
+    read_at TEXT,  -- the worker went on with it
+    withdrawn_at TEXT,
+    CHECK ((text IS NULL) <> (ahead IS NULL))
+);
+CREATE TABLE IF NOT EXISTS worker_ends (  -- what the worker's program says of how the task ends
+    task_id INTEGER PRIMARY KEY REFERENCES items(id),
+    ahead INTEGER NOT NULL,
+    choice INTEGER NOT NULL,  -- whether the switch works on that host
+    updated_at TEXT NOT NULL,
+    closed_at TEXT  -- the worker has ended: no text can be read any more
+);
 CREATE TABLE IF NOT EXISTS worker_projects (
     name TEXT PRIMARY KEY
 );
@@ -204,6 +224,7 @@ CREATE INDEX IF NOT EXISTS talk_decisions_message ON talk_decisions(message_id);
 CREATE INDEX IF NOT EXISTS talk_topics_key ON talk_topics(key, id);
 CREATE INDEX IF NOT EXISTS talk_filed_reply ON talk_filed(reply, id);
 CREATE INDEX IF NOT EXISTS talk_filed_key ON talk_filed(key, id);
+CREATE INDEX IF NOT EXISTS worker_texts_task ON worker_texts(task_id, id);
 CREATE INDEX IF NOT EXISTS worker_checks_task ON worker_checks(task_id);
 CREATE INDEX IF NOT EXISTS events_item ON events(item_id, id);
 CREATE TRIGGER IF NOT EXISTS drafts_no_update BEFORE UPDATE ON drafts

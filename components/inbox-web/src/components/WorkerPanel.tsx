@@ -1,8 +1,8 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion } from "@/lib/api";
+import { Fragment, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { api, ApiError, newKey, TASK_MAX, type Item, type ItemList, type WorkerQuestion, type WorkerText } from "@/lib/api";
 import { checkLabel, formatShort, stateLabel } from "@/lib/labels";
 import { ConfirmButton } from "./ConfirmButton";
 import { Prose } from "./Prose";
@@ -15,7 +15,12 @@ type Answer = NonNullable<NonNullable<Item["worker"]>["answer"]>;
 interface Props {
   item: Item;
   busy: boolean;
-  act: (run: () => Promise<Item>, done: string, could: string) => Promise<boolean>;
+  act: (
+    run: () => Promise<Item>,
+    done: string,
+    could: string,
+    whenPassed?: string,
+  ) => Promise<boolean>;
 }
 
 /** 答えを送り、項目を読み直す。先に別の場所で答えていたら、食い違い（409）として扱う。 */
@@ -206,12 +211,137 @@ function NextAsk({ id }: { id: number }) {
   );
 }
 
+/** 作業に送る文。送る前に作業が終わっても消えず、「続きを頼む」の欄に残る。 */
+interface Draft {
+  text: string;
+  key: string;
+}
+
+const newDraft = (text = ""): Draft => ({ text, key: newKey() });
+
+/** 書きかけの文。ほかの項目を見て戻っても残す。 */
+const drafts = new Map<number, Draft>();
+
+interface WithDraft extends Props {
+  draft: Draft;
+  onDraft: Dispatch<SetStateAction<Draft>>;
+}
+
+/** 動いている作業に文を送る。終わったらどうするかも、ここで変えられる。 */
+function Tell({ item, busy, act, draft, onDraft, field }: WithDraft & { field: boolean }) {
+  const end = item.worker?.end;
+  const ready = draft.text.trim() !== "" && !busy;
+  const post = (json: { text: string } | { ahead: boolean }, key: string, could: string, passed: string) =>
+    act(
+      async () => {
+        await api(`/worker/tasks/${item.id}/texts`, { method: "POST", json: { ...json, key } });
+        return api<Item>(`/items/${item.id}`);
+      },
+      "",
+      could,
+      passed,
+    );
+  const send = async () => {
+    if (await post({ text: draft.text.trim() }, draft.key, "送れ", "作業が終わる所なので、送れませんでした。"))
+      onDraft((now) => (now.key === draft.key ? newDraft() : now)); // 送っている間に書き足した文は、消さない。
+  };
+  return (
+    <SendForm className={styles.tell} ready={ready} onSend={() => void send()}>
+      {end?.choice && !end.settled && (
+        <div className={styles.tellEnd}>
+          <span id="tell-end">終わったら</span>
+          <span className={styles.seg} role="group" aria-labelledby="tell-end">
+            {([true, false] as const).map((ahead) => (
+              <button
+                key={String(ahead)}
+                type="button"
+                aria-pressed={end.ahead === ahead}
+                disabled={busy}
+                onClick={() =>
+                  end.ahead === ahead ||
+                  void post({ ahead }, newKey(), "変えられ", "もう決まった後なので、変えられませんでした。")
+                }
+              >
+                {ahead ? "Draft PRまで出す" : "出す前に聞く"}
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
+      {field && (
+        <>
+          <label htmlFor="tell" className={styles.label}>
+            作業に送る
+          </label>
+          <SendText
+            id="tell"
+            rows={2}
+            value={draft.text}
+            maxLength={TASK_MAX}
+            onChange={(event) => onDraft(newDraft(event.target.value))} // 直した文は、別の文として送る。
+            placeholder="例：幅が狭い時も見て"
+          />
+          <button
+            type="button"
+            className={styles.button}
+            data-tone="primary"
+            disabled={!ready}
+            onClick={() => void send()}
+          >
+            送る
+          </button>
+        </>
+      )}
+    </SendForm>
+  );
+}
+
+/** 作業の途中で、本人が書いた文。 */
+function Said({ said, item, busy, act }: Props & { said: WorkerText }) {
+  const ended = item.state === "done" || item.state === "failed" || item.state === "closed";
+  return (
+    <Message from="あなた" at={said.created_at}>
+      <p className={styles.draftText} data-gone={said.withdrawn_at !== null || undefined}>
+        {said.text}
+      </p>
+      {said.withdrawn_at !== null ? (
+        <p className={styles.meta}>取り下げました。</p>
+      ) : (
+        said.given_at === null && (
+          <p className={styles.meta}>
+            {ended ? "読まれる前に終わりました。" : "未読"}
+            {!ended && (
+              <button
+                type="button"
+                className={styles.linkButton}
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    async () => {
+                      await api(`/worker/texts/${said.id}/withdraw`, { method: "POST" });
+                      return api<Item>(`/items/${item.id}`);
+                    },
+                    "",
+                    "取り下げられ",
+                    "もう読まれているので、取り下げられません。",
+                  )
+                }
+              >
+                取り下げる
+              </button>
+            )}
+          </p>
+        )
+      )}
+    </Message>
+  );
+}
+
 /** 終わった作業の続きを、新しい作業として頼む。 */
-function FollowUp({ item, busy, act }: Props) {
+function FollowUp({ item, busy, act, draft, onDraft }: WithDraft) {
   const router = useRouter();
   const itemHref = useItemHref();
-  const [text, setText] = useState("");
-  const [key, setKey] = useState(newKey);
+  const { text, key } = draft;
   const here = useRef(false);
   useEffect(() => {
     here.current = true;
@@ -243,10 +373,7 @@ function FollowUp({ item, busy, act }: Props) {
         rows={3}
         value={text}
         maxLength={TASK_MAX}
-        onChange={(event) => {
-          setText(event.target.value);
-          setKey(newKey()); // 直した文は、別の頼みとして送る。
-        }}
+        onChange={(event) => onDraft(newDraft(event.target.value))} // 直した文は、別の頼みとして送る。
         placeholder="例：ここも直して"
         aria-describedby="follow-up-note"
       />
@@ -273,12 +400,24 @@ function Task({ item, busy, act }: Props) {
   const next = checks.find((check) => check.state === "scheduled");
   const result = [...item.events].reverse().find((event) => event.type === "answered");
   const openAsk = asks.find(isOpen);
+  const [draft, setDraft] = useState(() => drafts.get(item.id) ?? newDraft());
+  useEffect(() => {
+    drafts.set(item.id, draft);
+  }, [item.id, draft]);
+  const end = item.worker?.end;
+  const goesOn = item.state === "running" || item.state === "waiting";
 
   const entries: { at: string; node: ReactNode }[] = [
     ...asks.map((ask) => ({
       at: ask.created_at,
       node: <AskOfTask key={`ask-${ask.id}`} ask={ask} task={item} busy={busy} act={act} />,
     })),
+    ...(item.worker?.texts ?? [])
+      .filter((said) => said.text !== null)
+      .map((said) => ({
+        at: said.created_at,
+        node: <Said key={`said-${said.id}`} said={said} item={item} busy={busy} act={act} />,
+      })),
     ...checks.map((check) => ({
       at: check.due_at,
       node: (
@@ -342,7 +481,18 @@ function Task({ item, busy, act }: Props) {
             : "続きが始まるのを待っています（1〜2 分）。"}
         </p>
       )}
-      {(item.state === "requested" || item.state === "running" || item.state === "waiting") && (
+      {/* 答え待ちの質問がある時は、欄を出さない。答えと書き間違えないように。書きかけの文は隠さない。 */}
+      {goesOn && end && (
+        <Tell
+          item={item}
+          busy={busy}
+          act={act}
+          draft={draft}
+          onDraft={setDraft}
+          field={!end.closed && (!openAsk || draft.text !== "")}
+        />
+      )}
+      {(item.state === "requested" || goesOn) && (
         <div className={styles.actions}>
           <ConfirmButton
             label="作業を取り消す"
@@ -360,7 +510,9 @@ function Task({ item, busy, act }: Props) {
         </div>
       )}
       {!openAsk && asks.some((ask) => ask.state === "answered") && <NextAsk id={item.id} />}
-      {(item.state === "done" || item.state === "failed") && <FollowUp item={item} busy={busy} act={act} />}
+      {(item.state === "done" || item.state === "failed") && (
+        <FollowUp item={item} busy={busy} act={act} draft={draft} onDraft={setDraft} />
+      )}
     </section>
   );
 }

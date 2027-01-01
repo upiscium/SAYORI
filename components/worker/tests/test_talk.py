@@ -132,11 +132,23 @@ class FakeTalk:
 
 class FakeInbox:
     def __init__(self):
-        self.made = []
+        self.made, self.tasks, self.told, self.refuses, self.away = [], {}, [], None, False
 
     def create_task(self, text, project, key=None, after=None):
         self.made.append((text, project, key, after))
-        return {"id": 40 + len(self.made)}
+        task = {"id": 40 + len(self.made), "created_at": datetime.now(UTC).isoformat()}
+        self.tasks[task["id"]] = task | {"worker": {"texts": [], "end": None}}
+        return self.tasks[task["id"]]
+
+    def active_tasks(self):
+        if self.away:
+            raise InboxError("down")
+        return list(self.tasks.values())
+
+    def tell(self, task_id, key, text):
+        if self.refuses:
+            raise self.refuses
+        self.told.append((task_id, key, text))
 
 
 class Claude:
@@ -501,7 +513,7 @@ def test_only_named_tools_and_nothing_of_the_host(role):
     assert options.allowed_tools == [
         f"mcp__sayori__{n}"
         for n in ("dispatch", "request", "task_add", "task_change", "task_list")
-        + ("decide", "search", "work_list", "ask_first", "topic")
+        + ("decide", "search", "work_list", "work_tell", "ask_first", "topic")
     ]
     assert json.loads(options.settings) == {"crossSessionInbound": "refuse"}
 
@@ -1227,3 +1239,96 @@ def test_words_that_come_after_the_start_do_not_count(open_role, monkeypatch):
 )
 def test_whether_the_words_stand_alone(text, alone):
     assert ahead.alone(text) is alone
+
+
+# --- a text for a worker that goes on
+
+
+def test_the_owners_own_words_go_to_the_worker(open_role):
+    say(open_role, "一覧を直して", ORDER, "始めました")
+    open_role.talk.say("牛乳を買う")
+    tell = ("work_tell", {"number": 41, "mark": "2｜一覧"})
+    say(open_role, "41 は狭い時も見て", tell, "〔2｜一覧〕伝えました")
+    assert open_role.inbox.told == [(41, "talk-2-1", "41 は狭い時も見て")]
+    assert open_role.claude.answers[-1].startswith("作業 41 に渡しました。")
+    assert open_role.talk.answer[-1]["did"] == [1] and len(open_role.inbox.made) == 1
+
+
+@pytest.mark.parametrize(
+    ("mark", "refuses", "says"),
+    [
+        ("一覧", None, "どの文を伝えるか"),
+        ("1", Conflict("409"), "もう終わっています"),
+        ("1", Missing("404"), "もう終わっています"),
+        ("1", InboxError("down"), "分かりません"),
+    ],
+)
+def test_a_text_that_was_not_handed_over_is_said_so(open_role, mark, refuses, says):
+    open_role.inbox.refuses = refuses
+    open_role.talk.say("a")
+    say(open_role, "b", ("work_tell", {"number": 9, "mark": mark}), "はい")
+    assert says in open_role.claude.answers[0] and open_role.inbox.told == []
+
+
+def test_a_text_too_long_for_a_worker_is_not_cut(open_role):
+    say(open_role, "x" * (talk.TELL_MAX + 1), ("work_tell", {"number": 41, "mark": "1"}), "はい")
+    assert "超えています" in open_role.claude.answers[0] and open_role.inbox.told == []
+
+
+def switched(role, number, ahead_):
+    row = {"id": 1, "via": "browser", "text": None, "ahead": ahead_, "withdrawn_at": None}
+    at = datetime.now(UTC).isoformat()
+    role.inbox.tasks[number]["worker"]["texts"].append(row | {"created_at": at})
+
+
+def test_a_clear_word_also_takes_back_what_the_switch_allowed(open_role):
+    say(open_role, "直して", ORDER, "始めました")
+    switched(open_role, 41, True)
+    say(open_role, "この文を見て", "はい")
+    assert ahead.of(open_role.config, open_role.inbox, 41) == ahead.GO
+    say(open_role, "やっぱり出す前に見せて", "はい")
+    assert ahead.of(open_role.config, open_role.inbox, 41) == talk.TAKEN_BACK
+
+
+def test_ask_first_after_the_switch(open_role):
+    say(open_role, "直して", ORDER, "始めました")
+    first = ("ask_first", {"number": 41})
+    say(open_role, "41 の様子は？", first, "はい")
+    assert "もともと" in open_role.claude.answers[-1]
+    switched(open_role, 41, True)
+    say(open_role, "41 の様子は？", first, "はい")
+    assert ahead.of(open_role.config, open_role.inbox, 41) == talk.TAKEN_BACK
+
+
+def test_an_inbox_that_is_away_does_not_keep_a_word_from_holding(open_role):
+    say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    open_role.inbox.away = True
+    say(open_role, "やっぱり出す前に見せて", "はい")
+    assert ahead.noted(open_role.config, 41) == talk.TAKEN_BACK
+
+
+@pytest.mark.parametrize(
+    ("text", "stopped"),
+    [
+        ("牛乳は、やっぱりキャンセルして", ()),
+        ("今日の予定を見せて", ()),
+        ("残りのタスクを見せて", ()),
+        ("レポートを来週出す", ()),
+        ("41は中止して", (41,)),
+        ("作業41は保留にして", (41,)),
+        ("作業 42 のPR、アップしないで", (42,)),
+        ("PRはまだ出さないで", (41, 42, 43)),
+        ("やっぱり出す前に見せて", (41, 42, 43)),
+        ("やっぱり先に見せて", (41, 42)),  # not the one whose switch the owner pressed
+        ("幅が 360px の時も見て", ()),
+    ],
+)
+def test_which_older_work_a_word_stops(open_role, text, stopped):
+    for _ in range(2):
+        say(open_role, "直して。Draft PRまで", ORDER, "始めました")
+    say(open_role, "直して", ORDER, "始めました")
+    switched(open_role, 43, True)
+    say(open_role, "ありがとう", "はい")
+    say(open_role, text, "はい")
+    now = {n: ahead.of(open_role.config, open_role.inbox, n) for n in (41, 42, 43)}
+    assert {n for n, v in now.items() if v != ahead.GO} == {*stopped}

@@ -194,6 +194,133 @@ def going_out(conn: sqlite3.Connection, task_id: int) -> bool:
     return any(json.loads(r["answer"]).get("allow") is True for r in rows)
 
 
+# --- what the human says to a task that goes on
+
+
+def _unread(conn: sqlite3.Connection, task_id: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, text, created_at FROM worker_texts WHERE task_id = ? AND text IS NOT NULL"
+        " AND read_at IS NULL AND withdrawn_at IS NULL ORDER BY id",
+        (task_id,),
+    )
+    return [dict(r) for r in rows]
+
+
+def _closed(conn: sqlite3.Connection, task_id: int) -> bool:
+    row = conn.execute("SELECT closed_at FROM worker_ends WHERE task_id = ?", (task_id,)).fetchone()
+    return row is not None and row["closed_at"] is not None
+
+
+def say(
+    path: str, task_id: int, key: str, via: str, text: str | None = None, ahead: bool | None = None
+) -> tuple[int, bool]:
+    """Keep a text for the worker, or how the human set the switch. Return (id, created).
+
+    A text is refused once the worker has ended, for nobody would read it. The switch works until
+    the human is asked, or the change goes out.
+    """
+    with transaction(path) as conn:
+        row = conn.execute("SELECT id, task_id FROM worker_texts WHERE key = ?", (key,)).fetchone()
+        if row is not None:
+            if row["task_id"] != task_id:
+                raise Conflict("the key belongs to another task")
+            return row["id"], False
+        _task(conn, task_id, ("requested", *ACTIVE_TASK_STATES))
+        if text is not None and _closed(conn, task_id):
+            raise Conflict("the worker has ended")
+        if (
+            ahead is not None
+            and conn.execute(
+                "SELECT 1 FROM worker_asks WHERE task_id = ? AND tool = ?",
+                (task_id, shown.PUBLISH_TOOL),
+            ).fetchone()
+        ):
+            raise Conflict("it is settled already")
+        cur = conn.execute(
+            "INSERT INTO worker_texts (task_id, key, via, text, ahead, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (task_id, key, via, text, ahead, now()),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid, True
+
+
+def withdraw_text(path: str, text_id: int) -> int:
+    """Take a text back that the worker did not get yet. Returns its task."""
+    with transaction(path) as conn:
+        row = conn.execute("SELECT * FROM worker_texts WHERE id = ?", (text_id,)).fetchone()
+        if row is None or row["text"] is None:
+            raise NotFound(text_id)
+        if row["given_at"] is not None:
+            raise Conflict("it is read already")
+        conn.execute(
+            "UPDATE worker_texts SET withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL",
+            (now(), text_id),
+        )
+        return row["task_id"]
+
+
+def read_texts(path: str, task_id: int, ids: list[int]) -> None:
+    """The worker went on with these."""
+    with transaction(path) as conn:
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        ts = now()
+        for text_id in ids:
+            conn.execute(
+                "UPDATE worker_texts SET read_at = ? WHERE id = ? AND task_id = ?"
+                " AND given_at IS NOT NULL AND read_at IS NULL",
+                (ts, text_id, task_id),
+            )
+
+
+def take_texts(path: str, task_id: int, close: bool = False) -> list[dict[str, Any]]:
+    """What the worker has not read. It is given again until it did, so that nothing is lost with
+    a worker that dies.
+
+    `close`: the worker has ended. When nothing is left for it, no text is taken from here on: in
+    one step, so that none can come in between.
+    """
+    with transaction(path) as conn:
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        ts = now()
+        left = _unread(conn, task_id)
+        for text in left:
+            conn.execute(
+                "UPDATE worker_texts SET given_at = ? WHERE id = ? AND given_at IS NULL",
+                (ts, text["id"]),
+            )
+        if close and not left:
+            conn.execute(
+                "INSERT INTO worker_ends (task_id, ahead, choice, updated_at, closed_at)"
+                " VALUES (?, 0, 0, ?, ?)"
+                " ON CONFLICT (task_id) DO UPDATE SET closed_at = excluded.closed_at",
+                (task_id, ts, ts),
+            )
+        return left
+
+
+def set_end(path: str, task_id: int, ahead: bool, choice: bool) -> None:
+    """What the worker's program made of the human's words, for the screen."""
+    with transaction(path) as conn:
+        _task(conn, task_id, ACTIVE_TASK_STATES)
+        conn.execute(
+            "INSERT INTO worker_ends (task_id, ahead, choice, updated_at) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (task_id) DO UPDATE SET ahead = excluded.ahead, choice = excluded.choice,"
+            " updated_at = excluded.updated_at",
+            (task_id, ahead, choice, now()),
+        )
+
+
+def _asks_first(conn: sqlite3.Connection, task_id: int) -> bool:
+    """The human set the switch to a question, and not back."""
+    row = conn.execute(
+        "SELECT ahead FROM worker_texts WHERE task_id = ? AND ahead IS NOT NULL"
+        " ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return row is not None and not row["ahead"]
+
+
 def cancel_task(path: str, task_id: int) -> None:
     """Take a task back. Its worker looks for this every few seconds and stops: nothing of it
     goes to GitHub, and what it changed stays in its own folder."""
@@ -258,6 +385,9 @@ def finish_task(path: str, task_id: int, outcome: str, text: str) -> None:
             " WHERE task_id = ? AND state IN ('scheduled', 'resumed')",
             (now(), task_id),
         )
+        if unread := _unread(conn, task_id):
+            lines = "\n".join("- " + t["text"].replace("\n", "\n  ") for t in unread)
+            text = f"作業役が読む前に終わった文：\n{lines}\n\n{text}"
         for ask_id in left:
             _set_state(conn, ask_id, "closed")
             _event(conn, ask_id, "closed", "sayori", "the task failed")
@@ -306,6 +436,8 @@ def create_ask(
             raise Conflict("the task has a check to come")  # its work is not over
         if ahead and _unfinished(conn, task_id):
             raise Conflict("the task waits for something else")
+        if ahead and _asks_first(conn, task_id):
+            raise Invalid("the human wants to be asked")
         _drop_scheduled(conn, task_id)
         state = "needs_answer" if tool == QUESTION_TOOL else "awaiting_go"
         if ahead:

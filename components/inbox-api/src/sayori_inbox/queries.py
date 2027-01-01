@@ -154,6 +154,14 @@ def _task_before(conn: sqlite3.Connection, task_id: int | None) -> dict[str, Any
     return dict(row) | {"result": _task_result(conn, task_id)}
 
 
+def _settled(conn: sqlite3.Connection, task_id: int) -> bool:
+    """The human is asked whether the change goes to GitHub, or it went: the switch is over."""
+    row = conn.execute(
+        "SELECT 1 FROM worker_asks WHERE task_id = ? AND tool = ?", (task_id, shown.PUBLISH_TOOL)
+    ).fetchone()
+    return row is not None
+
+
 def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[str, Any]:
     """What an item of a worker kind has besides the columns of `items`."""
     if kind == "worker_task":
@@ -168,7 +176,27 @@ def worker_details(conn: sqlite3.Connection, item_id: int, kind: str) -> dict[st
             " FROM worker_checks WHERE task_id = ? ORDER BY id",
             (item_id,),
         ).fetchall()
+        texts = conn.execute(
+            "SELECT id, via, text, ahead, created_at, given_at, read_at, withdrawn_at"
+            " FROM worker_texts WHERE task_id = ? ORDER BY id",
+            (item_id,),
+        ).fetchall()
+        end = conn.execute("SELECT * FROM worker_ends WHERE task_id = ?", (item_id,)).fetchone()
+        # What the human pressed since the worker's program looked last holds already.
+        pressed = [t for t in texts if t["ahead"] is not None]
+        if end and pressed and pressed[-1]["created_at"] > end["updated_at"]:
+            end = dict(end) | {"ahead": pressed[-1]["ahead"]}
         return {
+            "texts": [
+                dict(t) | {"ahead": None if t["ahead"] is None else bool(t["ahead"])} for t in texts
+            ],
+            "end": end
+            and {
+                "ahead": bool(end["ahead"]),
+                "choice": bool(end["choice"]),
+                "closed": end["closed_at"] is not None,
+                "settled": _settled(conn, item_id),
+            },
             "checks": [dict(c) for c in checks],
             "check_late": item_id in _late_tasks(conn),
             "progress": _progress(conn).get(item_id),
