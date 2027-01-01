@@ -1,6 +1,7 @@
 """Reports from the hosts and what the screen and the runner see (docs/waiting/DESIGN.md)."""
 
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 from conftest import BROWSER, INTERNAL, INTERNAL_TOKEN, PASSPHRASE
@@ -372,7 +373,7 @@ def test_an_older_file_gets_the_tables(db_path, clock) -> None:
     conn.executescript(
         "INSERT INTO items (kind, state, title, source, body, created_at, updated_at)"
         " VALUES ('notice', 'unread', 'kept', 'manual', '', '2026', '2026');"
-        "DROP TABLE waiting_hosts; DROP TABLE waiting_sessions;"
+        "DROP TABLE waiting_hosts; DROP TABLE waiting_sessions; DROP TABLE session_marks;"
     )
     conn.close()
     create_app(db_path, clock=clock)
@@ -462,3 +463,226 @@ def test_the_state_files_of_a_host_without_a_key_are_not_given(
     give([{"name": "a/x", "text": "X"}])
     monkeypatch.setenv("SAYORI_HOST_TOKENS", f"two={TOKENS['two']}")
     assert kept(create_app(db_path, clock=clock)) == {}
+
+
+# --- names and putting away (section 15)
+
+SID = "0123abcd-0000-4000-8000-00000000000a"
+IDLE = {"status": "idle"}
+
+
+def lists(web):
+    seen = view(web)
+    return {k: [s["id"] for s in seen[k]] for k in ("waiting", "ended", "put_away")}
+
+
+def put_away(web, seen, expect=204, **more):
+    wanted = {"host": "one"} | seen | more
+    path = f"/api/hosts/{wanted['host']}/sessions/{wanted['id']}/archive"
+    assert web.post(path, json={"since": wanted["since"]}).status_code == expect
+
+
+def name_it(web, name, sid="s1", host="one", expect=204):
+    r = web.put(f"/api/hosts/{host}/sessions/{sid}/name", json={"name": name})
+    assert r.status_code == expect
+
+
+def test_an_ended_session_is_put_away_and_taken_back(app, web, send, clock) -> None:
+    send(session(), session("s2"))
+    send(session(**IDLE), session("s2", **IDLE))
+    (one,) = (s for s in view(web)["ended"] if s["id"] == "s1")
+    put_away(web, one)
+    for _ in range(2):  # the reports go on, and do not bring it back
+        assert lists(web) == {"waiting": [], "ended": ["s2"], "put_away": ["s1"]}
+        clock.advance(MINUTE)
+        send(session(**IDLE), session("s2", **IDLE))
+    # The runner still finds it: the digest takes the link of a session from there.
+    inside = TestClient(app, headers=INTERNAL).get("/internal/hosts/waiting").json()
+    assert {s["id"] for s in inside["ended"]} == {"s1", "s2"}
+    assert web.delete("/api/hosts/one/sessions/s1/archive").status_code == 204
+    assert set(lists(web)["ended"]) == {"s1", "s2"} and lists(web)["put_away"] == []
+    put_away(web, one)
+    clock.advance(24 * HOUR)
+    assert lists(web) == {"waiting": [], "ended": [], "put_away": []}
+
+
+@pytest.mark.parametrize("after", [ASKING, {"status": "waiting"}, {"state": "blocked"}])
+def test_what_was_put_away_is_shown_when_it_waits(web, send, clock, after) -> None:
+    send(session())
+    send(session(**IDLE))
+    put_away(web, view(web)["ended"][0])
+    clock.advance(MINUTE)
+    send(session(**({"status": None} | after)))
+    assert lists(web) == {"waiting": ["s1"], "ended": [], "put_away": []}
+
+
+def test_what_was_put_away_is_shown_when_it_ends_again(web, send, clock) -> None:
+    send(session())
+    send(session(**IDLE))
+    put_away(web, view(web)["ended"][0])
+    clock.advance(MINUTE)
+    send(session())
+    clock.advance(MINUTE)
+    send(session(**IDLE))
+    assert lists(web) == {"waiting": [], "ended": ["s1"], "put_away": []}
+
+
+def test_only_the_end_that_was_seen_is_put_away(web, send, clock) -> None:
+    send(session(**ASKING), session("s2"))
+    send(session(**ASKING), session("s2", **IDLE))
+    seen = view(web)
+    put_away(web, seen["waiting"][0], expect=409)  # a wait never is
+    old = seen["ended"][0]
+    clock.advance(MINUTE)
+    send(session(**ASKING), session("s2", **ASKING))
+    put_away(web, old, expect=409)  # it began to wait before the press
+    put_away(web, old, id="gone", expect=409)
+    put_away(web, old, host="three", expect=404)
+    assert lists(web)["waiting"] == ["s1", "s2"]
+
+
+def test_it_is_put_away_on_its_own_host_and_while_the_host_is_silent(web, send, clock) -> None:
+    for host in ("one", "two"):
+        send(session(), host=host)
+        send(session(**IDLE), host=host)
+    clock.advance(HOUR)
+    assert trouble(web)["one"] == "silent"
+    put_away(web, view(web)["ended"][0], host="one")
+    seen = view(web)
+    assert [s["host"] for s in seen["ended"]] == ["two"]
+    assert [s["host"] for s in seen["put_away"]] == ["one"]
+
+
+def test_the_name_the_owner_gives_wins_and_stays(app, web, send, clock) -> None:
+    send(session(name="work-d7", **ASKING))
+    name_it(web, "  家計簿の\n直し ")
+    for values in (ASKING, {}, IDLE):  # also when the row is written anew
+        clock.advance(MINUTE)
+        send(session(name="work-d7", **values))
+    send()  # the host was restarted, and the session was taken up again
+    send(session(name="work-e1", **ASKING))
+    (seen,) = view(web)["waiting"]
+    assert (seen["name"], seen["given"], seen["about"]) == ("家計簿の 直し", True, None)
+    inside = TestClient(app, headers=INTERNAL).get("/internal/hosts/waiting").json()
+    assert inside["waiting"][0]["name"] == "家計簿の 直し"  # what the phone says
+    name_it(web, " ")
+    (seen,) = view(web)["waiting"]
+    assert (seen["name"], seen["given"]) == ("work-e1", False)
+
+
+def test_a_name_and_an_end_are_kept_apart(web, send) -> None:
+    send(session())
+    send(session(**IDLE))
+    name_it(web, "A")
+    put_away(web, view(web)["ended"][0])
+    name_it(web, "B")
+    assert [s["name"] for s in view(web)["put_away"]] == ["B"]
+    assert web.delete("/api/hosts/one/sessions/s1/archive").status_code == 204
+    assert [s["name"] for s in view(web)["ended"]] == ["B"]
+
+
+def test_limits_of_a_name(web, send) -> None:
+    send(session(**ASKING))
+    name_it(web, "x" * 61, expect=422)
+    name_it(web, "x", sid="gone", expect=404)
+    name_it(web, "x", host="three", expect=404)
+    name_it(web, "x\u202ey")
+    assert view(web)["waiting"][0]["name"] == "x⟦U+202E⟧y"
+
+
+def test_only_the_owner_names_and_puts_away(app, web, send) -> None:
+    send(session())
+    send(session(**IDLE))
+    since = view(web)["ended"][0]["since"]
+    for client in (
+        TestClient(app, headers=BROWSER),  # not logged in
+        TestClient(app, headers={"Authorization": f"Bearer {TOKENS['one']}"}),
+        TestClient(app, headers=INTERNAL),
+    ):
+        path = "/api/hosts/one/sessions/s1"
+        assert client.post(f"{path}/archive", json={"since": since}).status_code in (401, 403)
+        assert client.delete(f"{path}/archive").status_code in (401, 403)
+        assert client.put(f"{path}/name", json={"name": "x"}).status_code in (401, 403)
+    (seen,) = view(web)["ended"]
+    assert seen["given"] is False
+
+
+def state_file(clock, step="A か B かを決める", sid=SID, ago=0, by="（work-d7・haiku 要約）"):
+    at = datetime.fromtimestamp(clock() - ago, UTC).isoformat()
+    return (
+        "---\nschema: claude-handoff.status/1\n"
+        f'updated_at: {at}\nupdated_by: {sid}{by}\nstate: waiting_human\nnext_action: "{step}"\n'
+        "---\n## 状況\nnext_action: 本文\nBODY-MARKER\n"
+    )
+
+
+def about(web):
+    return {s["id"]: s["about"] for s in view(web)["waiting"]}
+
+
+@pytest.mark.parametrize(
+    ("name", "topic", "said"),
+    [
+        ("work-d7", "inbox-muse", "inbox-muse"),
+        ("Work-07", "inbox-muse", "inbox-muse"),
+        (None, "inbox-muse", "inbox-muse"),  # the folder stands for the name
+        ("work-d7", "work-d7", "A か B かを決める"),  # made from the name of the session
+        ("work-d7", "work-3f", "A か B かを決める"),  # of the one it took the work over from
+        ("work-d7", "session-0123abcd", "A か B かを決める"),
+        ("家計簿", "inbox-muse", None),
+        ("work-log", "inbox-muse", None),
+        ("workshop", "inbox-muse", None),
+    ],
+)
+def test_a_name_that_tells_nothing_gets_what_is_worked_on(
+    app, web, send, give, clock, name, topic, said
+) -> None:
+    give([{"name": f"key/{topic}", "text": state_file(clock)}])
+    send(session(SID, name=name, **ASKING))
+    (seen,) = view(web)["waiting"]
+    assert (seen["about"], seen["name"]) == (said, name or "work")
+    assert "BODY-MARKER" not in web.get("/api/hosts/waiting").text
+    # The runner, and so the phone, gets the name only.
+    inside = TestClient(app, headers=INTERNAL).get("/internal/hosts/waiting").json()
+    assert "about" not in inside["waiting"][0]
+    assert inside["waiting"][0]["name"] == (name or "work")
+
+
+def test_the_newest_state_file_of_the_same_host_counts(web, send, give, clock) -> None:
+    other = SID[:-1] + "b"
+    give(
+        [
+            {"name": "k/work-d7", "text": state_file(clock, "新しい")},
+            {"name": "k/work-d8", "text": state_file(clock, "古い", ago=HOUR)},
+            {"name": "k/work-d9", "text": state_file(clock, "x" * 200, sid=other)},
+        ]
+    )
+    give([{"name": "k/topic", "text": state_file(clock)}], host="two")
+    send(
+        session(SID, name="work-d7", **ASKING),
+        session(other, name="work-d9", **ASKING),
+        session("s1", name="work-aa", **ASKING),
+    )
+    assert about(web) == {SID: "新しい", other: "x" * 39 + "…", "s1": None}
+    clock.advance(HOUR)  # the host sends them no more
+    send(session(SID, name="work-d7", **ASKING))
+    assert about(web) == {SID: None}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "---\n", "---\n---\n", "---\nupdated_by: " + SID + "\n---\n",
+     "---\nupdated_at: 昨日\nupdated_by: " + SID + "\nnext_action: x\n---\n",
+     "---\nupdated_at: 2027-01-01T00:00:00\nupdated_by: " + SID + "\nnext_action: x\n---\n"],
+)  # fmt: skip
+def test_a_broken_state_file_says_nothing(web, send, give, text) -> None:
+    give([{"name": "k/work-d7", "text": text}])
+    send(session(SID, name="work-d7", **ASKING))
+    assert about(web) == {SID: None}
+
+
+def test_an_empty_step_says_nothing(web, send, give, clock) -> None:
+    for step in ("", "null", "\u202e"):
+        give([{"name": "k/work-d7", "text": state_file(clock, step)}])
+        send(session(SID, name="work-d7", **ASKING))
+        assert about(web) == {SID: "⟦U+202E⟧" if step == "\u202e" else None}

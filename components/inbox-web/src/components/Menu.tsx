@@ -8,6 +8,7 @@ export function Menu({
   dialog,
   id,
   title,
+  write,
   onClose,
   children,
 }: {
@@ -15,6 +16,8 @@ export function Menu({
   dialog: RefObject<HTMLDialogElement | null>;
   id: string;
   title: string;
+  /** 書くだけの小窓なら、その欄。開いた時に入る。 */
+  write?: RefObject<HTMLInputElement | null>;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -22,8 +25,9 @@ export function Menu({
   const close = () => dialog.current?.close();
   useEffect(() => {
     dialog.current?.showModal();
-    heading.current?.focus(); // 書く欄に入ると、スマホのキーボードが一覧を隠す
-  }, [dialog]);
+    // 選ぶ物がある小窓では、書く欄に入らない。スマホのキーボードが一覧を隠す。
+    (write ?? heading).current?.focus();
+  }, [dialog, write]);
   return (
     <dialog
       ref={dialog}

@@ -172,6 +172,10 @@ export interface HostSession {
   since: string;
   /** Claude の画面で開くためのリンク。無いセッションもある。 */
   url: string | null;
+  /** 名前を、本人がここで付けた。 */
+  given: boolean;
+  /** 名前が自動の物で見分けられない時の、作業の名前か次の一手。分からなければ null。 */
+  about: string | null;
 }
 
 export interface HostReport {
@@ -186,7 +190,12 @@ export interface WaitingSessions {
   hosts: HostReport[];
   waiting: HostSession[];
   ended: HostSession[];
+  /** 終わった物のうち、本人が片付けた物。 */
+  put_away: HostSession[];
 }
+
+/** セッションに付ける名前の長さの上限。inbox-api と同じ。 */
+export const SESSION_NAME_MAX = 60;
 
 export interface ItemList {
   items: ItemSummary[];

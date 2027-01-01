@@ -150,10 +150,13 @@ uv run python -m sayori_inbox.passphrase
 
 ### 返事を待っているセッション（設計：`docs/waiting/DESIGN.md`）
 
-項目ではなく、今の様子だけを表 `waiting_hosts`・`waiting_sessions` に持つ。報告が届くたびに、そのホストの分を丸ごと合わせる。
+項目ではなく、今の様子だけを表 `waiting_hosts`・`waiting_sessions` に持つ。報告が届くたびに、そのホストの分を丸ごと合わせる。本人がここで付けた名前と、片付けた印は、報告では変わらない表 `session_marks` に分けて持つ。
 
 - `POST /hosts/report`：ホストの鍵（`SAYORI_HOST_TOKENS`）で送る。どのホストかは鍵で決まる。`sessions` は一覧（200 件まで。`id`・`name`・`folder`・`remote_id`・`status`・`waiting_for`・`state`）で、一覧を読めなかったときは `null`。知らない値のセッションがあるときは、その行を前のまま残す。`partial` が `true` のとき（読めない行を除いて送ったとき）は、一覧に無い行も消さない。どちらも「一覧を読めていない」とみなす。`states`（`name`・`text`、100 件まで）は、本人の返事を待つ引き継ぎの現状ファイル。あれば、そのホストの前の分と入れ替える。読めなかったときは `null` で、前の分が残る。`states_partial` は、除いたものがあるとき `true`。本文は 512 KiB まで（超えると 413）。
-- `GET /api/hosts/waiting`・`GET /internal/hosts/waiting`：`waiting`（待っているもの）・`ended`（終わって 24 時間まで）・`hosts`（鍵のあるホストごとの `trouble`：`new`・`silent`（10 分報告が無い）・`unreadable`・`null`）。
+- `GET /api/hosts/waiting`・`GET /internal/hosts/waiting`：`waiting`（待っているもの）・`ended`（終わって 24 時間まで）・`hosts`（鍵のあるホストごとの `trouble`：`new`・`silent`（10 分報告が無い）・`unreadable`・`null`）。`name` は、本人が付けた名前があれば、それ。ブラウザ向けだけに、`put_away`（終わった物のうち、本人が片付けた物。`ended` には入らない）と、行ごとの `given`（名前を本人が付けた）・`about`（名前が自動の物のときの、作業の名前か次の一手。分からなければ `null`）が付く。
+- `POST /api/hosts/{host}/sessions/{session_id}/archive`：終わったセッションを一覧から片付ける。`since` に、画面に出ていた時刻を送る。終わっていない、時刻が違う（その後に動いた）、行が無いときは 409。セッションそのものには何もしない。204。
+- `DELETE /api/hosts/{host}/sessions/{session_id}/archive`：片付けた物を一覧に戻す。片付けていなくても 204。
+- `PUT /api/hosts/{host}/sessions/{session_id}/name`：名前を付ける。`name`（60 字まで。空なら外す）。204。行が無ければ 404。
 - `GET /internal/hosts/states`：ホストごとの、最後に届いた現状ファイル（`host`・`at`・`partial`・`states`）。まとめだけが読む。画面からは読めない。
 - `POST /internal/hosts/told`：スマホに知らせた待ち（`host`・`id`・`since`）とホストに印を付ける。`since` が違えば、別の待ちなので付けない。
 
