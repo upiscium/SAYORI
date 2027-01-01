@@ -83,6 +83,8 @@ def seed(api: Api, tag: str) -> dict[str, Any]:
     back = {"base_version": 1, "instruction": "短く"}
     api.post(f"/api/items/{ids['returned']}/returns", back)
     ids["request"] = api.post("/api/requests", {"text": f"{tag} 頼む"})["id"]
+    more = {"text": "PayPayで", "key": f"talk-{tag}-more"}
+    api.post(f"/internal/talk/requests/{ids['request']}/texts", more)
 
     ids["asking"] = task("asking")
     ids["question"] = ask(ids["asking"], "question", "AskUserQuestion", QUESTION)

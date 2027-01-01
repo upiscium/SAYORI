@@ -354,6 +354,16 @@ def _far(conn: sqlite3.Connection, item: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _request(conn: sqlite3.Connection, item: sqlite3.Row) -> dict[str, Any]:
+    """What was done of it, and how that is taken back."""
+    actions = conn.execute(
+        "SELECT summary, state FROM request_actions WHERE item_id = ? ORDER BY seq",
+        (item["id"],),
+    ).fetchall()
+    done = any(a["state"] == "done" for a in actions)
+    return {"what": [a["summary"] for a in actions], "undo": _undo(conn, item, done)}
+
+
 def _did(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
     """What the turn started, by number. The key of each item says so."""
     numbers = range(1, MAX_STARTS + 1)
@@ -365,18 +375,33 @@ def _did(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
     ).fetchall()
     out = {}
     for item in rows:
-        actions = conn.execute(
-            "SELECT summary, state FROM request_actions WHERE item_id = ? ORDER BY seq",
-            (item["id"],),
-        ).fetchall()
-        done = any(a["state"] == "done" for a in actions)
-        what = [a["summary"] for a in actions]
         seen = {k: item[k] for k in ("id", "kind", "state", "title")}
         number = int(item["dedupe_key"].rpartition("-")[2])
         if item["kind"] == "worker_task":
             seen |= _far(conn, item)
-        out[number] = seen | {"what": what, "undo": _undo(conn, item, done)}
-    return out | _told(conn, turn)
+        out[number] = seen | _request(conn, item)
+    return out | _told(conn, turn) | _added(conn, turn)
+
+
+def _added(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:
+    """The texts the turn added to requests, by number: each stands for the whole request."""
+    keys = [f"talk-{turn}-{n}" for n in range(1, MAX_STARTS + 1)]
+    rows = conn.execute(
+        "SELECT t.key, t.text, t.used, i.* FROM request_texts t JOIN items i ON i.id = t.item_id"
+        f" WHERE t.key IN ({_marks(tuple(keys))})",  # noqa: S608
+        keys,
+    ).fetchall()
+    out = {}
+    for row in rows:
+        seen = {k: row[k] for k in ("id", "kind", "state")}
+        if row["used"] == 0:
+            seen |= {"state": "failed", "what": [], "undo": None}
+            title = f"用件 {row['id']} に間に合わなかった：{row['text']}"
+        else:
+            title = f"用件 {row['id']} に足した：{row['text']}"
+            seen |= _request(conn, row)
+        out[int(row["key"].rpartition("-")[2])] = seen | {"title": title}
+    return out
 
 
 def _told(conn: sqlite3.Connection, turn: int) -> dict[int, dict[str, Any]]:

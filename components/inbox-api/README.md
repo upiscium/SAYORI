@@ -111,7 +111,7 @@ uv run python -m sayori_inbox.passphrase
 行った操作は表 `request_actions` に持つ：`item_id`・`seq`（用件ごとに 1 から。`(item_id, seq)` は一意）・`kind`（`calendar_create`・`calendar_update`・`calendar_delete`・`task_create`・`task_update`・`task_done`・`ledger_add`）・`target`（操作した相手）・`before`（変える前の値の JSON。無ければ NULL）・`summary`（人が読む 1 行）・`state`（`done`・`pending`・`undone`・`cancelled`）・`created_at`・`updated_at`。種類も表も無い古いファイルは、起動時に移行する（既存の行は変えない）。
 
 - `GET /internal/requests?state=open`：`requested`・`go_given`・`undo_requested` の用件を、`updated_at` の古い順に返す。各行は、項目の値・`events`・`actions`（`seq`・`kind`・`target`・`before`〔JSON のオブジェクトか `null`〕・`summary`・`state`・`created_at`・`updated_at`）。`state=stale&older_than_seconds=N`（N は 60〜86400、既定 300。範囲の外は 422）は、同じ 3 つの状態のうち、`updated_at` が N 秒より前の用件を、同じ形で返す。
-- `POST /internal/requests/{item_id}/results`：結果を届ける。`expected_state`（`requested`・`go_given`・`undo_requested`）、`outcome`、`text`（1〜4000 字）、`actions`（0〜10 個。各 `kind`・`target`・`summary`〔どちらも 1〜1000 字〕と、任意の `before`〔JSON のオブジェクト〕）。応答は `{"applied": true|false, "item": <項目>}`。用件でない項目は 409、無い項目は 404。
+- `POST /internal/requests/{item_id}/results`：結果を届ける。`expected_state`（`requested`・`go_given`・`undo_requested`）、`outcome`、`text`（1〜4000 字）、`actions`（0〜10 個。各 `kind`・`target`・`summary`〔どちらも 1〜1000 字〕と、任意の `before`〔JSON のオブジェクト〕）。応答は `{"applied": true|false, "texts": "applied"|"again"|"unused"|"", "item": <項目>}`。`texts` は、処理の間に「話す」から届いた文をどうしたか（下の `POST /internal/talk/requests/{item_id}/texts`）：`again` は、その文で続けるので、用件は `requested` に戻っている。`unused` は、使えなかったので、結果の文の後ろにそう書いた。用件でない項目は 409、無い項目は 404。
   - 用件の状態が `expected_state` と違うとき（本人が続きを書いた後に届いた古い結果など）：状態も操作も変えず、記録 `comment`（`actor=sayori`、`body` は `text`）を 1 つ足して、`applied` は `false`。
   - `expected_state=requested`：`outcome` は `done`（`actions` を `done` で足す）・`failed`・`needs_answer`（どちらも `actions` があれば 422）・`needs_go`（`awaiting_go` にし、`actions` を `pending` で足す。0 個なら 422）。
   - `expected_state=go_given`：`outcome` は `done`（`pending` の操作を `done` にする。`actions` があれば、`seq` の順に `target`・`before`・`summary` を置き換える。数か `kind` の並びが `pending` の操作と違えば 422）・`failed`（`pending` の操作を `cancelled` にする。`actions` があれば 422）。
@@ -219,5 +219,10 @@ uv run python -m sayori_inbox.passphrase
 - `POST /internal/talk/topic`：覚え書きを書き直す（`name`・`now`・`next`・`seen`）。`seen` は、最後に読んだ版の番号。今の版と違えば書かずに、`written` を false にして今の中身を返す。`next` が空の話題は、`handover` の一覧に出ない。返事中の文が無ければ 409、鍵に見える文字があれば 422。
 - `POST /internal/talk/topic/back`：その話題に最後に書いた回の分を取り消し（その回に 2 度書いていれば両方）、前の版に戻す。記録には残る。
 - `POST /internal/talk/requests`：受信箱の「頼む」欄と同じ用件（予定・家計簿）を作る。同じ `key` は 1 件。
+- `POST /internal/talk/requests/{item_id}/texts`：本人が後から書いた文（`text`、1〜2000 字）を、その用件に足す。同じ `key` は 1 回だけで、同じ応答を返す。応答の `how` は、その時の用件の様子。足すのは上の 4 つ。用件でない項目と無い項目は 404。
+  - `before`：処理の前。記録 `asked` を足す。待つ順は変わらない
+  - `answer`・`after`：質問の答え・済んだか、できなかった後の続き。`followups` と同じ
+  - `running`：処理の途中（runner の印 `sayori-ask-started` がある）。表 `request_texts` に預け、結果が届いた時に、記録 `asked` にして続けるか（`needs_answer`、やり直してよい `done`・`failed`）、使わずに結果の文へそう書く
+  - `recorded`：家計簿に記録した後。`unsure`：何が書かれたか分からない（runner の印 `sayori-ask-unsure`）。`go`：GO 待ちか、GO・取り消しの操作の途中。`over`：取り消した・閉じた・片付けた
 - `POST /internal/talk/done`：会話役が自分で済ませたタスクの操作を、済んだ用件として残す（ほかの用件と同じに取り消せる）。同じ `key` は 1 件。
 - `PUT /internal/talk/limits`：Claude の返事に付いてきた、利用枠の値。無い枠は、前の値を残し、`old` にする。

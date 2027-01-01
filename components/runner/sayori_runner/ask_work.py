@@ -23,6 +23,7 @@ STALE_MARK = "sayori-stale-notified"
 STALE_TEXT = "頼んだ用件に、まだ結果がありません"
 # What the owner is told at once (asking.md#A1, the owner's decision of 2026-12-21).
 TELL = {"needs_answer": "聞いています", "needs_go": "GO 待ち"}
+UNUSED = "後から書いた文が、入っていません"
 STATES = ("requested", "go_given", "undo_requested")
 WHEN_NO_TOOLS = {"requested": "failed", "go_given": "failed", "undo_requested": "undo_failed"}
 
@@ -34,6 +35,9 @@ Sleep = Callable[[float], None]
 # calendar: the owner is told to look, and nothing is tried again. A second try could enter
 # the same event twice.
 STARTED = "sayori-ask-started"
+# Written before a result after which the owner has to look first: nothing the owner writes in the
+# talk goes on from it by itself. (Both marks are read by inbox-api, service.py)
+UNSURE = "sayori-ask-unsure"
 
 
 def _requests(ctx: Context) -> tuple[list[dict[str, Any]], bool]:
@@ -94,10 +98,14 @@ def _one(
         return True
     try:
         if _marked(item, STARTED):
-            ctx.inbox.deliver_result(item_id, state, WHEN_NO_TOOLS[state], ask.UNKNOWN, [])
+            _deliver(ctx, item, ask.Result(WHEN_NO_TOOLS[state], ask.UNKNOWN))
             print(f"work: request {item_id} had an unknown outcome", file=ctx.err)
             return False
-        ctx.inbox.add_comment(item_id, STARTED)
+        # Here the request is closed: what the owner wrote up to now is read, and what comes
+        # from now on waits in the inbox for the result.
+        now = ctx.inbox.add_comment(item_id, STARTED)
+        if state == "requested" and now and isinstance(now.get("events"), list):
+            item = {**item, "events": now["events"]}
     except InboxError as exc:
         print(f"work: inbox failed for request {item_id} ({exc})", file=ctx.err)
         return False
@@ -107,9 +115,7 @@ def _one(
         print(f"work: request {item_id} failed ({type(exc).__name__})", file=ctx.err)
         result = ask.Result(WHEN_NO_TOOLS[state], ask.UNKNOWN)
     try:
-        applied = ctx.inbox.deliver_result(
-            item_id, state, result.outcome, result.text, list(result.actions)
-        )
+        applied = _deliver(ctx, item, result)
         line = claude_cli.usage_line(result.usage) if result.usage else None
         if line:
             ctx.inbox.add_comment(item_id, f"利用量（頼んだ用件）：{line}")
@@ -119,9 +125,24 @@ def _one(
         return False
     late = "" if applied else " (the request had moved on)"
     print(f"work: request {item_id} {result.outcome}{late}", file=ctx.out)
-    if applied and result.outcome in TELL:
-        _tell(ctx, item, TELL[result.outcome])
     return True
+
+
+def _deliver(ctx: Context, item: Mapping[str, Any], result: ask.Result) -> str:
+    """Deliver a result, and tell the owner when it needs a look at once."""
+    if ask.unsure(result.text):
+        ctx.inbox.add_comment(item["id"], UNSURE)
+    applied = ctx.inbox.deliver_result(
+        item["id"], item["state"], result.outcome, result.text, list(result.actions)
+    )
+    news = [TELL[result.outcome]] if result.outcome in TELL else []
+    if applied == "again":
+        news = []  # the question has its answer already
+    elif applied == "unused":
+        news.append(UNUSED)
+    if applied and news:
+        _tell(ctx, item, "。".join(news))
+    return applied
 
 
 def _tell(ctx: Context, item: Mapping[str, Any], message: str) -> None:

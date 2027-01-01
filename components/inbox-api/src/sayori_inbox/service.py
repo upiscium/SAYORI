@@ -366,6 +366,115 @@ def add_followup(path: str, item_id: int, text: str, source: str | None = None) 
         _event(conn, item_id, "asked", "human", text)
 
 
+# Comments the runner leaves on a request (components/runner, ask_work.py).
+STARTED = "sayori-ask-started"  # before it starts
+UNSURE = "sayori-ask-unsure"  # before it delivers a result the human has to look into
+NOT_USED = {
+    "recorded": "家計簿の記録は、後から変えられません。直すなら、「取り消す」で戻してから、"
+    "まとめて頼み直してください。",
+    "unsure": "先に、上のことを確かめてください。",
+    "go": "中身を変えるなら、GO を出さずに閉じてから、頼み直してください。",
+}
+
+
+def _marked(conn: sqlite3.Connection, item_id: int, mark: str) -> bool:
+    """Whether the runner left this mark since the human asked last."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM events WHERE item_id = ? AND type = 'comment' AND actor = 'sayori'"
+            " AND body = ? AND id > (SELECT COALESCE(MAX(id), 0) FROM events"
+            " WHERE item_id = ? AND type IN ('asked', 'go', 'undo')) LIMIT 1",
+            (item_id, mark, item_id),
+        ).fetchone()
+        is not None
+    )
+
+
+def _ends(conn: sqlite3.Connection, item_id: int, state: str) -> str | None:
+    """Why no text may go on from the result of a request in this state. None: one may."""
+    if state not in FOLLOWUP_STATES:
+        return "go"  # fixed operations wait for GO, or are being done
+    if _marked(conn, item_id, UNSURE):
+        return "unsure"  # to do it again could enter the same thing twice
+    if state == "needs_answer":
+        return None
+    written = conn.execute(
+        "SELECT 1 FROM request_actions WHERE item_id = ? AND kind = 'ledger_add'"
+        " AND state = 'done' LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    return None if written is None else "recorded"  # nothing changes a line of the ledger
+
+
+def _how(conn: sqlite3.Connection, item: sqlite3.Row) -> tuple[str, bool]:
+    """How a request stands for one more text of the human, and whether it takes it."""
+    state = item["state"]
+    if item["archived_at"] is not None or state in ("undone", "closed"):
+        return "over", False
+    if state == "requested":
+        return ("running" if _marked(conn, item["id"], STARTED) else "before"), True
+    if (ends := _ends(conn, item["id"], state)) is not None:
+        return ends, False
+    return ("answer" if state == "needs_answer" else "after"), True
+
+
+def add_text(path: str, item_id: int, text: str, key: str) -> str:
+    """Add what the human wrote in the talk to a request. Returns how it stood:
+
+    `before` (the runner reads both at once), `answer` (to its question) and `after` (it goes on
+    from the result): the text is a record of the request now. `running`: the text waits for the
+    result (`deliver_result`). `recorded`, `unsure`, `go` and `over`: nothing was added.
+    A repeated `key` adds nothing, and returns the same.
+    """
+    with transaction(path) as conn:
+        row = conn.execute("SELECT * FROM request_texts WHERE key = ?", (key,)).fetchone()
+        if row is not None:
+            if row["item_id"] != item_id:
+                raise Conflict("the key belongs to another request")
+            return row["how"]
+        item = _get(conn, item_id)
+        if item["kind"] != "request":
+            raise NotFound(item_id)
+        how, takes = _how(conn, item)
+        if not takes:
+            return how
+        conn.execute(
+            "INSERT INTO request_texts (item_id, key, text, how, used, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (item_id, key, text, how, None if how == "running" else 1, now()),
+        )
+        if how != "running":
+            if item["state"] != "requested":  # else its place in the queue stays
+                _set_state(conn, item_id, "requested")
+            _event(conn, item_id, "asked", "human", text)
+        return how
+
+
+def _take_waiting(conn: sqlite3.Connection, item_id: int, state: str, result: str) -> str:
+    """Record the result, and what becomes of the texts that came while the runner was at it."""
+    waiting = conn.execute(
+        "SELECT id, text FROM request_texts WHERE item_id = ? AND used IS NULL ORDER BY id",
+        (item_id,),
+    ).fetchall()
+    ends = _ends(conn, item_id, state)
+    if waiting and ends is not None:
+        texts = "".join(f"「{w['text'][:100]}」" for w in waiting)
+        result += f"\n\n処理の間に届いた文は、使っていません（{texts}）。{NOT_USED[ends]}"
+    _event(conn, item_id, "answered", "sayori", result)
+    if not waiting:
+        return "applied"
+    conn.execute(
+        "UPDATE request_texts SET used = ? WHERE item_id = ? AND used IS NULL",
+        (ends is None, item_id),
+    )
+    if ends is not None:
+        return "unused"
+    for w in waiting:
+        _event(conn, item_id, "asked", "human", w["text"])
+    _set_state(conn, item_id, "requested")
+    return "again"
+
+
 def request_undo(path: str, item_id: int) -> None:
     with transaction(path) as conn:
         _request(conn, item_id, ("done",))
@@ -406,8 +515,9 @@ def deliver_result(
     outcome: str,
     text: str,
     actions: list[dict[str, Any]],
-) -> bool:
-    """Take the runner's result. False when the request is no longer in `expected_state`.
+) -> str:
+    """Take the runner's result. Empty when the request is no longer in `expected_state`, else
+    `applied`; or, when texts came meanwhile, `again` (it goes on with them) or `unused`.
 
     The route has already refused the pairs of `expected_state` and `outcome` that do not exist.
     A late result (the human wrote on, or closed) is kept as a comment and changes nothing else.
@@ -418,7 +528,7 @@ def deliver_result(
             raise Conflict("not a request item")
         if item["state"] != expected_state:
             _event(conn, item_id, "comment", "sayori", text)
-            return False
+            return ""
         if expected_state == "requested":
             if outcome == "needs_go":
                 _add_actions(conn, item_id, actions, "pending")
@@ -438,8 +548,7 @@ def deliver_result(
         else:
             state = "done"
         _set_state(conn, item_id, state)
-        _event(conn, item_id, "answered", "sayori", text)
-        return True
+        return _take_waiting(conn, item_id, state, text)
 
 
 def _archivable(item: sqlite3.Row) -> bool:

@@ -333,6 +333,12 @@ def create_request(request: Request, body: KeyedRequestIn) -> dict[str, Any]:
     return {"id": item_id}
 
 
+@internal.post("/requests/{item_id}/texts")
+def add_text(request: Request, item_id: int, body: KeyedRequestIn) -> dict[str, Any]:
+    """Hand a text of the owner to a request that was handed on before."""
+    return {"how": service.add_text(_path(request), item_id, body.text, body.key)}
+
+
 @internal.post("/done")
 def record_done(request: Request, body: DoneIn) -> dict[str, Any]:
     """Keep what the talk role did itself with the tasks, so that the owner can undo it."""

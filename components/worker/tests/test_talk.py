@@ -36,6 +36,7 @@ class FakeTalk:
         self.down, self.n, self.open = 0, 0, []
         self.kept, self.known = [], None
         self.lost, self.sent, self.fixed = [], [], []
+        self.added, self.how = [], "before"
 
     def say(self, text, model=None):
         self.n += 1
@@ -128,6 +129,12 @@ class FakeTalk:
     def request(self, text, key):
         self.requests.append((text, key))
         return 70
+
+    def add_to_request(self, number, text, key):
+        if isinstance(self.how, Exception):
+            raise self.how
+        self.added.append((number, text, key))
+        return self.how
 
 
 class FakeInbox:
@@ -515,7 +522,7 @@ def test_only_named_tools_and_nothing_of_the_host(role):
     assert options.tools == [] and options.setting_sources == [] and options.strict_mcp_config
     assert options.allowed_tools == [
         f"mcp__sayori__{n}"
-        for n in ("dispatch", "request", "task_add", "task_change", "task_list")
+        for n in ("dispatch", "request", "request_add", "task_add", "task_change", "task_list")
         + ("decide", "search", "work_list", "work_tell", "ask_first", "topic")
     ]
     assert json.loads(options.settings) == {"crossSessionInbound": "refuse"}
@@ -1421,3 +1428,45 @@ def test_a_bare_word_is_of_no_work_that_was_started_long_before(on_role):
     say(on_role, "ありがとう", "はい")
     say(on_role, "調べるだけにして", "はい")
     assert onward.noted(on_role.config, 41) == "change"  # it may be of anything: Claude sees to it
+
+
+def test_a_text_right_after_a_request_joins_it_in_the_words_of_the_owner(role):
+    say(role, "本を1200円、家計簿に", ("request", {"text": "本を1200円、家計簿に"}), "渡しました")
+    role.talk.say("買い物の話じゃないけど、明日は雨？")
+    add = ("request_add", {"number": 70, "quote": "PayPayで", "mark": "2｜買い物"})
+    say(role, "あ、PayPayで", add, "〔2｜買い物〕足しました\n〔1｜天気〕分かりません")
+    assert role.talk.added == [(70, "PayPayで", "talk-2-1")] and len(role.talk.requests) == 1
+    assert role.claude.answers[-1].startswith("用件 70 に足しました。まだ処理の前")
+    assert [r["did"] for r in role.talk.answer] == [[1], []]
+
+
+def test_what_the_owner_did_not_write_is_not_handed_on(role):
+    add = ("request_add", {"number": 70, "quote": "支払いはPayPay"})
+    say(role, "PayPayで", add, ("request_add", {"number": 70, "quote": " "}), "はい")
+    assert role.talk.added == [] and all("1 字ずつ" in a for a in role.claude.answers)
+    # It asked which one: the words for it stand in the message before.
+    say(role, "昼の方", ("request_add", {"number": 70, "quote": "PayPayで"}), "はい")
+    assert role.talk.added == [(70, "PayPayで", "talk-2-1")]
+    say(role, "a", "現金ですか？")
+    say(role, "そう", ("request_add", {"number": 70, "quote": "現金"}), "はい")
+    assert len(role.talk.added) == 1  # Claude said it, not the owner
+
+
+@pytest.mark.parametrize(
+    ("how", "says"),
+    [
+        ("answer", "答えとして渡しました"),
+        ("after", "続きとして渡しました"),
+        ("running", "処理の途中です"),
+        ("recorded", "足していません。用件 70 は、もう家計簿に記録した後"),
+        ("unsure", "足していません。用件 70 は、前の処理で何が書かれたか"),
+        ("go", "足していません。用件 70 は、GO"),
+        ("over", "足していません。用件 70 は、取り消したか"),
+        (Missing("404"), "足していません。その番号の用件が無い"),
+        (InboxError("down"), "足せたか分かりません"),
+    ],
+)
+def test_claude_is_told_how_the_request_stood(role, how, says):
+    role.talk.how = how
+    say(role, "PayPayで", ("request_add", {"number": 70, "quote": "PayPayで"}), "はい")
+    assert says in role.claude.answers[0]

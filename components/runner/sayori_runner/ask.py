@@ -136,6 +136,8 @@ PROMPT = """\
 どちらに入れるかを 1 回だけ聞く。すでに聞いていたら、本人の答えで決める。
 - other：どれでもない。
 やりとりの途中の短い答え（「明日で」など）は、最初の用件の続きとして読み、what を変えない。
+「本人」の文が続いているときは、合わせて 1 つの用件として読む。後の文は、前の文に足りない所か、\
+その直し（食い違えば、後の文を採る）。
 タスクと家計簿に、カレンダーの道具を使ってはいけない。タスクを入れられないときも、\
 予定で代わりにしない。
 {only}
@@ -176,6 +178,23 @@ STEPS_PROMPT = """\
 
 すべて成功したら done を true、1 つでも失敗したら false にして返してください。
 """
+
+
+PARTLY_DONE = "一部だけ実行された可能性があります。"
+# What stands in every result after which the owner has to look at what was written. Ours only:
+# the model may use such words of its own, in a question.
+LOOK_FIRST = tuple(
+    text.partition("{")[0]
+    for text in (
+        *(UNKNOWN, LOOK, MISFILED, GO_FAILED, UNDO_FAILED, PARTLY_DONE),
+        *(vault_ask.PARTLY, vault_ask.WRONG, vault_ask.UNDO_PARTLY),
+    )
+)
+
+
+def unsure(text: str) -> bool:
+    """Whether the owner has to look first, before anything goes on from this result."""
+    return any(words in text for words in LOOK_FIRST)
 
 
 @dataclass(frozen=True)
@@ -319,7 +338,7 @@ def _vault(env: Mapping[str, str]) -> tuple[Vault | None, vault_ask.Context | No
 def handle_requested(item: Mapping[str, Any], env: Mapping[str, str], now: datetime) -> Result:
     vault, vault_ctx, why = _vault(env)
     said = _said(item)
-    if said and vault_list.asked_for_all(said[-1]):
+    if said and vault_list.asked_for_all(said[-1]) and len(_unanswered(item)) == 1:
         # Nothing but 「残ってるタスクは？」: answered from the files, with no model.
         if vault_ctx is None:
             return Result("failed", why)
@@ -405,10 +424,17 @@ def _said(item: Mapping[str, Any]) -> list[str]:
     return [body for kind, body in _talk(item) if kind == "asked"]
 
 
-def _was_asked_back(item: Mapping[str, Any]) -> bool:
-    """Is the owner's last text the answer to 「どれですか」 (the question about one title)?"""
+def _unanswered(item: Mapping[str, Any]) -> list[str]:
+    """What the owner wrote since the last result: mostly one text."""
     talk = _talk(item)
-    return len(talk) > 1 and talk[-1][0] == "asked" and "どれですか" in talk[-2][1]
+    last = max((i for i, (kind, _) in enumerate(talk) if kind == "answered"), default=-1)
+    return [body for _, body in talk[last + 1 :]]
+
+
+def _was_asked_back(item: Mapping[str, Any]) -> bool:
+    """Is what the owner wrote last the answer to 「どれですか」 (the question about one title)?"""
+    talk, new = _talk(item), _unanswered(item)
+    return 0 < len(new) < len(talk) and "どれですか" in talk[-len(new) - 1][1]
 
 
 def _wrote(session: Session | None) -> bool:
@@ -520,7 +546,7 @@ def check_requested(session: Session, made_here: frozenset[str] = frozenset()) -
     note = (" " + LOOK.format(why="、".join(dict.fromkeys(odd)))) if odd else ""
     if actions:
         # Something was written, whatever the model says: record it so that it can be undone.
-        lead = text if outcome == "done" and text else "一部だけ実行された可能性があります。"
+        lead = text if outcome == "done" and text else PARTLY_DONE
         return Result("done", (lead + note).strip(), tuple(actions[:10]), usage)
     if outcome == "done":
         return Result("failed", NO_EVIDENCE + note, usage=usage)
